@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -50,7 +51,6 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -61,6 +61,7 @@ import com.grandsumo.app.data.SumoDatabase
 import com.grandsumo.app.ui.theme.LocalSumoImage
 import com.grandsumo.app.ui.theme.SumoColors
 import java.time.LocalDate
+import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -292,6 +293,40 @@ fun StatusDotGlyph(
     }
 }
 
+/** Crisp proportional horizontal arrow (e.g. oldShikona -> newShikona in Kaimei rows). */
+@Composable
+fun HorizontalArrowGlyph(
+    color: Color = SumoColors.MutedText,
+    size: Dp = 13.dp,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = (h * 0.13f).coerceAtLeast(1.3.dp.toPx())
+        val cy = h * 0.50f
+        drawLine(
+            color = color,
+            start = androidx.compose.ui.geometry.Offset(w * 0.12f, cy),
+            end = androidx.compose.ui.geometry.Offset(w * 0.84f, cy),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round
+        )
+        val head = Path().apply {
+            moveTo(w * 0.56f, h * 0.22f)
+            lineTo(w * 0.86f, cy)
+            lineTo(w * 0.56f, h * 0.78f)
+        }
+        drawPath(
+            path = head,
+            color = color,
+            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+    }
+}
+
+private val TopBarBrush = Brush.verticalGradient(listOf(SumoColors.Indigo, SumoColors.IndigoMid))
+
 @Composable
 fun SumoTopBar(
     title: String,
@@ -303,9 +338,7 @@ fun SumoTopBar(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(
-                Brush.verticalGradient(listOf(SumoColors.Indigo, SumoColors.IndigoMid))
-            )
+            .background(TopBarBrush)
             .statusBarsPadding()
             .padding(horizontal = 14.dp, vertical = 12.dp)
     ) {
@@ -411,29 +444,41 @@ fun SectionBanner(title: String, trailing: String? = null) {
     }
 }
 
+/** Shared sleek single-line search input with vector clear button. */
 @Composable
-fun FilterChipPill(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit
+fun SumoSearchField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier
 ) {
-    val bg = if (selected) SumoColors.Indigo else SumoColors.CardBg
-    val fg = if (selected) Color.White else SumoColors.Text
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(20.dp))
-            .background(bg)
-            .border(1.dp, if (selected) SumoColors.Indigo else SumoColors.TableBorder, RoundedCornerShape(20.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 13.dp, vertical = 6.dp)
-    ) {
-        Text(label, color = fg, fontSize = 12.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium)
-    }
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        singleLine = true,
+        shape = RoundedCornerShape(12.dp),
+        placeholder = { Text(placeholder, fontSize = 13.sp, color = SumoColors.MutedText) },
+        trailingIcon = {
+            if (value.isNotEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(SumoColors.TrayBg)
+                        .clickable { onValueChange("") },
+                    contentAlignment = Alignment.Center
+                ) {
+                    CloseIconGlyph(color = SumoColors.MutedText, size = 12.dp)
+                }
+            }
+        },
+        modifier = modifier
+    )
 }
 
 /**
  * Uniform full-width segmented tab grid (1 or more rows inside a soft recessed tray).
- * Keeps every button at a crisp 32dp height with zero horizontal scrolling.
+ * Keeps every button at a crisp 32dp height with zero horizontal scrolling and zero ellipsis.
  */
 @Composable
 fun <T> SegmentedTabGrid(
@@ -449,7 +494,7 @@ fun <T> SegmentedTabGrid(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .background(Color(0xFFE6EBF3))
+            .background(SumoColors.TrayBg)
             .padding(3.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp)
     ) {
@@ -475,6 +520,12 @@ fun <T> SegmentedTabGrid(
                         useGoldActive -> SumoColors.AwardGold
                         else -> Color.White
                     }
+                    val fontSp = when {
+                        columnsPerRow >= 7 && label.length >= 3 -> 10.sp
+                        columnsPerRow >= 6 && label.length >= 4 -> 10.5.sp
+                        columnsPerRow >= 5 && label.length >= 5 -> 10.5.sp
+                        else -> 11.5.sp
+                    }
                     Box(
                         modifier = Modifier
                             .weight(1f)
@@ -488,11 +539,11 @@ fun <T> SegmentedTabGrid(
                     ) {
                         Text(
                             text = label,
-                            fontSize = if (columnsPerRow >= 7) 11.sp else 11.5.sp,
+                            fontSize = fontSp,
                             fontWeight = if (isSel) FontWeight.ExtraBold else FontWeight.SemiBold,
                             color = fg,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            softWrap = false
                         )
                     }
                 }
@@ -541,7 +592,7 @@ fun RankDeltaBadge(movement: String?, delta: Int?) {
             modifier = Modifier
                 .size(18.dp)
                 .clip(RoundedCornerShape(5.dp))
-                .background(Color(0xFFE5F6ED)),
+                .background(SumoColors.RankUpSoft),
             contentAlignment = Alignment.Center
         ) {
             ArrowIconGlyph(up = true, color = SumoColors.RankUp, size = 12.dp)
@@ -567,19 +618,20 @@ fun RankDeltaBadge(movement: String?, delta: Int?) {
     }
 }
 
+private val BottomBarTabs = listOf(
+    0 to ("ホーム" to "館"),
+    1 to ("番付" to "番"),
+    2 to ("取組" to "組"),
+    3 to ("検索" to "探"),
+    4 to ("記録" to "記")
+)
+
 /** Persistent sleek 5-tab bottom navigation bar for 1-tap switching across the entire app. */
 @Composable
 fun GrandSumoBottomBar(
     activeTab: Int,
     onSelectTab: (Int) -> Unit
 ) {
-    val tabs = listOf(
-        0 to ("ホーム" to "館"),
-        1 to ("番付" to "番"),
-        2 to ("取組" to "組"),
-        3 to ("検索" to "探"),
-        4 to ("記録" to "記")
-    )
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -590,7 +642,7 @@ fun GrandSumoBottomBar(
         horizontalArrangement = Arrangement.SpaceAround,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        tabs.forEach { (idx, pair) ->
+        BottomBarTabs.forEach { (idx, pair) ->
             val (label, glyph) = pair
             val selected = activeTab == idx
             Column(
@@ -636,8 +688,14 @@ fun GrandSumoBottomBar(
 }
 
 fun openExternalUrl(context: Context, url: String) {
+    val clean = url.trim()
+    if (clean.isEmpty()) return
     try {
-        val full = if (url.startsWith("http")) url else "https://www.sumo.or.jp$url"
+        val full = if (clean.startsWith("http://") || clean.startsWith("https://")) {
+            clean
+        } else {
+            "https://www.sumo.or.jp/" + clean.trimStart('/')
+        }
         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(full)))
     } catch (_: Exception) {
     }
@@ -647,6 +705,7 @@ fun formatBashoIdJp(bashoId: String): String {
     if (bashoId.length != 6) return bashoId
     val y = bashoId.take(4).toIntOrNull() ?: return bashoId
     val m = bashoId.drop(4).toIntOrNull() ?: return bashoId
+    if (m !in 1..12) return bashoId
     return "${y}年${m}月"
 }
 
@@ -655,28 +714,16 @@ fun formatBashoIdEraJp(bashoId: String): String {
     if (bashoId.length != 6) return bashoId
     val y = bashoId.take(4).toIntOrNull() ?: return bashoId
     val m = bashoId.drop(4).toIntOrNull() ?: return bashoId
+    if (m !in 1..12) return bashoId
     val eraPrefix = when {
         y > 2019 || (y == 2019 && m >= 5) -> "令和${if (y == 2019) "元" else (y - 2018)}年"
         y > 1989 || (y == 1989 && m >= 1) -> "平成${if (y == 1989) "元" else (y - 1988)}年"
-        y > 1926 -> "昭和${y - 1925}年"
+        y > 1926 || (y == 1926 && m == 12) -> "昭和${if (y == 1926) "元" else (y - 1925)}年"
         y > 1912 || (y == 1912 && m >= 8) -> "大正${if (y == 1912) "元" else (y - 1911)}年"
         y >= 1868 -> "明治${if (y == 1868) "元" else (y - 1867)}年"
         else -> "${y}年"
     }
     return "${eraPrefix}${m}月"
-}
-
-/** Parses record strings like "13勝2敗", "(1勝0敗)", or "8-7" -> 1 (winning), -1 (losing), 0 (even), null. */
-fun parseRecordWinTrend(raw: String?): Int? {
-    val s = raw?.trim()?.ifBlank { null } ?: return null
-    val m = Regex("""(\d+)\s*[勝\-]\s*(\d+)""").find(s) ?: return null
-    val w = m.groupValues[1].toIntOrNull() ?: return null
-    val l = m.groupValues[2].toIntOrNull() ?: return null
-    return when {
-        w > l -> 1
-        w < l -> -1
-        else -> 0
-    }
 }
 
 /** Strips outer parentheses from bout record strings like "(2勝1敗)" -> "2勝1敗". */
@@ -749,25 +796,35 @@ fun formatIsoDateShortMd(iso: String?): String? {
 }
 
 /**
- * Formats wrestler birth date uniformly in Japanese era style, ignoring malformed historical
- * raw strings (e.g. rank tokens like "下37" or broken age strings without a year).
+ * Formats wrestler birth date uniformly in Japanese era style, preferring valid ISO dates
+ * and ignoring malformed historical raw strings without a year.
  */
 fun formatBirthDateJp(raw: String?, iso: String?): String? {
-    val cleanRaw = raw?.trim()?.ifBlank { null }
-    if (cleanRaw != null && cleanRaw.contains('年')) return cleanRaw
-    return formatIsoDateJp(iso)
+    val cleanIso = iso?.trim()?.ifBlank { null }
+    if (cleanIso != null && runCatching { LocalDate.parse(cleanIso) }.isSuccess) {
+        return formatIsoDateJp(cleanIso)
+    }
+    val cleanRaw = raw?.trim()?.ifBlank { null } ?: return null
+    if (runCatching { LocalDate.parse(cleanRaw) }.isSuccess) {
+        return formatIsoDateJp(cleanRaw)
+    }
+    if (cleanRaw.contains('年') && cleanRaw.any { it.isDigit() || it in "元一二三四五六七八九十" }) {
+        return cleanRaw
+    }
+    return null
 }
 
 /** Returns the full official birthplace string (municipality-level from sumo.or.jp when available). */
 fun formatBirthplace(raw: String?): String? = raw?.trim()?.ifBlank { null }
 
+private val INVALID_BIRTHPLACE_TOKENS = setOf("-", "—", "–", "－", "不明", "?", "？", "なし")
+
 /**
- * Extracts Prefecture / Country prefix from a detailed birthplace string for Search filtering
- * (e.g. "石川県河北郡津幡町" -> "石川県", "モンゴル・ウランバートル" -> "モンゴル", "米国ハワイ・オアフ島" -> "米国").
+ * Extracts Prefecture / Country prefix from a detailed birthplace string for Search filtering.
  */
 fun extractBirthplaceFilterKey(raw: String?): String? {
     val s = raw?.trim()?.ifBlank { null } ?: return null
-    if (s == "-" || s[0].isDigit()) return null
+    if (s in INVALID_BIRTHPLACE_TOKENS || s[0].isDigit()) return null
     val key = when {
         s.startsWith("北海道") -> "北海道"
         s.startsWith("東京都") -> "東京都"
@@ -777,24 +834,41 @@ fun extractBirthplaceFilterKey(raw: String?): String? {
         s.startsWith("米国") -> "米国"
         else -> s.substringBefore('・').substringBefore('（').substringBefore('(').substringBefore(' ').trim()
     }
-    return key.ifBlank { null }
+    return key.takeIf { it.isNotBlank() && it !in INVALID_BIRTHPLACE_TOKENS }
 }
 
-private fun parseKanjiOrArabicInt(s: String): Int? {
+private val KANJI_DIGIT_MAP = mapOf(
+    '一' to 1, '二' to 2, '三' to 3, '四' to 4, '五' to 5,
+    '六' to 6, '七' to 7, '八' to 8, '九' to 9
+)
+
+private val BASHO_6_REGEX = Regex("""\b((?:17|18|19|20)\d{2})(0[1-9]|1[0-2])\b""")
+private val BASHO_NUM_YM_REGEX = Regex("""((?:17|18|19|20)\d{2})[./年\-](\d{1,2})""")
+private val BASHO_ERA_REGEX = Regex(
+    """(令和|平成|昭和|大正|明治|慶応|元治|文久|万延|安政|嘉永|弘化|天保|文政|文化|享和|寛政|天明|安永|明和|宝暦)(元|[一二三四五六七八九十]+|\d{1,2})年\s*([一二三四五六七八九十]+|\d{1,2})月"""
+)
+
+private fun normalizeFullWidthDigits(s: String): String {
+    val sb = StringBuilder(s.length)
+    for (ch in s) {
+        sb.append(if (ch in '０'..'９') ('0' + (ch - '０')) else ch)
+    }
+    return sb.toString()
+}
+
+fun parseKanjiOrArabicInt(raw: String): Int? {
+    val s = normalizeFullWidthDigits(raw.trim())
     s.toIntOrNull()?.let { return it }
     if (s == "元") return 1
-    val digitMap = mapOf(
-        '一' to 1, '二' to 2, '三' to 3, '四' to 4, '五' to 5,
-        '六' to 6, '七' to 7, '八' to 8, '九' to 9
-    )
     if (s == "十") return 10
     val tenIdx = s.indexOf('十')
     if (tenIdx >= 0) {
-        val tens = if (tenIdx == 0) 1 else (digitMap[s[0]] ?: return null)
-        val ones = if (tenIdx == s.lastIndex) 0 else (digitMap[s[tenIdx + 1]] ?: return null)
+        if (tenIdx > 1 || s.length - tenIdx - 1 > 1) return null
+        val tens = if (tenIdx == 0) 1 else (KANJI_DIGIT_MAP[s[0]] ?: return null)
+        val ones = if (tenIdx == s.lastIndex) 0 else (KANJI_DIGIT_MAP[s[tenIdx + 1]] ?: return null)
         return tens * 10 + ones
     }
-    return if (s.length == 1) digitMap[s[0]] else null
+    return if (s.length == 1) KANJI_DIGIT_MAP[s[0]] else null
 }
 
 /**
@@ -802,16 +876,16 @@ private fun parseKanjiOrArabicInt(s: String): Int? {
  * "平成25年一月", "2023.05", "2023年5月", "202305") into a 6-digit bashoId ("202305").
  */
 fun parseJapaneseBashoId(raw: String?): String? {
-    val s = raw?.trim()?.ifBlank { null } ?: return null
-    Regex("""\b((?:17|18|19|20)\d{2})(0[1-9]|1[0-2])\b""").find(s)?.let { m ->
+    val s = raw?.trim()?.ifBlank { null }?.let(::normalizeFullWidthDigits) ?: return null
+    BASHO_6_REGEX.find(s)?.let { m ->
         return m.groupValues[1] + m.groupValues[2]
     }
-    Regex("""((?:17|18|19|20)\d{2})[./年\-](\d{1,2})""").find(s)?.let { m ->
+    BASHO_NUM_YM_REGEX.find(s)?.let { m ->
         val y = m.groupValues[1].toIntOrNull() ?: return null
         val mo = m.groupValues[2].toIntOrNull() ?: return null
-        if (y in 1757..2035 && mo in 1..12) return "%04d%02d".format(y, mo)
+        if (y in 1757..2035 && mo in 1..12) return String.format(Locale.US, "%04d%02d", y, mo)
     }
-    val eraMatch = Regex("""(令和|平成|昭和|大正|明治)(元|[一二三四五六七八九十]+|\d{1,2})年\s*([一二三四五六七八九十]+|\d{1,2})月""").find(s)
+    val eraMatch = BASHO_ERA_REGEX.find(s)
     if (eraMatch != null) {
         val era = eraMatch.groupValues[1]
         val eraYear = parseKanjiOrArabicInt(eraMatch.groupValues[2]) ?: return null
@@ -821,11 +895,27 @@ fun parseJapaneseBashoId(raw: String?): String? {
             "昭和" -> 1925
             "大正" -> 1911
             "明治" -> 1867
+            "慶応" -> 1864
+            "元治" -> 1863
+            "文久" -> 1860
+            "万延" -> 1859
+            "安政" -> 1853
+            "嘉永" -> 1847
+            "弘化" -> 1843
+            "天保" -> 1829
+            "文政" -> 1817
+            "文化" -> 1803
+            "享和" -> 1800
+            "寛政" -> 1788
+            "天明" -> 1780
+            "安永" -> 1771
+            "明和" -> 1763
+            "宝暦" -> 1750
             else -> return null
         }
         val mo = parseKanjiOrArabicInt(eraMatch.groupValues[3]) ?: return null
         val y = baseYear + eraYear
-        if (y in 1757..2035 && mo in 1..12) return "%04d%02d".format(y, mo)
+        if (y in 1757..2035 && mo in 1..12) return String.format(Locale.US, "%04d%02d", y, mo)
     }
     return null
 }
@@ -835,10 +925,11 @@ fun formatHeyaName(raw: String?, withSuffix: Boolean = true): String? {
     return if (withSuffix) "${clean}部屋" else clean
 }
 
-/** Auto-appearing scroll-to-top floating button (matching SumoDB UX in GrandSumo's Indigo/Gold palette). */
+/** Auto-appearing scroll-to-top floating button (suppresses flicker during programmatic scroll). */
 @Composable
 fun BoxScope.ScrollToTopFab(listState: LazyListState) {
     var visible by remember(listState) { mutableStateOf(false) }
+    var scrollingToTop by remember(listState) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(listState) {
@@ -849,7 +940,10 @@ fun BoxScope.ScrollToTopFab(listState: LazyListState) {
                 listState.firstVisibleItemScrollOffset
             )
         }.collectLatest { (scrolling, firstIdx, firstOffset) ->
-            if (scrolling) {
+            if (scrollingToTop) {
+                visible = false
+                if (!scrolling || firstIdx == 0) scrollingToTop = false
+            } else if (scrolling) {
                 visible = firstIdx > 1 || firstOffset > 240
             } else if (visible) {
                 delay(1800)
@@ -868,8 +962,15 @@ fun BoxScope.ScrollToTopFab(listState: LazyListState) {
     ) {
         SmallFloatingActionButton(
             onClick = {
+                scrollingToTop = true
                 visible = false
-                scope.launch { listState.animateScrollToItem(0) }
+                scope.launch {
+                    if (listState.firstVisibleItemIndex > 18) {
+                        listState.scrollToItem(12)
+                    }
+                    listState.animateScrollToItem(0)
+                    scrollingToTop = false
+                }
             },
             containerColor = SumoColors.Indigo,
             contentColor = SumoColors.Gold,
@@ -907,32 +1008,35 @@ fun FullscreenLocalImageDialog(
                 contentDescription = title,
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 12.dp, vertical = 56.dp),
-                contentScale = ContentScale.Fit
+                    .padding(horizontal = 12.dp, vertical = 60.dp),
+                contentScale = ContentScale.Fit,
+                maxDecodePx = 2048
             )
-            if (!title.isNullOrBlank()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Text(
-                    text = title,
+                    text = title.orEmpty(),
                     color = Color.White,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold,
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .statusBarsPadding()
-                        .padding(16.dp)
+                    modifier = Modifier.weight(1f)
                 )
-            }
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .statusBarsPadding()
-                    .padding(14.dp)
-                    .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.18f))
-                    .clickable(onClick = onDismiss)
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
-            ) {
-                Text("閉じる", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.18f))
+                        .clickable(onClick = onDismiss)
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Text("閉じる", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
             }
         }
     }

@@ -24,7 +24,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -32,7 +31,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,15 +41,11 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.grandsumo.app.data.BashoItem
 import com.grandsumo.app.data.DivisionNames
 import com.grandsumo.app.data.H2HRecord
 import com.grandsumo.app.data.SumoDatabase
-import com.grandsumo.app.data.SyncEngine
-import com.grandsumo.app.data.SyncProgress
 import com.grandsumo.app.data.TorikumiBout
 import com.grandsumo.app.data.YushoRaceEntry
 import com.grandsumo.app.ui.components.LocalSumoNavigator
@@ -66,15 +61,14 @@ import com.grandsumo.app.ui.components.formatIsoDateJp
 import com.grandsumo.app.ui.components.isKinboshiBout
 import com.grandsumo.app.ui.components.openExternalUrl
 import com.grandsumo.app.ui.theme.HoshiStrip
+import com.grandsumo.app.ui.theme.LocalDataRevision
 import com.grandsumo.app.ui.theme.LocalSumoImage
 import com.grandsumo.app.ui.theme.ResultMarkGlyph
 import com.grandsumo.app.ui.theme.SumoColors
-import kotlinx.coroutines.launch
 
 @Composable
 fun TorikumiScreen(
     db: SumoDatabase,
-    syncEngine: SyncEngine,
     initialBashoId: String,
     initialDay: Int? = null,
     initialDiv: Int? = null,
@@ -85,46 +79,75 @@ fun TorikumiScreen(
     onOpenBanzuke: (String) -> Unit
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val dataRevision = LocalDataRevision.current
 
     var allBashos by remember { mutableStateOf(db.peekAllBashos().filter { it.bashoId >= "195801" }) }
-    var selectedBashoId by remember(initialBashoId) { mutableStateOf(initialBashoId) }
-    var selectedDay by remember(initialBashoId, initialDay) { mutableIntStateOf(initialDay ?: 15) }
-    var selectedDiv by remember(initialBashoId, initialDiv) { mutableIntStateOf(initialDiv ?: 1) }
-    var showRaceMode by remember { mutableStateOf(false) }
+    var selectedBashoId by rememberSaveable(initialBashoId) { mutableStateOf(initialBashoId) }
+    var selectedDay by rememberSaveable(initialBashoId, initialDay) { mutableIntStateOf(initialDay ?: 15) }
+    var dayResolved by rememberSaveable(initialBashoId, initialDay) { mutableStateOf(initialDay != null) }
+    var selectedDiv by rememberSaveable(initialBashoId, initialDiv) { mutableIntStateOf(initialDiv ?: 1) }
+    var showRaceMode by rememberSaveable(initialBashoId) { mutableStateOf(false) }
+    var lastScrolledKey by rememberSaveable(initialBashoId) { mutableStateOf("") }
+
     var hasPlayoffs by remember { mutableStateOf(false) }
     var bouts by remember { mutableStateOf<List<TorikumiBout>>(emptyList()) }
     var boutsLoaded by remember { mutableStateOf(false) }
     var h2hMap by remember { mutableStateOf<Map<Pair<Int, Int>, H2HRecord>>(emptyMap()) }
     var yushoRace by remember { mutableStateOf<List<YushoRaceEntry>>(emptyList()) }
+    var raceLoaded by remember { mutableStateOf(false) }
     var showPicker by remember { mutableStateOf(false) }
-    var liveProgress by remember { mutableStateOf(SyncProgress()) }
-    var liveNotice by remember { mutableStateOf<String?>(null) }
-    var refreshTick by remember { mutableIntStateOf(0) }
     val matchListState = rememberLazyListState()
     val raceListState = rememberLazyListState()
 
-    LaunchedEffect(Unit) { if (allBashos.isEmpty()) allBashos = db.getAllBashos().filter { it.bashoId >= "195801" } }
-    LaunchedEffect(selectedBashoId, refreshTick) {
-        hasPlayoffs = db.hasPlayoffs(selectedBashoId)
-        if (initialDay == null && selectedBashoId == initialBashoId && refreshTick == 0) {
+    LaunchedEffect(dataRevision) {
+        val loadedBashos = db.getAllBashos().filter { it.bashoId >= "195801" }
+        allBashos = loadedBashos
+        if (selectedBashoId.isBlank()) {
+            loadedBashos.firstOrNull()?.bashoId?.let { selectedBashoId = it }
+        }
+    }
+
+    // Sequenced resolution of playoffs + initial day so Day 15 never flashes empty on an ongoing basho
+    // and switching away from a playoff basho never strands the user on missing Day 16.
+    LaunchedEffect(selectedBashoId, dataRevision) {
+        if (selectedBashoId.isBlank()) return@LaunchedEffect
+        val po = db.hasPlayoffs(selectedBashoId)
+        hasPlayoffs = po
+        if (!dayResolved) {
+            selectedDay = db.getLatestDayWithBouts(selectedBashoId, selectedDiv)
+            dayResolved = true
+        } else if (!po && selectedDay == 16) {
             selectedDay = db.getLatestDayWithBouts(selectedBashoId, selectedDiv)
         }
     }
-    LaunchedEffect(selectedBashoId, selectedDay, selectedDiv, showRaceMode, refreshTick) {
+
+    LaunchedEffect(selectedBashoId, selectedDay, selectedDiv, showRaceMode, dayResolved, dataRevision) {
+        if (selectedBashoId.isBlank() || !dayResolved) return@LaunchedEffect
+        val keyNow = "${selectedBashoId}_${selectedDay}_${selectedDiv}_$showRaceMode"
+        val effectiveDay = if (selectedDay == 16) 15 else selectedDay
         if (showRaceMode) {
-            yushoRace = db.getYushoRace(selectedBashoId, if (selectedDay == 16) 15 else selectedDay, selectedDiv)
+            raceLoaded = false
+            yushoRace = db.getYushoRace(selectedBashoId, effectiveDay, selectedDiv)
+            raceLoaded = true
+            if (lastScrolledKey.isNotEmpty() && lastScrolledKey != keyNow) {
+                raceListState.scrollToItem(0)
+            }
         } else {
+            boutsLoaded = false
             val loaded = db.getTorikumi(
                 bashoId = selectedBashoId,
-                day = if (selectedDay == 16) 15 else selectedDay,
+                day = effectiveDay,
                 divisionCode = selectedDiv,
                 playoffsOnly = (selectedDay == 16)
             )
-            h2hMap = db.getBatchH2H(loaded.map { it.eastRikishiId to it.westRikishiId })
             bouts = loaded
             boutsLoaded = true
+            h2hMap = db.getBatchH2H(loaded.map { it.eastRikishiId to it.westRikishiId })
+            if (lastScrolledKey.isNotEmpty() && lastScrolledKey != keyNow) {
+                matchListState.scrollToItem(0)
+            }
         }
+        lastScrolledKey = keyNow
     }
 
     val currentBasho = remember(allBashos, selectedBashoId) { allBashos.firstOrNull { it.bashoId == selectedBashoId } }
@@ -154,23 +177,7 @@ fun TorikumiScreen(
             }
         )
 
-        if (liveProgress.busy) {
-            LinearProgressIndicator(color = SumoColors.Gold, modifier = Modifier.fillMaxWidth())
-        }
-        if (!liveNotice.isNullOrBlank()) {
-            Text(
-                liveNotice!!,
-                fontSize = 11.sp,
-                color = SumoColors.RefreshGreen,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color(0xFFE7F5EE))
-                    .padding(horizontal = 14.dp, vertical = 6.dp)
-            )
-        }
-
-        // Symmetric 50/50 Segmented Toggle: 取組一覧 | 優勝争い (uniform recessed tray)
+        // Symmetric 50/50 Segmented Toggle: 取組一覧 | 優勝争い
         SegmentedTabGrid(
             items = listOf(false to "取組一覧", true to "優勝争い"),
             selected = showRaceMode,
@@ -179,13 +186,13 @@ fun TorikumiScreen(
             onSelect = { showRaceMode = it }
         )
 
-        // Division Row: 6 equal-width cells grouped in a matching recessed tray (no horizontal scroll)
+        // Division Row: 6 equal-width cells grouped in a matching recessed tray
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(start = 10.dp, end = 10.dp, bottom = 5.dp)
                 .clip(RoundedCornerShape(10.dp))
-                .background(Color(0xFFE6EBF3))
+                .background(SumoColors.TrayBg)
                 .padding(3.dp),
             horizontalArrangement = Arrangement.spacedBy(3.dp)
         ) {
@@ -212,7 +219,7 @@ fun TorikumiScreen(
                 .fillMaxWidth()
                 .padding(start = 10.dp, end = 10.dp, bottom = 4.dp)
                 .clip(RoundedCornerShape(10.dp))
-                .background(Color(0xFFE6EBF3))
+                .background(SumoColors.TrayBg)
                 .padding(3.dp),
             verticalArrangement = Arrangement.spacedBy(3.dp)
         ) {
@@ -226,7 +233,7 @@ fun TorikumiScreen(
                         selected = selectedDay == d,
                         isPlayoff = false,
                         modifier = Modifier.weight(1f),
-                        onClick = { selectedDay = d }
+                        onClick = { selectedDay = d; dayResolved = true }
                     )
                 }
             }
@@ -240,7 +247,7 @@ fun TorikumiScreen(
                         selected = selectedDay == d,
                         isPlayoff = d == 16,
                         modifier = Modifier.weight(1f),
-                        onClick = { selectedDay = d }
+                        onClick = { selectedDay = d; dayResolved = true }
                     )
                 }
             }
@@ -252,104 +259,123 @@ fun TorikumiScreen(
             modifier = Modifier.weight(1f),
             label = "torikumiMode"
         ) { raceMode ->
-        if (raceMode) {
-            val grouped = remember(yushoRace, selectedDiv) {
-                if (selectedDiv <= 2) {
-                    yushoRace.groupBy { "${it.wins}勝" }
-                } else {
-                    yushoRace.groupBy { "${it.wins}勝${it.losses}敗" }
-                }
-            }
-            Box(modifier = Modifier.fillMaxSize()) {
-            LazyColumn(state = raceListState, modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                item {
-                    SectionBanner("${DivisionNames.nameOf(selectedDiv)} 優勝争い", "${if (selectedDay == 16) 15 else selectedDay}日目終了時点")
-                }
-                grouped.forEach { (groupLabel, list) ->
-                    item(key = "hdr_$groupLabel") {
-                        Text(
-                            "$groupLabel（${list.size}名）",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = SumoColors.Indigo,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
-                        )
+            if (raceMode) {
+                val grouped = remember(yushoRace, selectedDiv) {
+                    if (selectedDiv <= 2) {
+                        yushoRace.groupBy { "${it.wins}勝" }
+                    } else {
+                        yushoRace.groupBy { "${it.wins}勝${it.losses}敗" }
                     }
-                    items(list, key = { "race_${it.rikishiId}" }) { item ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp)
-                                .defaultMinSize(minHeight = 44.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(SumoColors.CardBg)
-                                .border(0.5.dp, SumoColors.TableBorder, RoundedCornerShape(10.dp))
-                                .clickable { onOpenRikishi(item.rikishiId) }
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(item.rankShortJp, fontSize = 11.sp, color = SumoColors.MutedText, modifier = Modifier.width(54.dp), softWrap = false)
-                            Text(
-                                item.shikona.substringBefore(" "),
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = SumoColors.Heading,
-                                modifier = Modifier.width(92.dp),
-                                softWrap = false
-                            )
-                            Text(
-                                "${item.wins}-${item.losses}",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = SumoColors.Indigo,
-                                modifier = Modifier
-                                    .width(38.dp)
-                                    .clickable { onOpenRikishiBasho(item.rikishiId, selectedBashoId) }
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clickable { onOpenRikishiBasho(item.rikishiId, selectedBashoId) }
-                                    .horizontalScroll(rememberScrollState())
-                            ) {
-                                HoshiStrip(item.hoshiUntilDay, glyphSize = 8.dp, gap = 1.dp)
+                }
+                Box(modifier = Modifier.fillMaxSize()) {
+                    LazyColumn(state = raceListState, modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        item {
+                            SectionBanner("${DivisionNames.nameOf(selectedDiv)} 優勝争い", "${if (selectedDay == 16) 15 else selectedDay}日目終了時点")
+                        }
+                        if (raceLoaded && yushoRace.isEmpty()) {
+                            item {
+                                Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                                    Text("この段位の優勝争いデータはありません", fontSize = 13.sp, color = SumoColors.MutedText)
+                                }
                             }
                         }
-                    }
-                }
-                item { Spacer(Modifier.height(20.dp)) }
-            }
-            ScrollToTopFab(raceListState)
-            }
-        } else {
-            Box(modifier = Modifier.fillMaxSize()) {
-            LazyColumn(state = matchListState, modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                item {
-                    SectionBanner("${DivisionNames.nameOf(selectedDiv)} $dayTitleText", if (boutsLoaded) "${bouts.size}番" else "")
-                }
-                if (boutsLoaded && bouts.isEmpty()) {
-                    item {
-                        Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                            Text("この日の取組データはありません", fontSize = 13.sp, color = SumoColors.MutedText)
+                        grouped.forEach { (groupLabel, list) ->
+                            item(key = "hdr_$groupLabel") {
+                                Text(
+                                    "$groupLabel（${list.size}名）",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = SumoColors.Indigo,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+                                )
+                            }
+                            items(list, key = { "race_${it.rikishiId}" }) { item ->
+                                val shortName = item.shikona.substringBefore(" ")
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp)
+                                        .defaultMinSize(minHeight = 44.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(SumoColors.CardBg)
+                                        .border(0.5.dp, SumoColors.TableBorder, RoundedCornerShape(10.dp))
+                                        .clickable { onOpenRikishi(item.rikishiId) }
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        item.rankShortJp,
+                                        fontSize = 11.sp,
+                                        color = SumoColors.MutedText,
+                                        modifier = Modifier.width(50.dp),
+                                        softWrap = false
+                                    )
+                                    Text(
+                                        shortName,
+                                        fontSize = when {
+                                            shortName.length >= 6 -> 10.5.sp
+                                            shortName.length == 5 -> 11.5.sp
+                                            else -> 12.5.sp
+                                        },
+                                        fontWeight = FontWeight.Bold,
+                                        color = SumoColors.Heading,
+                                        modifier = Modifier.width(86.dp),
+                                        softWrap = false
+                                    )
+                                    Text(
+                                        "${item.wins}-${item.losses}",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = SumoColors.Indigo,
+                                        modifier = Modifier
+                                            .width(36.dp)
+                                            .clickable { onOpenRikishiBasho(item.rikishiId, selectedBashoId) }
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clickable { onOpenRikishiBasho(item.rikishiId, selectedBashoId) }
+                                            .horizontalScroll(rememberScrollState())
+                                    ) {
+                                        HoshiStrip(item.hoshiUntilDay, glyphSize = 8.dp, gap = 1.dp)
+                                    }
+                                }
+                            }
                         }
+                        item { Spacer(Modifier.height(20.dp)) }
                     }
+                    ScrollToTopFab(raceListState)
                 }
-                items(bouts, key = { it.id }) { b ->
-                    TorikumiBoutRow(
-                        db = db,
-                        bout = b,
-                        h2h = h2hMap[b.eastRikishiId to b.westRikishiId],
-                        onOpenRikishi = onOpenRikishi,
-                        onOpenRikishiBasho = { rid -> onOpenRikishiBasho(rid, b.bashoId) },
-                        onOpenOpponent = { eId, wId -> onOpenOpponent(eId, wId) },
-                        onOpenYoutube = { openExternalUrl(context, it) }
-                    )
+            } else {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    LazyColumn(state = matchListState, modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        item {
+                            SectionBanner("${DivisionNames.nameOf(selectedDiv)} $dayTitleText", if (boutsLoaded) "${bouts.size}番" else "")
+                        }
+                        if (boutsLoaded && bouts.isEmpty()) {
+                            item {
+                                Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                                    Text("この日の取組データはありません", fontSize = 13.sp, color = SumoColors.MutedText)
+                                }
+                            }
+                        }
+                        items(bouts, key = { it.id }) { b ->
+                            TorikumiBoutRow(
+                                db = db,
+                                bout = b,
+                                h2h = h2hMap[b.eastRikishiId to b.westRikishiId],
+                                onOpenRikishi = onOpenRikishi,
+                                onOpenRikishiBasho = { rid -> onOpenRikishiBasho(rid, b.bashoId) },
+                                onOpenOpponent = { eId, wId -> onOpenOpponent(eId, wId) },
+                                onOpenYoutube = { openExternalUrl(context, it) }
+                            )
+                        }
+                        item { Spacer(Modifier.height(20.dp)) }
+                    }
+                    ScrollToTopFab(matchListState)
                 }
-                item { Spacer(Modifier.height(20.dp)) }
             }
-            ScrollToTopFab(matchListState)
-            }
-        }
         }
     }
 
@@ -357,7 +383,11 @@ fun TorikumiScreen(
         BashoPickerDialog(
             allBashos = allBashos,
             currentBashoId = selectedBashoId,
-            onSelect = { selectedBashoId = it; showPicker = false },
+            onSelect = {
+                selectedBashoId = it
+                dayResolved = false
+                showPicker = false
+            },
             onDismiss = { showPicker = false }
         )
     }
@@ -386,11 +416,11 @@ private fun TorikumiDivisionTab(
     ) {
         Text(
             text = label,
-            fontSize = 11.5.sp,
+            fontSize = if (label.length >= 4) 10.5.sp else 11.5.sp,
             fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
             color = if (selected) Color.White else SumoColors.Text,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            softWrap = false
         )
     }
 }
@@ -422,13 +452,21 @@ private fun TorikumiDayCell(
     ) {
         Text(
             text = label,
-            fontSize = if (isPlayoff) 10.sp else 11.sp,
+            fontSize = if (isPlayoff) 9.5.sp else 11.sp,
             fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium,
             color = if (selected) activeText else if (isPlayoff) SumoColors.Crimson else SumoColors.Heading,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            softWrap = false
         )
     }
+}
+
+private fun adaptiveBoutShikonaSp(len: Int) = when {
+    len >= 7 -> 10.5.sp
+    len == 6 -> 11.5.sp
+    len == 5 -> 12.5.sp
+    len == 4 -> 13.8.sp
+    else -> 15.sp
 }
 
 @Composable
@@ -487,18 +525,18 @@ fun TorikumiBoutRow(
                 .weight(1f)
                 .fillMaxHeight()
                 .background(if (eastWon) winTint else SumoColors.CardBg)
-                .clickable { onOpenRikishi(bout.eastRikishiId) }
-                .padding(start = 7.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                .clickable(enabled = bout.eastRikishiId > 0) { onOpenRikishi(bout.eastRikishiId) }
+                .padding(start = 6.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             LocalSumoImage(
                 db = db,
                 localPath = bout.eastThumbPath,
                 contentDescription = eastName,
                 modifier = Modifier
-                    .width(42.dp)
-                    .height(56.dp)
+                    .width(40.dp)
+                    .height(50.dp)
                     .clip(RoundedCornerShape(8.dp))
                     .border(
                         width = if (eastWon) 1.3.dp else 0.6.dp,
@@ -506,6 +544,7 @@ fun TorikumiBoutRow(
                         shape = RoundedCornerShape(8.dp)
                     ),
                 contentScale = ContentScale.Crop,
+                alignment = Alignment.TopCenter,
                 placeholderText = eastName
             )
             Column(
@@ -513,33 +552,38 @@ fun TorikumiBoutRow(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                Text(
-                    text = bout.eastRank ?: "",
-                    fontSize = 10.5.sp,
-                    color = SumoColors.MutedText,
-                    maxLines = 1
-                )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
-                    ResultMarkGlyph(eastMark, size = if (eastMark == '★') 14.dp else 12.dp)
+                    ResultMarkGlyph(eastMark, size = if (eastMark == '★') 13.dp else 11.dp)
                     Text(
-                        text = eastName,
-                        fontSize = if (eastName.length >= 5) 14.sp else 15.5.sp,
-                        fontWeight = if (eastWon) FontWeight.ExtraBold else FontWeight.SemiBold,
-                        color = if (eastWon) SumoColors.Heading else SumoColors.Text,
-                        maxLines = 1
+                        text = bout.eastRank ?: "",
+                        fontSize = 10.sp,
+                        color = SumoColors.MutedText,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
+                Text(
+                    text = eastName,
+                    fontSize = adaptiveBoutShikonaSp(eastName.length),
+                    fontWeight = if (eastWon) FontWeight.ExtraBold else FontWeight.SemiBold,
+                    color = if (eastWon) SumoColors.Heading else SumoColors.Text,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    softWrap = false
+                )
                 if (!eastRec.isNullOrBlank()) {
                     Text(
                         text = eastRec,
-                        fontSize = 11.5.sp,
+                        fontSize = 11.sp,
                         fontWeight = if (eastWon) FontWeight.Bold else FontWeight.Medium,
                         color = SumoColors.IndigoMid,
                         modifier = Modifier.let { m ->
-                            if (onOpenRikishiBasho != null) m.clickable { onOpenRikishiBasho(bout.eastRikishiId) } else m
+                            if (onOpenRikishiBasho != null && bout.eastRikishiId > 0) {
+                                m.clickable { onOpenRikishiBasho(bout.eastRikishiId) }
+                            } else m
                         }
                     )
                 }
@@ -549,7 +593,7 @@ fun TorikumiBoutRow(
         // Center Matchup Spine (Kimarite primary pill + H2H secondary pill + optional video)
         Column(
             modifier = Modifier
-                .width(86.dp)
+                .width(80.dp)
                 .fillMaxHeight()
                 .background(Color(0xFFF6F8FC))
                 .padding(horizontal = 4.dp, vertical = 7.dp),
@@ -579,11 +623,12 @@ fun TorikumiBoutRow(
             ) {
                 Text(
                     text = kim ?: (if (bout.isFusensho) "不戦勝" else "—"),
-                    fontSize = if ((kim?.length ?: 0) >= 6) 10.sp else 11.5.sp,
+                    fontSize = if ((kim?.length ?: 0) >= 6) 9.5.sp else 11.sp,
+                    lineHeight = 13.sp,
                     fontWeight = FontWeight.Bold,
                     color = kimFg,
                     textAlign = TextAlign.Center,
-                    maxLines = 1
+                    maxLines = 2
                 )
             }
             if (h2h != null && onOpenOpponent != null && bout.eastRikishiId > 0 && bout.westRikishiId > 0) {
@@ -602,7 +647,8 @@ fun TorikumiBoutRow(
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
                         color = SumoColors.Link,
-                        maxLines = 1
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
@@ -628,43 +674,48 @@ fun TorikumiBoutRow(
                 .weight(1f)
                 .fillMaxHeight()
                 .background(if (westWon) winTint else SumoColors.CardBg)
-                .clickable { onOpenRikishi(bout.westRikishiId) }
-                .padding(start = 4.dp, end = 7.dp, top = 8.dp, bottom = 8.dp),
+                .clickable(enabled = bout.westRikishiId > 0) { onOpenRikishi(bout.westRikishiId) }
+                .padding(start = 4.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             Column(
                 modifier = Modifier.weight(1f),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                Text(
-                    text = bout.westRank ?: "",
-                    fontSize = 10.5.sp,
-                    color = SumoColors.MutedText,
-                    maxLines = 1
-                )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     Text(
-                        text = westName,
-                        fontSize = if (westName.length >= 5) 14.sp else 15.5.sp,
-                        fontWeight = if (westWon) FontWeight.ExtraBold else FontWeight.SemiBold,
-                        color = if (westWon) SumoColors.Heading else SumoColors.Text,
-                        maxLines = 1
+                        text = bout.westRank ?: "",
+                        fontSize = 10.sp,
+                        color = SumoColors.MutedText,
+                        maxLines = 1,
+                        softWrap = false
                     )
-                    ResultMarkGlyph(westMark, size = if (westMark == '★') 14.dp else 12.dp)
+                    ResultMarkGlyph(westMark, size = if (westMark == '★') 13.dp else 11.dp)
                 }
+                Text(
+                    text = westName,
+                    fontSize = adaptiveBoutShikonaSp(westName.length),
+                    fontWeight = if (westWon) FontWeight.ExtraBold else FontWeight.SemiBold,
+                    color = if (westWon) SumoColors.Heading else SumoColors.Text,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    softWrap = false
+                )
                 if (!westRec.isNullOrBlank()) {
                     Text(
                         text = westRec,
-                        fontSize = 11.5.sp,
+                        fontSize = 11.sp,
                         fontWeight = if (westWon) FontWeight.Bold else FontWeight.Medium,
                         color = SumoColors.IndigoMid,
                         modifier = Modifier.let { m ->
-                            if (onOpenRikishiBasho != null) m.clickable { onOpenRikishiBasho(bout.westRikishiId) } else m
+                            if (onOpenRikishiBasho != null && bout.westRikishiId > 0) {
+                                m.clickable { onOpenRikishiBasho(bout.westRikishiId) }
+                            } else m
                         }
                     )
                 }
@@ -674,8 +725,8 @@ fun TorikumiBoutRow(
                 localPath = bout.westThumbPath,
                 contentDescription = westName,
                 modifier = Modifier
-                    .width(42.dp)
-                    .height(56.dp)
+                    .width(40.dp)
+                    .height(50.dp)
                     .clip(RoundedCornerShape(8.dp))
                     .border(
                         width = if (westWon) 1.3.dp else 0.6.dp,
@@ -683,6 +734,7 @@ fun TorikumiBoutRow(
                         shape = RoundedCornerShape(8.dp)
                     ),
                 contentScale = ContentScale.Crop,
+                alignment = Alignment.TopCenter,
                 placeholderText = westName
             )
         }

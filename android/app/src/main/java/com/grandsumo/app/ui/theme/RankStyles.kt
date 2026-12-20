@@ -64,24 +64,37 @@ data class RankTierStyle(
 )
 
 fun resolveSumoRankTier(divisionCode: Int?, rankLabel: String): SumoRankTier {
-    val s = rankLabel.trim()
+    val raw = rankLabel.trim()
+    val s = raw
+        .removePrefix("張出")
+        .removePrefix("東")
+        .removePrefix("西")
+        .removePrefix("張出")
+        .trim()
     return when {
         s.contains("横") -> SumoRankTier.YOKOZUNA
-        s.contains("大関") || (divisionCode == 1 && s.contains("大")) -> SumoRankTier.OZEKI
+        s.contains("大関") || (divisionCode == 1 && s.startsWith("大")) -> SumoRankTier.OZEKI
         s.contains("関脇") || s.startsWith("関") -> SumoRankTier.SEKIWAKE
         s.contains("小結") || s.startsWith("小") -> SumoRankTier.KOMUSUBI
-        divisionCode == 1 || s.startsWith("前頭") || s.startsWith("前") && !s.contains("相撲") -> SumoRankTier.MAEGASHIRA
+        divisionCode == 7 || s.contains("相撲") -> SumoRankTier.MAEZUMO
+        divisionCode == 1 || s.startsWith("前頭") || s.startsWith("前") -> SumoRankTier.MAEGASHIRA
         divisionCode == 2 || s.startsWith("十") -> SumoRankTier.JURYO
         divisionCode == 3 || s.startsWith("幕下") || s.startsWith("下") -> SumoRankTier.MAKUSHITA
         divisionCode == 4 || s.startsWith("三") -> SumoRankTier.SANDANME
         divisionCode == 5 || s.startsWith("序二") || s.startsWith("二") -> SumoRankTier.JONIDAN
-        divisionCode == 6 || s.startsWith("序ノ") || s.startsWith("口") -> SumoRankTier.JONOKUCHI
-        divisionCode == 7 || s.contains("相撲") -> SumoRankTier.MAEZUMO
+        divisionCode == 6 || s.startsWith("序ノ") || s.startsWith("序の") || s.startsWith("口") -> SumoRankTier.JONOKUCHI
         else -> SumoRankTier.BANZUKEGAI
     }
 }
 
-fun styleForRankTier(tier: SumoRankTier): RankTierStyle = when (tier) {
+private val RANK_TIER_STYLE_CACHE: Map<SumoRankTier, RankTierStyle> by lazy {
+    SumoRankTier.entries.associateWith { buildStyleForRankTier(it) }
+}
+
+fun styleForRankTier(tier: SumoRankTier): RankTierStyle =
+    RANK_TIER_STYLE_CACHE[tier] ?: buildStyleForRankTier(tier)
+
+private fun buildStyleForRankTier(tier: SumoRankTier): RankTierStyle = when (tier) {
     // 横綱: Imperial Kinpaku Gold & Deep Lacquer Ebony (most prestigious)
     SumoRankTier.YOKOZUNA -> RankTierStyle(
         tier = tier,
@@ -316,6 +329,7 @@ fun RankOrnamentOverlay(
     modifier: Modifier = Modifier,
     compact: Boolean = false
 ) {
+    if (style.tier == SumoRankTier.MAEZUMO || style.tier == SumoRankTier.BANZUKEGAI) return
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
@@ -509,6 +523,8 @@ private fun DrawScope.drawDiamondCrest(cx: Float, cy: Float, r: Float, wing: Flo
     drawDiamond(cx, cy, r, primary)
 }
 
+private val SpineBadgeShape = RoundedCornerShape(8.dp)
+
 /** Distinct vertical center spine badge in Banzuke cards with tier-specific Japanese ornamental styling. */
 @Composable
 fun RankSpineBadge(
@@ -516,7 +532,14 @@ fun RankSpineBadge(
     verticalRank: String,
     modifier: Modifier = Modifier
 ) {
-    val shape = RoundedCornerShape(8.dp)
+    val shape = SpineBadgeShape
+    val maxLineLen = verticalRank.split('\n').maxOfOrNull { it.length } ?: 1
+    val badgeFontSize = when {
+        style.tier == SumoRankTier.YOKOZUNA -> 13.sp
+        maxLineLen >= 3 -> 10.sp
+        else -> 12.sp
+    }
+    val badgeLineHeight = if (maxLineLen >= 3) 12.5.sp else 14.5.sp
     Box(
         modifier = modifier
             .width(36.dp)
@@ -570,12 +593,12 @@ fun RankSpineBadge(
         }
         Text(
             text = verticalRank,
-            fontSize = if (style.tier == SumoRankTier.YOKOZUNA) 13.sp else 12.sp,
-            lineHeight = 14.5.sp,
+            fontSize = badgeFontSize,
+            lineHeight = badgeLineHeight,
             fontWeight = FontWeight.ExtraBold,
             color = style.spineTextColor,
             textAlign = TextAlign.Center,
-            maxLines = 2,
+            maxLines = 3,
             modifier = Modifier.padding(horizontal = 1.dp)
         )
     }

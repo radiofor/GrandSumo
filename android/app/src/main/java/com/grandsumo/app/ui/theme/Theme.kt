@@ -12,11 +12,13 @@ import androidx.compose.ui.unit.sp
 /**
  * Modern Japanese Editorial Neo-Sumo Palette ("勝色・白練・金箔"):
  * Crisp gallery off-white canvas, pure white elevated cards, ceremonial deep indigo headers,
- * refined Kinpaku gold & vermilion accents — completely distinct from traditional beige web tables.
+ * refined Kinpaku gold & muted slate accents.
  */
 object SumoColors {
     val Page = Color(0xFFF3F5F9)
     val CardBg = Color(0xFFFFFFFF)
+    val TrayBg = Color(0xFFE6EBF3)
+    val ChipBg = Color(0xFFEEF2F8)
     val Indigo = Color(0xFF16233E)
     val IndigoMid = Color(0xFF243B6B)
     val IndigoSoft = Color(0xFFEAF0FB)
@@ -24,9 +26,7 @@ object SumoColors {
     val GoldSoft = Color(0xFFFDF6E4)
     val TableHeader = Color(0xFFECEFF6)
     val TableBorder = Color(0xFFE2E7F0)
-    val Section = Color(0xFF16233E)
     val Crimson = Color(0xFFC93838)
-    val CrimsonDark = Color(0xFF9E2525)
     val CrimsonSoft = Color(0xFFFCECEC)
     val Link = Color(0xFF1E3A8A)
     val Text = Color(0xFF1E293B)
@@ -34,26 +34,35 @@ object SumoColors {
     val MutedText = Color(0xFF64748B)
     val Button = Color(0xFF243B6B)
     val RefreshGreen = Color(0xFF1E7E57)
-    val StarStrip = Color(0xFFC89B3C)
     val Debut = Color(0xFFEEF4FF)
     val Retired = Color(0xFFF1F3F6)
-    val NewHighBorder = Color(0xFFC93838)
     val RankUp = Color(0xFF1E7E57)
+    val RankUpSoft = Color(0xFFE5F6ED)
     val RankDown = Color(0xFFC93838)
     val AwardGold = Color(0xFFB7791F)
 }
 
 private val LightColors = lightColorScheme(
     primary = SumoColors.Indigo,
-    secondary = SumoColors.Gold,
-    tertiary = SumoColors.Crimson,
-    background = SumoColors.Page,
-    surface = SumoColors.CardBg,
     onPrimary = Color.White,
+    primaryContainer = SumoColors.IndigoSoft,
+    onPrimaryContainer = SumoColors.Indigo,
+    secondary = SumoColors.Gold,
     onSecondary = SumoColors.Heading,
+    secondaryContainer = SumoColors.GoldSoft,
+    onSecondaryContainer = SumoColors.AwardGold,
+    tertiary = SumoColors.IndigoMid,
     onTertiary = Color.White,
+    background = SumoColors.Page,
     onBackground = SumoColors.Text,
-    onSurface = SumoColors.Text
+    surface = SumoColors.CardBg,
+    onSurface = SumoColors.Text,
+    surfaceVariant = SumoColors.TrayBg,
+    onSurfaceVariant = SumoColors.MutedText,
+    outline = SumoColors.TableBorder,
+    outlineVariant = SumoColors.TableHeader,
+    error = SumoColors.Crimson,
+    onError = Color.White
 )
 
 private val SumoTypography = Typography(

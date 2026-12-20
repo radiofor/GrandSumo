@@ -20,9 +20,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -30,6 +33,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -39,11 +43,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grandsumo.app.data.BanzukeRow
-import com.grandsumo.app.data.BashoItem
 import com.grandsumo.app.data.DivisionNames
 import com.grandsumo.app.data.RikishiBashoBoutRow
 import com.grandsumo.app.data.RikishiKimariteBoutRow
@@ -55,6 +57,7 @@ import com.grandsumo.app.ui.components.DropdownArrowGlyph
 import com.grandsumo.app.ui.components.LocalSumoNavigator
 import com.grandsumo.app.ui.components.PlayTriangleGlyph
 import com.grandsumo.app.ui.components.RankDeltaBadge
+import com.grandsumo.app.ui.components.ScrollToTopFab
 import com.grandsumo.app.ui.components.SectionBanner
 import com.grandsumo.app.ui.components.SegmentedTabGrid
 import com.grandsumo.app.ui.components.SumoTopBar
@@ -68,16 +71,13 @@ import com.grandsumo.app.ui.components.formatIsoDateShortMd
 import com.grandsumo.app.ui.components.isKinboshiBout
 import com.grandsumo.app.ui.components.openExternalUrl
 import com.grandsumo.app.ui.theme.HoshiStrip
+import com.grandsumo.app.ui.theme.LocalDataRevision
 import com.grandsumo.app.ui.theme.LocalSumoImage
 import com.grandsumo.app.ui.theme.ResultMarkGlyph
 import com.grandsumo.app.ui.theme.SumoColors
+import java.util.Locale
 
-/**
- * SumoDB `Rikishi_basho.aspx` equivalent:
- * Full day-by-day bouts for one wrestler in a selected basho, with basho stepper/picker,
- * clickable day -> Torikumi, clickable opponent -> Rikishi, clickable opponent record -> Opponent's RikishiBasho,
- * clickable H2H -> RikishiOpponent, and clickable kimarite -> RikishiKimariteBouts.
- */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RikishiBashoScreen(
     db: SumoDatabase,
@@ -93,35 +93,42 @@ fun RikishiBashoScreen(
 ) {
     val context = LocalContext.current
     val nav = LocalSumoNavigator.current
+    val dataRevision = LocalDataRevision.current
     var profile by remember(rikishiId) { mutableStateOf<RikishiProfile?>(null) }
     var banzukeHist by remember(rikishiId) { mutableStateOf<List<BanzukeRow>>(emptyList()) }
-    var selectedBashoId by remember(rikishiId, initialBashoId) { mutableStateOf(initialBashoId ?: "") }
+    var histLoaded by remember(rikishiId) { mutableStateOf(false) }
+    var selectedBashoId by rememberSaveable(rikishiId, initialBashoId) { mutableStateOf(initialBashoId ?: "") }
     var bashoInfo by remember(selectedBashoId) {
         mutableStateOf(db.peekAllBashos().firstOrNull { it.bashoId == selectedBashoId })
     }
-    var bouts by remember(rikishiId) { mutableStateOf<List<RikishiBashoBoutRow>>(emptyList()) }
-    var boutsLoaded by remember(rikishiId) { mutableStateOf(false) }
+    var boutsCache by remember(rikishiId, dataRevision) { mutableStateOf<Map<String, List<RikishiBashoBoutRow>>>(emptyMap()) }
     var showBashoPicker by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
 
-    LaunchedEffect(rikishiId) {
+    LaunchedEffect(rikishiId, dataRevision) {
         profile = db.getRikishiProfile(rikishiId)
         val hist = db.getRikishiBanzukeHistory(rikishiId)
         banzukeHist = hist
+        histLoaded = true
         if (selectedBashoId.isBlank() && hist.isNotEmpty()) {
             selectedBashoId = hist.first().bashoId
         }
     }
 
-    LaunchedEffect(rikishiId, selectedBashoId) {
+    LaunchedEffect(rikishiId, selectedBashoId, dataRevision) {
         if (selectedBashoId.isNotBlank()) {
             if (bashoInfo?.bashoId != selectedBashoId) {
                 bashoInfo = db.getBasho(selectedBashoId)
             }
-            bouts = db.getRikishiBashoBouts(rikishiId, selectedBashoId)
-            boutsLoaded = true
+            if (selectedBashoId !in boutsCache) {
+                val loaded = db.getRikishiBashoBouts(rikishiId, selectedBashoId)
+                boutsCache = boutsCache + (selectedBashoId to loaded)
+            }
         }
     }
 
+    val bouts = boutsCache[selectedBashoId].orEmpty()
+    val boutsLoaded = selectedBashoId in boutsCache
     val curIdx = remember(banzukeHist, selectedBashoId) { banzukeHist.indexOfFirst { it.bashoId == selectedBashoId } }
     val curBanzuke = remember(banzukeHist, curIdx) { banzukeHist.getOrNull(curIdx) }
     val displayName = profile?.shikona?.substringBefore(" ") ?: curBanzuke?.shikona?.substringBefore(" ") ?: "力士"
@@ -129,10 +136,12 @@ fun RikishiBashoScreen(
     Column(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
         SumoTopBar(
             title = "$displayName 場所戦績",
-            subtitle = listOfNotNull(
-                bashoInfo?.nameJp ?: formatBashoIdJp(selectedBashoId),
-                bashoInfo?.dateRangeJp?.ifBlank { null }
-            ).joinToString(" ／ "),
+            subtitle = if (selectedBashoId.isNotBlank()) {
+                listOfNotNull(
+                    bashoInfo?.nameJp ?: formatBashoIdJp(selectedBashoId),
+                    bashoInfo?.dateRangeJp?.ifBlank { null }
+                ).joinToString(" ／ ")
+            } else null,
             onBack = onBack,
             actions = {
                 if (selectedBashoId.isNotBlank()) {
@@ -152,13 +161,15 @@ fun RikishiBashoScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val canPrev = curIdx >= 0 && curIdx + 1 < banzukeHist.size
+            val prevCol = if (canPrev) SumoColors.Indigo else SumoColors.MutedText.copy(alpha = 0.4f)
             TextButton(
-                enabled = curIdx >= 0 && curIdx + 1 < banzukeHist.size,
+                enabled = canPrev,
                 onClick = { banzukeHist.getOrNull(curIdx + 1)?.let { selectedBashoId = it.bashoId } }
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                    ChevronGlyph(isLeft = true, color = SumoColors.Indigo, size = 11.dp)
-                    Text("先場所", fontSize = 12.sp, color = SumoColors.Indigo, fontWeight = FontWeight.SemiBold)
+                    ChevronGlyph(isLeft = true, color = prevCol, size = 11.dp)
+                    Text("先場所", fontSize = 12.sp, color = prevCol, fontWeight = FontWeight.SemiBold)
                 }
             }
             Row(
@@ -171,30 +182,75 @@ fun RikishiBashoScreen(
                 horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 Text(
-                    bashoInfo?.sumodbLabel ?: formatBashoIdJp(selectedBashoId),
+                    bashoInfo?.sumodbLabel ?: if (selectedBashoId.isNotBlank()) formatBashoIdJp(selectedBashoId) else "—",
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
                     color = SumoColors.Indigo
                 )
                 DropdownArrowGlyph(expanded = showBashoPicker, color = SumoColors.Indigo, size = 9.5.dp)
             }
+            val canNext = curIdx > 0
+            val nextCol = if (canNext) SumoColors.Indigo else SumoColors.MutedText.copy(alpha = 0.4f)
             TextButton(
-                enabled = curIdx > 0,
+                enabled = canNext,
                 onClick = { banzukeHist.getOrNull(curIdx - 1)?.let { selectedBashoId = it.bashoId } }
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text("翌場所", fontSize = 12.sp, color = SumoColors.Indigo, fontWeight = FontWeight.SemiBold)
-                    ChevronGlyph(isLeft = false, color = SumoColors.Indigo, size = 11.dp)
+                    Text("翌場所", fontSize = 12.sp, color = nextCol, fontWeight = FontWeight.SemiBold)
+                    ChevronGlyph(isLeft = false, color = nextCol, size = 11.dp)
                 }
             }
         }
 
+        if (histLoaded && selectedBashoId.isBlank()) {
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Text("出場場所の記録がありません", fontSize = 13.sp, color = SumoColors.MutedText)
+            }
+            return
+        }
+
+        Box(modifier = Modifier.weight(1f)) {
         LazyColumn(
-            modifier = Modifier.weight(1f),
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            // Summary Hero Card for this Basho (with portrait & bold record)
+            // Summary Hero Card for this Basho
             item {
+                val computedWins = remember(bouts) { bouts.count { !it.isPlayoff && it.didWin == true } }
+                val computedLosses = remember(bouts) { bouts.count { !it.isPlayoff && it.didWin == false } }
+                val kinboshiDays = remember(bouts, curBanzuke) {
+                    bouts.filter { b ->
+                        b.didWin == true && isKinboshiBout(
+                            b.divisionCode, b.isPlayoff, b.isFusensho,
+                            b.myRank ?: curBanzuke?.fullRankName, b.opponentRank
+                        )
+                    }.map { it.day }.toSet()
+                }
+                val rawHoshi = remember(curBanzuke, bouts) {
+                    curBanzuke?.hoshiStr?.ifBlank { null } ?: buildString {
+                        val byDay = bouts.filter { !it.isPlayoff }.associateBy { it.day }
+                        val maxD = (byDay.keys.maxOrNull() ?: 0).coerceAtMost(15)
+                        for (d in 1..maxD) append(byDay[d]?.myResultMark ?: '-')
+                    }
+                }
+                val hoshi = remember(rawHoshi, kinboshiDays) {
+                    if (kinboshiDays.isEmpty()) rawHoshi
+                    else buildString(rawHoshi.length) {
+                        var dayCounter = 0
+                        for (ch in rawHoshi) {
+                            if (ch in "○●□■★☆△-–") {
+                                dayCounter++
+                                append(if (dayCounter in kinboshiDays && ch == '○') '★' else ch)
+                            } else {
+                                append(ch)
+                            }
+                        }
+                    }
+                }
+                val rawHeya = curBanzuke?.heyaNameAtBasho ?: profile?.heyaName
+                val heyaText = formatHeyaName(rawHeya)
+
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -215,11 +271,12 @@ fun RikishiBashoScreen(
                             contentDescription = displayName,
                             modifier = Modifier
                                 .width(52.dp)
-                                .height(66.dp)
+                                .height(65.dp)
                                 .clip(RoundedCornerShape(10.dp))
                                 .border(1.4.dp, SumoColors.Gold.copy(alpha = 0.85f), RoundedCornerShape(10.dp))
                                 .clickable { onOpenRikishi(rikishiId) },
                             contentScale = ContentScale.Crop,
+                            alignment = Alignment.TopCenter,
                             placeholderText = displayName
                         )
                         Column(
@@ -245,49 +302,32 @@ fun RikishiBashoScreen(
                                 color = Color.White,
                                 modifier = Modifier.clickable { onOpenRikishi(rikishiId) }
                             )
-                            val heyaText = formatHeyaName(curBanzuke?.heyaNameAtBasho ?: profile?.heyaName)
-                            if (!heyaText.isNullOrBlank()) {
-                                Text(heyaText, fontSize = 11.sp, color = Color.White.copy(alpha = 0.72f))
+                            if (!heyaText.isNullOrBlank() && !rawHeya.isNullOrBlank()) {
+                                Text(
+                                    heyaText,
+                                    fontSize = 11.5.sp,
+                                    color = SumoColors.Gold.copy(alpha = 0.88f),
+                                    modifier = Modifier.clickable { nav.openHeyaByName(rawHeya) }
+                                )
                             }
                         }
                         Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            val computedWins = bouts.count { !it.isPlayoff && it.didWin == true }
-                            val computedLosses = bouts.count { !it.isPlayoff && it.didWin == false }
                             val recText = curBanzuke?.recordRaw?.ifBlank { null }
-                                ?: if (bouts.isNotEmpty()) "${computedWins}勝${computedLosses}敗" else "—"
+                                ?: if (boutsLoaded && bouts.isNotEmpty()) "${computedWins}勝${computedLosses}敗" else "—"
                             Text(recText, fontSize = 19.sp, fontWeight = FontWeight.ExtraBold, color = SumoColors.Gold)
-                            if (!curBanzuke?.awardMarks.isNullOrBlank()) {
+                            curBanzuke?.awardMarks?.ifBlank { null }?.let { marks ->
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(6.dp))
                                         .background(SumoColors.Gold.copy(alpha = 0.2f))
                                         .padding(horizontal = 7.dp, vertical = 2.dp)
                                 ) {
-                                    Text(curBanzuke!!.awardMarks!!, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = SumoColors.Gold)
+                                    Text(marks, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = SumoColors.Gold)
                                 }
                             }
                         }
                     }
 
-                    val kinboshiDays = remember(bouts, curBanzuke) {
-                        bouts.filter { b ->
-                            b.didWin == true && isKinboshiBout(
-                                b.divisionCode, b.isPlayoff, b.isFusensho,
-                                b.myRank ?: curBanzuke?.fullRankName, b.opponentRank
-                            )
-                        }.map { it.day }.toSet()
-                    }
-                    val rawHoshi = curBanzuke?.hoshiStr?.ifBlank { null } ?: buildString {
-                        val byDay = bouts.filter { !it.isPlayoff }.associateBy { it.day }
-                        val maxD = (byDay.keys.maxOrNull() ?: 0).coerceAtMost(15)
-                        for (d in 1..maxD) append(byDay[d]?.myResultMark ?: '-')
-                    }
-                    val hoshi = remember(rawHoshi, kinboshiDays) {
-                        if (kinboshiDays.isEmpty()) rawHoshi
-                        else rawHoshi.mapIndexed { idx, ch ->
-                            if ((idx + 1) in kinboshiDays && ch == '○') '★' else ch
-                        }.joinToString("")
-                    }
                     if (hoshi.isNotBlank()) {
                         Box(
                             modifier = Modifier
@@ -305,10 +345,16 @@ fun RikishiBashoScreen(
             }
 
             item {
-                SectionBanner("日別取組一覧", "${bouts.size}番")
+                SectionBanner("日別取組一覧", if (boutsLoaded) "${bouts.size}番" else "")
             }
 
-            if (boutsLoaded && bouts.isEmpty()) {
+            if (!boutsLoaded) {
+                item {
+                    Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = SumoColors.Indigo)
+                    }
+                }
+            } else if (bouts.isEmpty()) {
                 item {
                     Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
                         Text(
@@ -354,7 +400,6 @@ fun RikishiBashoScreen(
                         .height(IntrinsicSize.Min),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Subtle left win/loss accent stripe (gold for win, soft slate for loss)
                     Box(
                         modifier = Modifier
                             .width(3.5.dp)
@@ -396,69 +441,69 @@ fun RikishiBashoScreen(
                             }
                         }
 
-                        // Result Mark (★ for Kinboshi!)
+                        // Result Mark (★ for Kinboshi)
                         Box(Modifier.width(16.dp), contentAlignment = Alignment.Center) {
                             ResultMarkGlyph(displayMark, size = if (isKinboshi) 15.dp else 13.dp)
                         }
 
-                        // Opponent Portrait
+                        // Exact 4:5 Opponent Portrait with TopCenter framing
                         LocalSumoImage(
                             db = db,
                             localPath = b.opponentThumbPath,
                             contentDescription = oppName,
                             modifier = Modifier
-                                .width(38.dp)
+                                .width(40.dp)
                                 .height(50.dp)
                                 .clip(RoundedCornerShape(7.dp))
                                 .border(0.6.dp, SumoColors.TableBorder, RoundedCornerShape(7.dp))
-                                .clickable { if (b.opponentId > 0) onOpenRikishi(b.opponentId) },
+                                .clickable(enabled = b.opponentId > 0) { onOpenRikishi(b.opponentId) },
                             contentScale = ContentScale.Crop,
+                            alignment = Alignment.TopCenter,
                             placeholderText = oppName
                         )
 
-                        // Opponent Info + Kimarite Pill (fills middle space cleanly)
+                        // Opponent Info + Kimarite Pill (FlowRow prevents narrow-screen hard clipping)
                         Column(
                             modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                itemVerticalAlignment = Alignment.CenterVertically
                             ) {
                                 if (!b.opponentRank.isNullOrBlank()) {
                                     Box(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(4.dp))
-                                            .background(Color(0xFFEEF2F8))
+                                            .background(SumoColors.ChipBg)
                                             .padding(horizontal = 5.dp, vertical = 1.dp)
                                     ) {
-                                        Text(b.opponentRank, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = SumoColors.IndigoMid, maxLines = 1)
+                                        Text(b.opponentRank, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = SumoColors.IndigoMid, softWrap = false)
                                     }
                                 }
                                 Text(
                                     text = oppName,
-                                    fontSize = 15.5.sp,
+                                    fontSize = if (oppName.length >= 6) 13.5.sp else 15.sp,
                                     fontWeight = FontWeight.ExtraBold,
                                     color = SumoColors.Heading,
-                                    maxLines = 1,
-                                    modifier = Modifier.clickable {
-                                        if (b.opponentId > 0) onOpenRikishi(b.opponentId)
+                                    modifier = Modifier.clickable(enabled = b.opponentId > 0) {
+                                        onOpenRikishi(b.opponentId)
                                     }
                                 )
                             }
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                                itemVerticalAlignment = Alignment.CenterVertically
                             ) {
                                 if (!b.kimariteName.isNullOrBlank()) {
                                     Box(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(6.dp))
                                             .background(if (won) SumoColors.Indigo else Color(0xFFEDF1F7))
-                                            .clickable {
-                                                if (b.didWin != null) {
-                                                    onOpenKimariteBouts(rikishiId, b.kimariteName, b.didWin)
-                                                }
+                                            .clickable(enabled = b.didWin != null) {
+                                                b.didWin?.let { onOpenKimariteBouts(rikishiId, b.kimariteName, it) }
                                             }
                                             .padding(horizontal = 7.dp, vertical = 2.dp)
                                     ) {
@@ -485,8 +530,8 @@ fun RikishiBashoScreen(
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Medium,
                                         color = SumoColors.IndigoMid,
-                                        modifier = Modifier.clickable {
-                                            if (b.opponentId > 0) onOpenRikishiBasho(b.opponentId, b.bashoId)
+                                        modifier = Modifier.clickable(enabled = b.opponentId > 0) {
+                                            onOpenRikishiBasho(b.opponentId, b.bashoId)
                                         }
                                     )
                                 }
@@ -505,7 +550,7 @@ fun RikishiBashoScreen(
                             }
                         }
 
-                        // Right H2H Stat Box ("対戦" + "1-4")
+                        // Right H2H Stat Box
                         if (b.opponentId > 0) {
                             val h2hBg = when {
                                 b.h2hWins > b.h2hLosses -> SumoColors.GoldSoft
@@ -542,9 +587,15 @@ fun RikishiBashoScreen(
             }
             item { Spacer(Modifier.height(24.dp)) }
         }
+        ScrollToTopFab(listState)
+        }
     }
 
     if (showBashoPicker) {
+        val pickerInitIdx = remember(banzukeHist, selectedBashoId) {
+            banzukeHist.indexOfFirst { it.bashoId == selectedBashoId }.coerceAtLeast(0)
+        }
+        val pickerState = rememberLazyListState(initialFirstVisibleItemIndex = pickerInitIdx)
         AlertDialog(
             onDismissRequest = { showBashoPicker = false },
             containerColor = SumoColors.Page,
@@ -557,8 +608,8 @@ fun RikishiBashoScreen(
                 )
             },
             text = {
-                LazyColumn(modifier = Modifier.height(410.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    items(banzukeHist, key = { it.bashoId }) { row ->
+                LazyColumn(state = pickerState, modifier = Modifier.height(410.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    itemsIndexed(banzukeHist, key = { idx, row -> "${row.bashoId}_${row.divisionCode}_${row.rankOrder}_$idx" }) { _, row ->
                         val isCur = row.bashoId == selectedBashoId
                         val rec = cleanRecordRaw(row.recordRaw)
                         Row(
@@ -594,7 +645,7 @@ fun RikishiBashoScreen(
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(6.dp))
-                                        .background(if (isCur) SumoColors.Indigo else Color(0xFFEEF2F8))
+                                        .background(if (isCur) SumoColors.Indigo else SumoColors.ChipBg)
                                         .padding(horizontal = 8.dp, vertical = 4.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -638,14 +689,16 @@ fun RikishiOpponentScreen(
 ) {
     val context = LocalContext.current
     val nav = LocalSumoNavigator.current
+    val dataRevision = LocalDataRevision.current
     var profileA by remember(rikishiId) { mutableStateOf<RikishiProfile?>(null) }
     var profileB by remember(opponentId) { mutableStateOf<RikishiProfile?>(null) }
     var bouts by remember(rikishiId, opponentId) { mutableStateOf<List<TorikumiBout>>(emptyList()) }
     var boutsLoaded by remember(rikishiId, opponentId) { mutableStateOf(false) }
-    var filterDiv by remember(rikishiId, opponentId) { mutableStateOf<Int?>(null) } // null = all, -1 = playoffs only
-    var oldestFirst by remember { mutableStateOf(false) }
+    var filterDiv by rememberSaveable(rikishiId, opponentId) { mutableStateOf<Int?>(null) }
+    var oldestFirst by rememberSaveable(rikishiId, opponentId) { mutableStateOf(false) }
+    val listState = rememberLazyListState()
 
-    LaunchedEffect(rikishiId, opponentId) {
+    LaunchedEffect(rikishiId, opponentId, dataRevision) {
         profileA = db.getRikishiProfile(rikishiId)
         profileB = db.getRikishiProfile(opponentId)
         bouts = db.getRikishiH2HBouts(rikishiId, opponentId)
@@ -664,6 +717,24 @@ fun RikishiOpponentScreen(
     val playoffBouts = remember(bouts) { bouts.filter { it.isPlayoff } }
     val fusenBouts = remember(bouts) { bouts.filter { it.isFusensho } }
     val distinctDivs = remember(bouts) { bouts.map { it.divisionCode }.distinct().sorted() }
+    val summaryNotes = remember(bouts, distinctDivs, playoffBouts, fusenBouts, rikishiId, opponentId) {
+        buildList {
+            distinctDivs.forEach { dc ->
+                val sub = bouts.filter { it.divisionCode == dc }
+                val w1 = sub.count { it.winnerRikishiId == rikishiId }
+                val w2 = sub.count { it.winnerRikishiId == opponentId }
+                add("${DivisionNames.nameOf(dc)} $w1-$w2")
+            }
+            if (playoffBouts.isNotEmpty()) {
+                val pw1 = playoffBouts.count { it.winnerRikishiId == rikishiId }
+                val pw2 = playoffBouts.count { it.winnerRikishiId == opponentId }
+                add("決定戦 $pw1-$pw2")
+            }
+            if (fusenBouts.isNotEmpty()) {
+                add("不戦 ${fusenBouts.size}")
+            }
+        }
+    }
 
     val displayed = remember(bouts, filterDiv, oldestFirst) {
         val base = when (filterDiv) {
@@ -676,21 +747,25 @@ fun RikishiOpponentScreen(
 
     Column(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
         SumoTopBar(
-            title = "対戦成績（$nameA vs $nameB）",
-            subtitle = "通算 ${winsA}勝 ${winsB}敗（全${bouts.size}番）",
+            title = "対戦成績（$nameA 対 $nameB）",
+            subtitle = if (boutsLoaded) "通算 ${winsA}勝 ${winsB}敗（全${bouts.size}番）" else null,
             onBack = onBack
         )
 
+        Box(modifier = Modifier.weight(1f)) {
         LazyColumn(
-            modifier = Modifier.weight(1f),
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            // VS Hero Card (bold portraits, big score, win rate bar, FlowRow chips)
+            // H2H Hero Card (symmetric tie styling, exact 4:5 TopCenter portraits)
             item {
                 val tot = (winsA + winsB).coerceAtLeast(1)
                 val fracA = (winsA.toFloat() / tot).coerceIn(0f, 1f)
-                val pctA = if (winsA + winsB > 0) String.format("%.1f%%", fracA * 100f) else "—"
-                val pctB = if (winsA + winsB > 0) String.format("%.1f%%", (1f - fracA) * 100f) else "—"
+                val pctA = if (winsA + winsB > 0) String.format(Locale.US, "%.1f%%", fracA * 100f) else "—"
+                val pctB = if (winsA + winsB > 0) String.format(Locale.US, "%.1f%%", (1f - fracA) * 100f) else "—"
+                val aLeads = winsA > winsB
+                val bLeads = winsB > winsA
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -718,28 +793,36 @@ fun RikishiOpponentScreen(
                                 localPath = profileA?.thumbLocalPath ?: profileA?.photoLocalPath ?: profileA?.sumodbPhotoLocalPath,
                                 contentDescription = nameA,
                                 modifier = Modifier
-                                    .width(62.dp)
-                                    .height(78.dp)
+                                    .width(64.dp)
+                                    .height(80.dp)
                                     .clip(RoundedCornerShape(11.dp))
                                     .border(
-                                        width = if (winsA >= winsB) 2.dp else 1.2.dp,
-                                        color = if (winsA >= winsB) SumoColors.Gold else Color.White.copy(alpha = 0.45f),
+                                        width = if (aLeads) 2.dp else 1.2.dp,
+                                        color = if (aLeads) SumoColors.Gold else Color.White.copy(alpha = 0.45f),
                                         shape = RoundedCornerShape(11.dp)
                                     ),
                                 contentScale = ContentScale.Crop,
+                                alignment = Alignment.TopCenter,
                                 placeholderText = nameA
                             )
-                            Text(nameA, fontSize = 16.5.sp, fontWeight = FontWeight.ExtraBold, color = Color.White, maxLines = 1)
+                            Text(
+                                nameA,
+                                fontSize = if (nameA.length >= 6) 13.5.sp else 16.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color.White,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2
+                            )
                             val subA = listOfNotNull(
                                 profileA?.highestRank?.ifBlank { null },
                                 formatHeyaName(profileA?.heyaName, withSuffix = false)
                             ).joinToString("・")
                             if (subA.isNotBlank()) {
-                                Text(subA, fontSize = 10.5.sp, color = Color.White.copy(alpha = 0.76f), maxLines = 1)
+                                Text(subA, fontSize = 10.sp, color = Color.White.copy(alpha = 0.76f), textAlign = TextAlign.Center, maxLines = 2)
                             }
                         }
 
-                        // Score Display
+                        // Score Display (symmetric tie styling)
                         Column(
                             modifier = Modifier.padding(horizontal = 6.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -750,18 +833,18 @@ fun RikishiOpponentScreen(
                                     "$winsA",
                                     fontSize = 32.sp,
                                     fontWeight = FontWeight.ExtraBold,
-                                    color = if (winsA >= winsB) SumoColors.Gold else Color.White
+                                    color = if (aLeads) SumoColors.Gold else Color.White
                                 )
                                 Text("-", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Color.White.copy(alpha = 0.55f))
                                 Text(
                                     "$winsB",
                                     fontSize = 32.sp,
                                     fontWeight = FontWeight.ExtraBold,
-                                    color = if (winsB > winsA) SumoColors.Gold else Color.White
+                                    color = if (bLeads) SumoColors.Gold else Color.White
                                 )
                             }
                             Text("全${bouts.size}番", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = Color.White.copy(alpha = 0.85f))
-                            Text("$pctA  ·  $pctB", fontSize = 10.sp, color = Color.White.copy(alpha = 0.65f))
+                            Text("$pctA・$pctB", fontSize = 10.sp, color = Color.White.copy(alpha = 0.65f))
                         }
 
                         // Wrestler B
@@ -777,24 +860,32 @@ fun RikishiOpponentScreen(
                                 localPath = profileB?.thumbLocalPath ?: profileB?.photoLocalPath ?: profileB?.sumodbPhotoLocalPath,
                                 contentDescription = nameB,
                                 modifier = Modifier
-                                    .width(62.dp)
-                                    .height(78.dp)
+                                    .width(64.dp)
+                                    .height(80.dp)
                                     .clip(RoundedCornerShape(11.dp))
                                     .border(
-                                        width = if (winsB > winsA) 2.dp else 1.2.dp,
-                                        color = if (winsB > winsA) SumoColors.Gold else Color.White.copy(alpha = 0.45f),
+                                        width = if (bLeads) 2.dp else 1.2.dp,
+                                        color = if (bLeads) SumoColors.Gold else Color.White.copy(alpha = 0.45f),
                                         shape = RoundedCornerShape(11.dp)
                                     ),
                                 contentScale = ContentScale.Crop,
+                                alignment = Alignment.TopCenter,
                                 placeholderText = nameB
                             )
-                            Text(nameB, fontSize = 16.5.sp, fontWeight = FontWeight.ExtraBold, color = Color.White, maxLines = 1)
+                            Text(
+                                nameB,
+                                fontSize = if (nameB.length >= 6) 13.5.sp else 16.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color.White,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2
+                            )
                             val subB = listOfNotNull(
                                 profileB?.highestRank?.ifBlank { null },
                                 formatHeyaName(profileB?.heyaName, withSuffix = false)
                             ).joinToString("・")
                             if (subB.isNotBlank()) {
-                                Text(subB, fontSize = 10.5.sp, color = Color.White.copy(alpha = 0.76f), maxLines = 1)
+                                Text(subB, fontSize = 10.sp, color = Color.White.copy(alpha = 0.76f), textAlign = TextAlign.Center, maxLines = 2)
                             }
                         }
                     }
@@ -812,23 +903,6 @@ fun RikishiOpponentScreen(
                         }
                     }
 
-                    // Breakdown chips (FlowRow, centered, zero horizontal scroll)
-                    val summaryNotes = buildList {
-                        distinctDivs.forEach { dc ->
-                            val sub = bouts.filter { it.divisionCode == dc }
-                            val w1 = sub.count { it.winnerRikishiId == rikishiId }
-                            val w2 = sub.count { it.winnerRikishiId == opponentId }
-                            add("${DivisionNames.nameOf(dc)} $w1-$w2")
-                        }
-                        if (playoffBouts.isNotEmpty()) {
-                            val pw1 = playoffBouts.count { it.winnerRikishiId == rikishiId }
-                            val pw2 = playoffBouts.count { it.winnerRikishiId == opponentId }
-                            add("決定戦 $pw1-$pw2")
-                        }
-                        if (fusenBouts.isNotEmpty()) {
-                            add("不戦 ${fusenBouts.size}")
-                        }
-                    }
                     if (summaryNotes.isNotEmpty()) {
                         FlowRow(
                             modifier = Modifier.fillMaxWidth(),
@@ -1003,34 +1077,35 @@ fun RikishiOpponentScreen(
                                 .fillMaxHeight()
                                 .background(if (aWon) winTint else SumoColors.CardBg)
                                 .clickable { nav.openRikishiBasho(rikishiId, b.bashoId) }
-                                .padding(horizontal = 8.dp, vertical = 9.dp),
+                                .padding(horizontal = 6.dp, vertical = 9.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically)
                         ) {
-                            Text(aRank ?: "", fontSize = 10.5.sp, color = SumoColors.MutedText, maxLines = 1)
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
-                                ResultMarkGlyph(markA, size = if (markA == '★') 14.5.dp else 12.5.dp)
-                                Text(
-                                    aName,
-                                    fontSize = 15.5.sp,
-                                    fontWeight = if (aWon) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                    color = if (aWon) SumoColors.Heading else SumoColors.Text,
-                                    maxLines = 1
-                                )
+                                ResultMarkGlyph(markA, size = if (markA == '★') 14.dp else 11.5.dp)
+                                Text(aRank ?: "", fontSize = 10.sp, color = SumoColors.MutedText, maxLines = 1, softWrap = false)
                             }
+                            Text(
+                                aName,
+                                fontSize = if (aName.length >= 6) 12.5.sp else if (aName.length == 5) 13.8.sp else 15.sp,
+                                fontWeight = if (aWon) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                color = if (aWon) SumoColors.Heading else SumoColors.Text,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2
+                            )
                         }
 
                         val kim = b.kimariteName
                         val hasKim = !kim.isNullOrBlank()
                         Box(
                             modifier = Modifier
-                                .width(92.dp)
+                                .width(88.dp)
                                 .fillMaxHeight()
                                 .background(Color(0xFFF6F8FC))
-                                .padding(horizontal = 6.dp, vertical = 9.dp),
+                                .padding(horizontal = 5.dp, vertical = 9.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Box(
@@ -1050,14 +1125,16 @@ fun RikishiOpponentScreen(
                             ) {
                                 Text(
                                     kim ?: (if (b.isFusensho) "不戦勝" else "—"),
-                                    fontSize = if ((kim?.length ?: 0) >= 6) 10.sp else 11.5.sp,
+                                    fontSize = if ((kim?.length ?: 0) >= 6) 9.5.sp else 11.sp,
+                                    lineHeight = 13.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = when {
                                         hasKim -> Color.White
                                         b.isFusensho -> SumoColors.AwardGold
                                         else -> SumoColors.MutedText
                                     },
-                                    maxLines = 1
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 2
                                 )
                             }
                         }
@@ -1068,37 +1145,40 @@ fun RikishiOpponentScreen(
                                 .fillMaxHeight()
                                 .background(if (bWon) winTint else SumoColors.CardBg)
                                 .clickable { nav.openRikishiBasho(opponentId, b.bashoId) }
-                                .padding(horizontal = 8.dp, vertical = 9.dp),
+                                .padding(horizontal = 6.dp, vertical = 9.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically)
                         ) {
-                            Text(bRank ?: "", fontSize = 10.5.sp, color = SumoColors.MutedText, maxLines = 1)
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
-                                Text(
-                                    bName,
-                                    fontSize = 15.5.sp,
-                                    fontWeight = if (bWon) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                    color = if (bWon) SumoColors.Heading else SumoColors.Text,
-                                    maxLines = 1
-                                )
-                                ResultMarkGlyph(markB, size = if (markB == '★') 14.5.dp else 12.5.dp)
+                                Text(bRank ?: "", fontSize = 10.sp, color = SumoColors.MutedText, maxLines = 1, softWrap = false)
+                                ResultMarkGlyph(markB, size = if (markB == '★') 14.dp else 11.5.dp)
                             }
+                            Text(
+                                bName,
+                                fontSize = if (bName.length >= 6) 12.5.sp else if (bName.length == 5) 13.8.sp else 15.sp,
+                                fontWeight = if (bWon) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                color = if (bWon) SumoColors.Heading else SumoColors.Text,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2
+                            )
                         }
                     }
                 }
             }
             item { Spacer(Modifier.height(24.dp)) }
         }
+        ScrollToTopFab(listState)
+        }
     }
 }
 
 /**
- * SumoDB `Rikishi_kim.aspx` equivalent:
  * All bouts won or lost by a specific kimarite for a given wrestler.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RikishiKimariteBoutsScreen(
     db: SumoDatabase,
@@ -1112,23 +1192,31 @@ fun RikishiKimariteBoutsScreen(
 ) {
     val context = LocalContext.current
     val nav = LocalSumoNavigator.current
+    val dataRevision = LocalDataRevision.current
     var profile by remember(rikishiId) { mutableStateOf<RikishiProfile?>(null) }
-    var asWinner by remember(rikishiId, kimariteName, initialAsWinner) { mutableStateOf(initialAsWinner) }
-    var bouts by remember(rikishiId, kimariteName) { mutableStateOf<List<RikishiKimariteBoutRow>>(emptyList()) }
-    var boutsLoaded by remember(rikishiId, kimariteName) { mutableStateOf(false) }
+    var asWinner by rememberSaveable(rikishiId, kimariteName, initialAsWinner) { mutableStateOf(initialAsWinner) }
+    var winBouts by remember(rikishiId, kimariteName, dataRevision) { mutableStateOf<List<RikishiKimariteBoutRow>>(emptyList()) }
+    var loseBouts by remember(rikishiId, kimariteName, dataRevision) { mutableStateOf<List<RikishiKimariteBoutRow>>(emptyList()) }
+    var loadedModes by remember(rikishiId, kimariteName, dataRevision) { mutableStateOf<Set<Boolean>>(emptySet()) }
+    val listState = rememberLazyListState()
 
-    LaunchedEffect(rikishiId) { profile = db.getRikishiProfile(rikishiId) }
-    LaunchedEffect(rikishiId, kimariteName, asWinner) {
-        bouts = db.getRikishiBoutsByKimarite(rikishiId, kimariteName, asWinner)
-        boutsLoaded = true
+    LaunchedEffect(rikishiId, dataRevision) { profile = db.getRikishiProfile(rikishiId) }
+    LaunchedEffect(rikishiId, kimariteName, asWinner, dataRevision) {
+        if (asWinner !in loadedModes) {
+            val loaded = db.getRikishiBoutsByKimarite(rikishiId, kimariteName, asWinner)
+            if (asWinner) winBouts = loaded else loseBouts = loaded
+            loadedModes = loadedModes + asWinner
+        }
     }
 
+    val bouts = if (asWinner) winBouts else loseBouts
+    val curLoaded = asWinner in loadedModes
     val name = profile?.shikona?.substringBefore(" ") ?: "力士"
 
     Column(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
         SumoTopBar(
-            title = "$name × $kimariteName",
-            subtitle = "${if (asWinner) "勝ち決まり手" else "負け決まり手"}（全${bouts.size}番）",
+            title = "$name・$kimariteName",
+            subtitle = if (curLoaded) "${if (asWinner) "勝ち決まり手" else "負け決まり手"}（全${bouts.size}番）" else if (asWinner) "勝ち決まり手" else "負け決まり手",
             onBack = onBack,
             actions = {
                 TopBarActionButton("技図鑑") { nav.openKimariteByName(kimariteName) }
@@ -1144,12 +1232,25 @@ fun RikishiKimariteBoutsScreen(
             onSelect = { asWinner = it }
         )
 
+        Box(modifier = Modifier.weight(1f)) {
         LazyColumn(
-            modifier = Modifier.weight(1f),
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            item { SectionBanner("${kimariteName}での${if (asWinner) "勝ち" else "負け"}取組一覧", "${bouts.size}番") }
-            if (boutsLoaded && bouts.isEmpty()) {
+            item {
+                SectionBanner(
+                    "${kimariteName}での${if (asWinner) "勝ち" else "負け"}取組一覧",
+                    if (curLoaded) "${bouts.size}番" else ""
+                )
+            }
+            if (!curLoaded) {
+                item {
+                    Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = SumoColors.Indigo)
+                    }
+                }
+            } else if (bouts.isEmpty()) {
                 item {
                     Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
                         Text("該当する取組データがありません", fontSize = 13.sp, color = SumoColors.MutedText)
@@ -1232,7 +1333,7 @@ fun RikishiKimariteBoutsScreen(
                         }
                     }
 
-                    // Main Bout Row with Opponent Portrait
+                    // Main Bout Row with Exact 4:5 TopCenter Opponent Portrait
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1249,39 +1350,40 @@ fun RikishiKimariteBoutsScreen(
                             contentDescription = oppName,
                             modifier = Modifier
                                 .width(40.dp)
-                                .height(52.dp)
+                                .height(50.dp)
                                 .clip(RoundedCornerShape(7.dp))
                                 .border(0.6.dp, SumoColors.TableBorder, RoundedCornerShape(7.dp))
-                                .clickable { if (b.opponentId > 0) onOpenRikishi(b.opponentId) },
+                                .clickable(enabled = b.opponentId > 0) { onOpenRikishi(b.opponentId) },
                             contentScale = ContentScale.Crop,
+                            alignment = Alignment.TopCenter,
                             placeholderText = oppName
                         )
                         Column(
                             modifier = Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                itemVerticalAlignment = Alignment.CenterVertically
                             ) {
                                 if (!b.opponentRank.isNullOrBlank()) {
                                     Box(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(4.dp))
-                                            .background(Color(0xFFEEF2F8))
+                                            .background(SumoColors.ChipBg)
                                             .padding(horizontal = 5.dp, vertical = 1.dp)
                                     ) {
-                                        Text(b.opponentRank, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = SumoColors.IndigoMid, maxLines = 1)
+                                        Text(b.opponentRank, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = SumoColors.IndigoMid, softWrap = false)
                                     }
                                 }
                                 Text(
                                     text = oppName,
-                                    fontSize = 15.5.sp,
+                                    fontSize = if (oppName.length >= 6) 13.5.sp else 15.sp,
                                     fontWeight = FontWeight.ExtraBold,
                                     color = SumoColors.Heading,
-                                    maxLines = 1,
-                                    modifier = Modifier.clickable {
-                                        if (b.opponentId > 0) onOpenRikishi(b.opponentId)
+                                    modifier = Modifier.clickable(enabled = b.opponentId > 0) {
+                                        onOpenRikishi(b.opponentId)
                                     }
                                 )
                             }
@@ -1289,7 +1391,6 @@ fun RikishiKimariteBoutsScreen(
                                 "自分：${b.myRank ?: ""} ${b.myShikona.substringBefore(" ")}".trim(),
                                 fontSize = 11.sp,
                                 color = SumoColors.Link,
-                                maxLines = 1,
                                 modifier = Modifier.clickable { nav.openRikishiBasho(rikishiId, b.bashoId) }
                             )
                         }
@@ -1312,6 +1413,8 @@ fun RikishiKimariteBoutsScreen(
                 }
             }
             item { Spacer(Modifier.height(24.dp)) }
+        }
+        ScrollToTopFab(listState)
         }
     }
 }

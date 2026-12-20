@@ -8,7 +8,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,12 +21,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -35,6 +35,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,9 +43,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grandsumo.app.data.BanzukeRow
@@ -56,7 +60,6 @@ import com.grandsumo.app.data.RelatedRikishiItem
 import com.grandsumo.app.data.RikishiProfile
 import com.grandsumo.app.data.SumoDatabase
 import com.grandsumo.app.ui.components.ChevronGlyph
-import com.grandsumo.app.ui.components.CloseIconGlyph
 import com.grandsumo.app.ui.components.FullscreenLocalImageDialog
 import com.grandsumo.app.ui.components.InfoKeyValueRow
 import com.grandsumo.app.ui.components.LocalSumoNavigator
@@ -64,6 +67,7 @@ import com.grandsumo.app.ui.components.RankDeltaBadge
 import com.grandsumo.app.ui.components.ScrollToTopFab
 import com.grandsumo.app.ui.components.SectionBanner
 import com.grandsumo.app.ui.components.SegmentedTabGrid
+import com.grandsumo.app.ui.components.SumoSearchField
 import com.grandsumo.app.ui.components.SumoTopBar
 import com.grandsumo.app.ui.components.extractBirthplaceFilterKey
 import com.grandsumo.app.ui.components.formatBashoIdJp
@@ -71,10 +75,15 @@ import com.grandsumo.app.ui.components.formatBirthDateJp
 import com.grandsumo.app.ui.components.formatHeyaName
 import com.grandsumo.app.ui.components.parseJapaneseBashoId
 import com.grandsumo.app.ui.theme.HoshiStrip
+import com.grandsumo.app.ui.theme.LocalDataRevision
 import com.grandsumo.app.ui.theme.LocalSumoImage
 import com.grandsumo.app.ui.theme.SumoColors
 import org.json.JSONObject
+import java.util.Locale
 
+private val TOKUIWAZA_SPLIT_REGEX = Regex("[・、,/／\\s　]+")
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RikishiDetailScreen(
     db: SumoDatabase,
@@ -87,8 +96,10 @@ fun RikishiDetailScreen(
     onOpenKimariteBouts: (Int, String, Boolean) -> Unit,
     onOpenHeya: (Int) -> Unit
 ) {
+    val dataRevision = LocalDataRevision.current
     var profile by remember(rikishiId) { mutableStateOf<RikishiProfile?>(null) }
-    var selectedTab by remember(rikishiId) { mutableIntStateOf(0) }
+    var profileLoaded by remember(rikishiId) { mutableStateOf(false) }
+    var selectedTab by rememberSaveable(rikishiId) { mutableIntStateOf(0) }
     var banzukeHist by remember(rikishiId) { mutableStateOf<List<BanzukeRow>>(emptyList()) }
     var measurements by remember(rikishiId) { mutableStateOf<List<MeasurementPoint>>(emptyList()) }
     var h2hList by remember(rikishiId) { mutableStateOf<List<H2HOpponentSummary>>(emptyList()) }
@@ -96,19 +107,20 @@ fun RikishiDetailScreen(
     var loseKimarite by remember(rikishiId) { mutableStateOf<List<KimariteCountStat>>(emptyList()) }
     var questionnaire by remember(rikishiId) { mutableStateOf<List<QuestionnaireItem>>(emptyList()) }
     var related by remember(rikishiId) { mutableStateOf<List<RelatedRikishiItem>>(emptyList()) }
-    var loadedTabs by remember(rikishiId) { mutableStateOf<Set<Int>>(emptySet()) }
+    var loadedTabs by remember(rikishiId, dataRevision) { mutableStateOf<Set<Int>>(emptySet()) }
     var fullscreenPhoto by remember(rikishiId) { mutableStateOf<Pair<String, String>?>(null) }
 
-    LaunchedEffect(rikishiId) {
+    LaunchedEffect(rikishiId, dataRevision) {
         val p = db.getRikishiProfile(rikishiId)
         profile = p
+        profileLoaded = true
         if (p?.nskId != null) {
             questionnaire = db.getRikishiQuestionnaire(p.nskId)
             related = db.getRikishiRelated(p.nskId)
         }
     }
 
-    LaunchedEffect(rikishiId, selectedTab) {
+    LaunchedEffect(rikishiId, selectedTab, dataRevision) {
         if (selectedTab !in loadedTabs) {
             when (selectedTab) {
                 1 -> banzukeHist = db.getRikishiBanzukeHistory(rikishiId)
@@ -125,7 +137,7 @@ fun RikishiDetailScreen(
 
     val p = profile
     val nav = LocalSumoNavigator.current
-    val tabs = listOf("基本情報", "場所戦績", "対戦相手", "決まり手", "体格推移")
+    val tabs = remember { listOf("基本情報", "場所戦績", "対戦相手", "決まり手", "体格推移") }
 
     Column(
         modifier = Modifier
@@ -133,10 +145,17 @@ fun RikishiDetailScreen(
             .background(SumoColors.Page)
     ) {
         SumoTopBar(
-            title = p?.shikona ?: "",
-            subtitle = listOfNotNull(p?.shikonaKana, p?.shikonaEn).joinToString(" ／ "),
+            title = p?.shikona ?: if (profileLoaded) "力士詳細" else "",
+            subtitle = p?.shikonaKana?.ifBlank { null },
             onBack = onBack
         )
+
+        if (profileLoaded && p == null) {
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Text("力士データが見つかりません", fontSize = 13.sp, color = SumoColors.MutedText)
+            }
+            return
+        }
 
         AnimatedVisibility(
             visible = p != null,
@@ -160,16 +179,17 @@ fun RikishiDetailScreen(
                         localPath = mainPhoto,
                         contentDescription = loadedProfile.shikona,
                         modifier = Modifier
-                            .width(78.dp)
-                            .height(108.dp)
+                            .width(80.dp)
+                            .height(100.dp)
                             .clip(RoundedCornerShape(10.dp))
                             .border(1.5.dp, SumoColors.Gold.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
                             .let { m -> if (!mainPhoto.isNullOrBlank()) m.clickable { fullscreenPhoto = mainPhoto to loadedProfile.shikona } else m },
                         contentScale = ContentScale.Crop,
+                        alignment = Alignment.TopCenter,
                         placeholderText = loadedProfile.shikona
                     )
 
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         val rankLine = if (!loadedProfile.isRetired && !loadedProfile.currentRank.isNullOrBlank()) {
                             "現役：${loadedProfile.currentRank}"
                         } else {
@@ -183,61 +203,74 @@ fun RikishiDetailScreen(
                         ) {
                             Text(rankLine, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = SumoColors.Indigo)
                         }
+
+                        // Semantic chips for Heya, Birthplace, University (zero flat slash joining)
                         val heroHeya = formatHeyaName(loadedProfile.heyaName)
                         val heroBpKey = extractBirthplaceFilterKey(loadedProfile.shusshin)
-                        Row(
+                        FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            itemVerticalAlignment = Alignment.CenterVertically
                         ) {
                             if (!heroHeya.isNullOrBlank() && !loadedProfile.heyaName.isNullOrBlank()) {
-                                Text(
-                                    text = heroHeya,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = SumoColors.Gold.copy(alpha = 0.95f),
-                                    modifier = Modifier.clickable { nav.openHeyaByName(loadedProfile.heyaName) }
-                                )
-                            }
-                            if (!heroHeya.isNullOrBlank() && !loadedProfile.shusshin.isNullOrBlank()) {
-                                Text("／", fontSize = 11.sp, color = Color.White.copy(alpha = 0.6f))
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(Color.White.copy(alpha = 0.14f))
+                                        .clickable {
+                                            if (loadedProfile.heyaId != null) onOpenHeya(loadedProfile.heyaId)
+                                            else nav.openHeyaByName(loadedProfile.heyaName)
+                                        }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    Text(heroHeya, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = SumoColors.Gold)
+                                }
                             }
                             if (!loadedProfile.shusshin.isNullOrBlank()) {
-                                Text(
-                                    text = loadedProfile.shusshin,
-                                    fontSize = 12.sp,
-                                    color = Color.White.copy(alpha = 0.92f),
-                                    modifier = if (heroBpKey != null) {
-                                        Modifier.clickable { nav.openSearchFiltered(null, heroBpKey, null, null) }
-                                    } else Modifier
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(Color.White.copy(alpha = 0.10f))
+                                        .let { m ->
+                                            if (heroBpKey != null) m.clickable { nav.openSearchFiltered(null, heroBpKey, null, null) } else m
+                                        }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    Text(loadedProfile.shusshin, fontSize = 11.5.sp, color = Color.White.copy(alpha = 0.94f))
+                                }
+                            }
+                            if (!loadedProfile.university.isNullOrBlank()) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(Color.White.copy(alpha = 0.10f))
+                                        .clickable { nav.openSearchFiltered(null, null, null, loadedProfile.university) }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    Text(loadedProfile.university, fontSize = 11.5.sp, color = SumoColors.Gold.copy(alpha = 0.92f))
+                                }
                             }
                         }
-                        if (!loadedProfile.university.isNullOrBlank()) {
-                            Text(
-                                "出身大学：${loadedProfile.university}",
-                                fontSize = 12.sp,
-                                color = SumoColors.Gold.copy(alpha = 0.95f),
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier.clickable { nav.openSearchFiltered(null, null, null, loadedProfile.university) }
-                            )
-                        }
+
                         val statsLine = buildList {
                             loadedProfile.careerWins?.let { add("通算${it}勝") }
                             loadedProfile.makuuchiWins?.let { if (it > 0) add("幕内${it}勝") }
                             loadedProfile.yushoMakuuchi?.let { if (it > 0) add("優勝${it}回") }
                             loadedProfile.junYushoMakuuchi?.let { if (it > 0) add("準優勝${it}回") }
-                        }.joinToString(" ・ ")
+                        }.joinToString("・")
                         if (statsLine.isNotEmpty()) {
-                            Text(statsLine, fontSize = 11.sp, color = Color.White.copy(alpha = 0.78f), fontWeight = FontWeight.SemiBold)
+                            Text(statsLine, fontSize = 11.sp, color = Color.White.copy(alpha = 0.80f), fontWeight = FontWeight.SemiBold)
                         }
+
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             if (loadedProfile.heyaId != null) {
-                                SmallTagButton("部屋詳細", Color.White.copy(alpha = 0.18f)) { onOpenHeya(loadedProfile.heyaId) }
+                                SmallTagButton("部屋詳細", Color.White.copy(alpha = 0.18f), Color.White) { onOpenHeya(loadedProfile.heyaId) }
                             } else if (!loadedProfile.heyaName.isNullOrBlank()) {
-                                SmallTagButton("同部屋力士", Color.White.copy(alpha = 0.18f)) { nav.openHeyaByName(loadedProfile.heyaName) }
+                                SmallTagButton("同部屋力士", Color.White.copy(alpha = 0.18f), Color.White) { nav.openHeyaByName(loadedProfile.heyaName) }
                             }
                             if (!loadedProfile.tegataLocalPath.isNullOrBlank()) {
-                                SmallTagButton("横綱手形", SumoColors.Crimson) {
+                                val isYoko = (loadedProfile.highestRank ?: loadedProfile.highestRankSumodb ?: "").contains("横綱")
+                                SmallTagButton(if (isYoko) "横綱手形" else "手形", SumoColors.Gold, SumoColors.Indigo) {
                                     fullscreenPhoto = loadedProfile.tegataLocalPath to "${loadedProfile.shikona} 手形"
                                 }
                             }
@@ -266,11 +299,13 @@ fun RikishiDetailScreen(
                         }
                         1 -> ProfileBanzukeTab(
                             rows = banzukeHist,
+                            loaded = 1 in loadedTabs,
                             onOpenBanzuke = onOpenBanzuke,
                             onOpenBashoBouts = { bid -> onOpenRikishiBasho(rikishiId, bid) }
                         )
                         2 -> ProfileH2HTab(
                             db = db,
+                            rikishiId = rikishiId,
                             list = h2hList,
                             loaded = 2 in loadedTabs,
                             onOpenRikishi = onOpenRikishi,
@@ -279,11 +314,17 @@ fun RikishiDetailScreen(
                             onOpenOpponent(rikishiId, opp.opponentId)
                         }
                         3 -> ProfileKimariteTab(
+                            db = db,
                             wins = winKimarite,
                             losses = loseKimarite,
+                            loaded = 3 in loadedTabs,
                             onSelectKimarite = { name, isWin -> onOpenKimariteBouts(rikishiId, name, isWin) }
                         )
-                        4 -> ProfileMeasurementsTab(measurements, onOpenBanzuke = onOpenBanzuke)
+                        4 -> ProfileMeasurementsTab(
+                            points = measurements,
+                            loaded = 4 in loadedTabs,
+                            onOpenBanzuke = onOpenBanzuke
+                        )
                     }
                 }
             }
@@ -298,18 +339,26 @@ fun RikishiDetailScreen(
 }
 
 @Composable
-private fun SmallTagButton(label: String, bg: Color = SumoColors.Button, onClick: () -> Unit) {
+private fun SmallTagButton(
+    label: String,
+    bg: Color = SumoColors.Button,
+    fg: Color = Color.White,
+    onClick: () -> Unit
+) {
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(4.dp))
+            .heightIn(min = 28.dp)
+            .clip(RoundedCornerShape(6.dp))
             .background(bg)
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 3.dp)
+            .padding(horizontal = 9.dp, vertical = 4.dp),
+        contentAlignment = Alignment.Center
     ) {
-        Text(label, fontSize = 10.sp, color = Color.White, fontWeight = FontWeight.Bold)
+        Text(label, fontSize = 10.5.sp, color = fg, fontWeight = FontWeight.Bold)
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ProfileBasicTab(
     db: SumoDatabase,
@@ -322,6 +371,7 @@ private fun ProfileBasicTab(
     onOpenImage: (String, String) -> Unit
 ) {
     val nav = LocalSumoNavigator.current
+    val listState = rememberLazyListState()
     val breakdowns = remember(p.sumodbCareerBreakdownJson) {
         val out = ArrayList<Pair<String, String>>()
         p.sumodbCareerBreakdownJson?.let { raw ->
@@ -343,276 +393,525 @@ private fun ProfileBasicTab(
             try { JSONObject(raw).optString("没年月日", "").ifBlank { null } } catch (_: Exception) { null }
         }
     }
+    val tokuiTokens = remember(p.tokuiwaza) {
+        p.tokuiwaza?.trim()?.ifBlank { null }
+            ?.split(TOKUIWAZA_SPLIT_REGEX)
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            ?: emptyList()
+    }
 
-    LazyColumn(modifier = Modifier.fillMaxSize()) {
-        item { SectionBanner("プロフィール（三源統合）") }
-        item {
-            InfoKeyValueRow("四股名", listOfNotNull(p.shikona, p.shikonaKana?.let { "（$it）" }).joinToString(" "))
-            InfoKeyValueRow("英語表記", p.shikonaEn)
-            InfoKeyValueRow("本名", p.realName ?: p.realNameSumodb)
-            if (!p.realNameSumodb.isNullOrBlank() && p.realNameSumodb != p.realName) {
-                InfoKeyValueRow("本名変遷", p.realNameSumodb)
-            }
-            InfoKeyValueRow("生年月日", formatBirthDateJp(p.birthDateRaw, p.birthDate))
-            InfoKeyValueRow("没年月日", deathDate)
-            val bpKey = extractBirthplaceFilterKey(p.shusshin)
-            InfoKeyValueRow(
-                "出身地",
-                listOfNotNull(p.shusshin, p.shusshinEn?.let { "($it)" }).joinToString(" "),
-                onClick = bpKey?.let { key -> { nav.openSearchFiltered(null, key, null, null) } }
-            )
-            InfoKeyValueRow(
-                "出身大学",
-                p.university,
-                onClick = p.university?.ifBlank { null }?.let { uni -> { nav.openSearchFiltered(null, null, null, uni) } }
-            )
-            InfoKeyValueRow(
-                "所属部屋",
-                listOfNotNull(formatHeyaName(p.heyaName), p.heyaEn?.let { "($it)" }).joinToString(" "),
-                onClick = when {
-                    p.heyaId != null -> { { onOpenHeya(p.heyaId) } }
-                    !p.heyaName.isNullOrBlank() -> { { nav.openHeyaByName(p.heyaName) } }
-                    else -> null
-                }
-            )
-            InfoKeyValueRow("身長・体重", buildString {
-                p.heightCm?.let { append("${it}cm ") }
-                p.weightKg?.let { append("${it}kg") }
-            }.trim().ifBlank { null })
-            InfoKeyValueRow("得意技", p.tokuiwaza)
-            InfoKeyValueRow("改名歴", p.shikonaHistory ?: p.shikonaHistorySumodb)
-            InfoKeyValueRow("年寄名跡", p.toshiyoriHistory)
-        }
-
-        item { SectionBanner("昇進・番付履歴", "場所タップで番付へ") }
-        item {
-            InfoKeyValueRow("最高位", p.highestRankSumodb ?: p.highestRank)
-            val debutBid = p.debutBasho?.ifBlank { null } ?: parseJapaneseBashoId(p.debutRaw)
-            InfoKeyValueRow("初土俵", p.debutRaw ?: p.debutBasho?.let(::formatBashoIdJp), onClick = debutBid?.let { bid -> { onOpenBanzuke(bid) } })
-            InfoKeyValueRow("新十両", p.shinJuryoRaw, onClick = parseJapaneseBashoId(p.shinJuryoRaw)?.let { bid -> { onOpenBanzuke(bid) } })
-            InfoKeyValueRow("新入幕", p.shinNyumakuRaw, onClick = parseJapaneseBashoId(p.shinNyumakuRaw)?.let { bid -> { onOpenBanzuke(bid) } })
-            InfoKeyValueRow("新三役", p.shinSanyakuRaw, onClick = parseJapaneseBashoId(p.shinSanyakuRaw)?.let { bid -> { onOpenBanzuke(bid) } })
-            InfoKeyValueRow("大関昇進", p.ozekiPromoRaw, onClick = parseJapaneseBashoId(p.ozekiPromoRaw)?.let { bid -> { onOpenBanzuke(bid) } })
-            InfoKeyValueRow("横綱昇進", p.yokozunaPromoRaw, onClick = parseJapaneseBashoId(p.yokozunaPromoRaw)?.let { bid -> { onOpenBanzuke(bid) } })
-            val intaiBid = p.intaiBasho?.ifBlank { null } ?: parseJapaneseBashoId(p.intaiRaw)
-            InfoKeyValueRow("引退・最終", p.intaiRaw ?: p.intaiBasho?.let(::formatBashoIdJp), onClick = intaiBid?.let { bid -> { onOpenBanzuke(bid) } })
-        }
-
-        item { SectionBanner("生涯成績・各賞") }
-        item {
-            InfoKeyValueRow("生涯戦歴", p.careerRecordRaw)
-            InfoKeyValueRow("幕内戦歴", p.makuuchiRecordRaw)
-            val yushoChips = buildList<Pair<String, Boolean>> {
-                p.yushoMakuuchi?.let { if (it > 0) add("幕内優勝 ${it}回" to true) }
-                p.junYushoMakuuchi?.let { if (it > 0) add("幕内準優勝 ${it}回" to false) }
-                p.yushoJuryo?.let { if (it > 0) add("十両優勝 ${it}回" to false) }
-                p.yushoMakushita?.let { if (it > 0) add("幕下優勝 ${it}回" to false) }
-                p.yushoSandanme?.let { if (it > 0) add("三段目優勝 ${it}回" to false) }
-                p.yushoJonidan?.let { if (it > 0) add("序二段優勝 ${it}回" to false) }
-                p.yushoJonokuchi?.let { if (it > 0) add("序ノ口優勝 ${it}回" to false) }
-            }
-            if (yushoChips.isNotEmpty()) {
-                ProfileChipKeyValueRow("優勝・準優勝", yushoChips)
-            }
-            val prizeChips = buildList<Pair<String, Boolean>> {
-                p.shukunCount?.let { if (it > 0) add("殊勲賞 ${it}回" to false) }
-                p.kantoCount?.let { if (it > 0) add("敢闘賞 ${it}回" to false) }
-                p.ginoCount?.let { if (it > 0) add("技能賞 ${it}回" to false) }
-                p.kinboshiCount?.let { if (it > 0) add("金星 ${it}個" to true) }
-            }
-            if (prizeChips.isNotEmpty()) {
-                ProfileChipKeyValueRow("三賞・金星", prizeChips)
-            }
-        }
-
-        if (breakdowns.isNotEmpty()) {
-            item { SectionBanner("段位別戦歴（SumoDB詳細）") }
-            items(breakdowns) { (k, v) -> InfoKeyValueRow(k, v) }
-        }
-
-        // Optional dual portrait showcase if wrestler has BOTH official & SumoDB photos
-        if (!p.photoLocalPath.isNullOrBlank() && !p.sumodbPhotoLocalPath.isNullOrBlank()) {
-            item { SectionBanner("歴史写真アーカイブ（SumoDB）") }
+    Box(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+            item { SectionBanner("基本プロフィール") }
             item {
-                Box(Modifier.fillMaxWidth().background(SumoColors.CardBg).padding(12.dp), contentAlignment = Alignment.Center) {
-                    LocalSumoImage(
-                        db = db,
-                        localPath = p.sumodbPhotoLocalPath,
-                        contentDescription = "SumoDB写真",
-                        modifier = Modifier
-                            .width(160.dp)
-                            .height(200.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { onOpenImage(p.sumodbPhotoLocalPath, "${p.shikona}（歴史写真）") },
-                        contentScale = ContentScale.Fit
+                InfoKeyValueRow("四股名", listOfNotNull(p.shikona, p.shikonaKana?.let { "（$it）" }).joinToString(" "))
+                InfoKeyValueRow("本名", p.realName ?: p.realNameSumodb)
+                if (!p.realNameSumodb.isNullOrBlank() && p.realNameSumodb != p.realName) {
+                    InfoKeyValueRow("本名変遷", p.realNameSumodb)
+                }
+                InfoKeyValueRow("生年月日", formatBirthDateJp(p.birthDateRaw, p.birthDate))
+                InfoKeyValueRow("没年月日", deathDate)
+                val bpKey = extractBirthplaceFilterKey(p.shusshin)
+                InfoKeyValueRow(
+                    "出身地",
+                    p.shusshin,
+                    onClick = bpKey?.let { key -> { nav.openSearchFiltered(null, key, null, null) } }
+                )
+                InfoKeyValueRow(
+                    "出身大学",
+                    p.university,
+                    onClick = p.university?.ifBlank { null }?.let { uni -> { nav.openSearchFiltered(null, null, null, uni) } }
+                )
+                InfoKeyValueRow(
+                    "所属部屋",
+                    formatHeyaName(p.heyaName),
+                    onClick = when {
+                        p.heyaId != null -> { { onOpenHeya(p.heyaId) } }
+                        !p.heyaName.isNullOrBlank() -> { { nav.openHeyaByName(p.heyaName) } }
+                        else -> null
+                    }
+                )
+                InfoKeyValueRow("身長・体重", buildString {
+                    p.heightCm?.let { append(String.format(Locale.US, "%.1fcm", it)) }
+                    if (p.heightCm != null && p.weightKg != null) append(" ／ ")
+                    p.weightKg?.let { append(String.format(Locale.US, "%.1fkg", it)) }
+                }.ifBlank { null })
+                if (tokuiTokens.isNotEmpty()) {
+                    ProfileActionChipRow(
+                        label = "得意技",
+                        chips = tokuiTokens.map { tok ->
+                            val hasKim = db.resolveKimariteIdxSync(tok) != null
+                            Triple(tok, false, if (hasKim) ({ nav.openKimariteByName(tok) }) else null)
+                        }
                     )
                 }
+                InfoKeyValueRow("改名歴", p.shikonaHistory ?: p.shikonaHistorySumodb)
+                InfoKeyValueRow("年寄名跡", p.toshiyoriHistory)
             }
-        }
 
-        if (questionnaire.isNotEmpty()) {
-            item { SectionBanner("力士アンケート（協会公式）") }
-            items(questionnaire) { q -> InfoKeyValueRow(q.question, q.answer) }
-        }
+            item { SectionBanner("昇進・番付履歴", "場所タップで番付へ") }
+            item {
+                InfoKeyValueRow("最高位", p.highestRankSumodb ?: p.highestRank)
+                val debutBid = p.debutBasho?.ifBlank { null } ?: parseJapaneseBashoId(p.debutRaw)
+                InfoKeyValueRow("初土俵", p.debutRaw ?: p.debutBasho?.let(::formatBashoIdJp), onClick = debutBid?.let { bid -> { onOpenBanzuke(bid) } })
+                InfoKeyValueRow("新十両", p.shinJuryoRaw, onClick = parseJapaneseBashoId(p.shinJuryoRaw)?.let { bid -> { onOpenBanzuke(bid) } })
+                InfoKeyValueRow("新入幕", p.shinNyumakuRaw, onClick = parseJapaneseBashoId(p.shinNyumakuRaw)?.let { bid -> { onOpenBanzuke(bid) } })
+                InfoKeyValueRow("新三役", p.shinSanyakuRaw, onClick = parseJapaneseBashoId(p.shinSanyakuRaw)?.let { bid -> { onOpenBanzuke(bid) } })
+                InfoKeyValueRow("大関昇進", p.ozekiPromoRaw, onClick = parseJapaneseBashoId(p.ozekiPromoRaw)?.let { bid -> { onOpenBanzuke(bid) } })
+                InfoKeyValueRow("横綱昇進", p.yokozunaPromoRaw, onClick = parseJapaneseBashoId(p.yokozunaPromoRaw)?.let { bid -> { onOpenBanzuke(bid) } })
+                val intaiBid = p.intaiBasho?.ifBlank { null } ?: parseJapaneseBashoId(p.intaiRaw)
+                InfoKeyValueRow("引退・最終", p.intaiRaw ?: p.intaiBasho?.let(::formatBashoIdJp), onClick = intaiBid?.let { bid -> { onOpenBanzuke(bid) } })
+            }
 
-        if (related.isNotEmpty()) {
-            item { SectionBanner("関連力士（同部屋・同郷・同年生）") }
-            items(related) { rel ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(SumoColors.CardBg)
-                        .border(0.5.dp, SumoColors.TableBorder)
-                        .let { m -> if (rel.targetRikishiId != null) m.clickable { onOpenRikishi(rel.targetRikishiId) } else m }
-                        .padding(horizontal = 10.dp, vertical = 7.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text("${rel.sectionTitle}：${rel.targetRank ?: ""} ${rel.targetShikona}", fontSize = 13.sp, color = SumoColors.Link, fontWeight = FontWeight.Medium)
-                    Text(rel.targetInfo ?: "", fontSize = 11.sp, color = SumoColors.MutedText)
+            item { SectionBanner("生涯成績・各賞") }
+            item {
+                InfoKeyValueRow("生涯戦歴", p.careerRecordRaw)
+                InfoKeyValueRow("幕内戦歴", p.makuuchiRecordRaw)
+                val yushoChips = buildList<Triple<String, Boolean, (() -> Unit)?>> {
+                    p.yushoMakuuchi?.let { if (it > 0) add(Triple("幕内優勝 ${it}回", true, null)) }
+                    p.junYushoMakuuchi?.let { if (it > 0) add(Triple("幕内準優勝 ${it}回", false, null)) }
+                    p.yushoJuryo?.let { if (it > 0) add(Triple("十両優勝 ${it}回", false, null)) }
+                    p.yushoMakushita?.let { if (it > 0) add(Triple("幕下優勝 ${it}回", false, null)) }
+                    p.yushoSandanme?.let { if (it > 0) add(Triple("三段目優勝 ${it}回", false, null)) }
+                    p.yushoJonidan?.let { if (it > 0) add(Triple("序二段優勝 ${it}回", false, null)) }
+                    p.yushoJonokuchi?.let { if (it > 0) add(Triple("序ノ口優勝 ${it}回", false, null)) }
+                }
+                if (yushoChips.isNotEmpty()) {
+                    ProfileActionChipRow("優勝・準優勝", yushoChips)
+                }
+                val prizeChips = buildList<Triple<String, Boolean, (() -> Unit)?>> {
+                    p.shukunCount?.let { if (it > 0) add(Triple("殊勲賞 ${it}回", false, null)) }
+                    p.kantoCount?.let { if (it > 0) add(Triple("敢闘賞 ${it}回", false, null)) }
+                    p.ginoCount?.let { if (it > 0) add(Triple("技能賞 ${it}回", false, null)) }
+                    p.kinboshiCount?.let { if (it > 0) add(Triple("金星 ${it}個", true, null)) }
+                }
+                if (prizeChips.isNotEmpty()) {
+                    ProfileActionChipRow("三賞・金星", prizeChips)
                 }
             }
-        }
 
-        item { Spacer(Modifier.height(24.dp)) }
+            if (breakdowns.isNotEmpty()) {
+                item { SectionBanner("階級別戦歴") }
+                itemsIndexed(breakdowns, key = { idx, pair -> "bd_${idx}_${pair.first}" }) { _, (k, v) ->
+                    InfoKeyValueRow(k, v)
+                }
+            }
+
+            if (!p.photoLocalPath.isNullOrBlank() && !p.sumodbPhotoLocalPath.isNullOrBlank()) {
+                item { SectionBanner("歴史写真アーカイブ") }
+                item {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(SumoColors.CardBg)
+                            .border(0.5.dp, SumoColors.TableBorder, RoundedCornerShape(10.dp))
+                            .padding(12.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        LocalSumoImage(
+                            db = db,
+                            localPath = p.sumodbPhotoLocalPath,
+                            contentDescription = "歴史写真",
+                            modifier = Modifier
+                                .width(160.dp)
+                                .height(200.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { onOpenImage(p.sumodbPhotoLocalPath, "${p.shikona}（歴史写真）") },
+                            contentScale = ContentScale.Fit
+                        )
+                    }
+                }
+            }
+
+            if (questionnaire.isNotEmpty()) {
+                item { SectionBanner("力士アンケート（協会公式）") }
+                itemsIndexed(questionnaire, key = { idx, q -> "q_${q.sortOrder}_$idx" }) { _, q ->
+                    InfoKeyValueRow(q.question, q.answer)
+                }
+            }
+
+            if (related.isNotEmpty()) {
+                item { SectionBanner("関連力士（同部屋・同郷・同年生）") }
+                itemsIndexed(related, key = { idx, rel -> "rel_${rel.relationType}_${rel.targetNskId}_$idx" }) { _, rel ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 2.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(SumoColors.CardBg)
+                            .border(0.5.dp, SumoColors.TableBorder, RoundedCornerShape(10.dp))
+                            .let { m -> if (rel.targetRikishiId != null) m.clickable { onOpenRikishi(rel.targetRikishiId) } else m }
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${rel.sectionTitle}：${rel.targetRank ?: ""} ${rel.targetShikona}".trim(),
+                            fontSize = 13.sp,
+                            color = if (rel.targetRikishiId != null) SumoColors.Link else SumoColors.Heading,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (!rel.targetInfo.isNullOrBlank()) {
+                            Text(rel.targetInfo, fontSize = 11.sp, color = SumoColors.MutedText)
+                        }
+                    }
+                }
+            }
+
+            item { Spacer(Modifier.height(24.dp)) }
+        }
+        ScrollToTopFab(listState)
     }
+}
+
+/**
+ * Maps a BanzukeRow to a normalized 0f (top = 横綱) .. 1f (bottom = 序ノ口/前相撲) vertical coordinate
+ * with dedicated visual bands so career rank trajectories are immediately readable.
+ */
+private fun banzukeRowNormalizedY(r: BanzukeRow): Float = when {
+    r.divisionCode == 1 && r.rankValue < 200 -> 0.04f // 横綱
+    r.divisionCode == 1 && r.rankValue < 300 -> 0.14f // 大関
+    r.divisionCode == 1 && r.rankValue < 400 -> 0.22f // 関脇
+    r.divisionCode == 1 && r.rankValue < 500 -> 0.28f // 小結
+    r.divisionCode == 1 -> {
+        val mNum = ((r.rankValue - 500).coerceIn(0, 180)) / 180f
+        0.34f + mNum * 0.20f // 前頭 (0.34 .. 0.54)
+    }
+    r.divisionCode == 2 -> {
+        val jNum = ((r.rankValue - 1000).coerceIn(0, 160)) / 160f
+        0.58f + jNum * 0.12f // 十両 (0.58 .. 0.70)
+    }
+    r.divisionCode == 3 -> 0.77f // 幕下
+    r.divisionCode == 4 -> 0.84f // 三段目
+    r.divisionCode == 5 -> 0.90f // 序二段
+    else -> 0.96f // 序ノ口・前相撲
 }
 
 @Composable
 private fun ProfileBanzukeTab(
     rows: List<BanzukeRow>,
+    loaded: Boolean,
     onOpenBanzuke: (String) -> Unit,
     onOpenBashoBouts: (String) -> Unit
 ) {
     val listState = rememberLazyListState()
+    val chronoRows = remember(rows) { rows.asReversed() }
+
     Box(modifier = Modifier.fillMaxSize()) {
-    LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        item { SectionBanner("全場所戦績・星取推移（全${rows.size}場所）", "タップで取組一覧") }
-        items(rows, key = { it.bashoId }) { r ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp)
-                    .heightIn(min = 56.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(
-                        when {
-                            r.isRetiredAtBasho -> SumoColors.Retired
-                            r.isDivisionDebut -> SumoColors.Debut
-                            else -> SumoColors.CardBg
-                        }
-                    )
-                    .border(
-                        if (r.isNewHighestRank) 1.dp else 0.5.dp,
-                        if (r.isNewHighestRank) SumoColors.Crimson.copy(alpha = 0.65f) else SumoColors.TableBorder,
-                        RoundedCornerShape(10.dp)
-                    )
-                    .clickable { onOpenBashoBouts(r.bashoId) }
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(
-                    modifier = Modifier
-                        .width(74.dp)
-                        .clickable { onOpenBanzuke(r.bashoId) }
-                ) {
-                    Text(formatBashoIdJp(r.bashoId), fontSize = 11.sp, color = SumoColors.Link, fontWeight = FontWeight.Bold)
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        RankDeltaBadge(r.rankMovement, r.rankDelta)
-                        Text("番付", fontSize = 9.sp, color = SumoColors.MutedText)
+        LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            item {
+                SectionBanner(
+                    if (loaded) "全場所戦績・星取推移（全${rows.size}場所）" else "全場所戦績・星取推移",
+                    "タップで取組一覧"
+                )
+            }
+            if (!loaded) {
+                item {
+                    Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = SumoColors.Indigo)
                     }
                 }
-                Column(modifier = Modifier.width(86.dp)) {
-                    Text(
-                        text = r.fullRankName,
-                        fontSize = 12.sp,
-                        fontWeight = if (r.isNewHighestRank) FontWeight.Bold else FontWeight.Medium,
-                        color = if (r.isNewHighestRank) SumoColors.Crimson else SumoColors.Heading
-                    )
-                    Text(
-                        r.recordRaw ?: "",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = SumoColors.Link
-                    )
+            } else if (rows.isEmpty()) {
+                item {
+                    Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                        Text("番付・場所戦績の記録がありません", fontSize = 13.sp, color = SumoColors.MutedText)
+                    }
                 }
-                Box(modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
-                    HoshiStrip(r.hoshiStr, glyphSize = 8.dp, gap = 1.dp)
+            } else {
+                // Career Banzuke Trajectory Chart (番付推移グラフ)
+                if (chronoRows.size >= 2) {
+                    item(key = "banzuke_trajectory_chart") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(SumoColors.CardBg)
+                                .border(0.8.dp, SumoColors.TableBorder, RoundedCornerShape(12.dp))
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("番付推移グラフ", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = SumoColors.Heading)
+                                Text(
+                                    "${formatBashoIdJp(chronoRows.first().bashoId)} 〜 ${formatBashoIdJp(chronoRows.last().bashoId)}",
+                                    fontSize = 10.5.sp,
+                                    color = SumoColors.MutedText
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth().height(124.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(
+                                    modifier = Modifier.width(28.dp).height(124.dp),
+                                    verticalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text("横綱", fontSize = 8.5.sp, fontWeight = FontWeight.Bold, color = SumoColors.AwardGold)
+                                    Text("三役", fontSize = 8.5.sp, color = SumoColors.Indigo)
+                                    Text("幕内", fontSize = 8.5.sp, color = SumoColors.IndigoMid)
+                                    Text("十両", fontSize = 8.5.sp, color = SumoColors.MutedText)
+                                    Text("幕下", fontSize = 8.5.sp, color = SumoColors.MutedText)
+                                }
+                                Canvas(modifier = Modifier.weight(1f).height(124.dp)) {
+                                    val padY = 6.dp.toPx()
+                                    val plotH = (size.height - padY * 2f).coerceAtLeast(1f)
+                                    // Horizontal division guide lines (横綱/三役/前頭/十両/幕下)
+                                    listOf(0.04f, 0.25f, 0.54f, 0.72f, 0.90f).forEachIndexed { i, frac ->
+                                        val gy = padY + frac * plotH
+                                        drawLine(
+                                            color = if (i == 0) SumoColors.Gold.copy(alpha = 0.45f) else SumoColors.TableBorder,
+                                            start = Offset(0f, gy),
+                                            end = Offset(size.width, gy),
+                                            strokeWidth = if (i == 2) 1.2.dp.toPx() else 0.7.dp.toPx()
+                                        )
+                                    }
+                                    val stepX = size.width / (chronoRows.size - 1).coerceAtLeast(1)
+                                    val path = Path()
+                                    var minY = Float.MAX_VALUE
+                                    var peakOffset = Offset.Zero
+                                    chronoRows.forEachIndexed { idx, row ->
+                                        val x = idx * stepX
+                                        val y = padY + banzukeRowNormalizedY(row) * plotH
+                                        if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                                        if (y < minY) {
+                                            minY = y
+                                            peakOffset = Offset(x, y)
+                                        }
+                                    }
+                                    drawPath(
+                                        path = path,
+                                        color = SumoColors.Indigo,
+                                        style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                                    )
+                                    // Peak rank golden dot
+                                    drawCircle(color = SumoColors.Gold, radius = 3.5.dp.toPx(), center = peakOffset)
+                                }
+                            }
+                        }
+                    }
                 }
-                Spacer(Modifier.width(4.dp))
-                ChevronGlyph(isLeft = false, color = SumoColors.MutedText, size = 12.dp)
+
+                itemsIndexed(rows, key = { idx, r -> "${r.bashoId}_${r.divisionCode}_${r.rankOrder}_$idx" }) { _, r ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp)
+                            .heightIn(min = 56.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(
+                                when {
+                                    r.isRetiredAtBasho -> SumoColors.Retired
+                                    r.isDivisionDebut -> SumoColors.Debut
+                                    else -> SumoColors.CardBg
+                                }
+                            )
+                            .border(
+                                if (r.isNewHighestRank) 1.dp else 0.5.dp,
+                                if (r.isNewHighestRank) SumoColors.Crimson.copy(alpha = 0.65f) else SumoColors.TableBorder,
+                                RoundedCornerShape(10.dp)
+                            )
+                            .clickable { onOpenBashoBouts(r.bashoId) }
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .width(74.dp)
+                                    .clickable { onOpenBanzuke(r.bashoId) }
+                            ) {
+                                Text(formatBashoIdJp(r.bashoId), fontSize = 11.5.sp, color = SumoColors.Link, fontWeight = FontWeight.Bold)
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    RankDeltaBadge(r.rankMovement, r.rankDelta)
+                                    Text("番付", fontSize = 9.5.sp, color = SumoColors.MutedText)
+                                }
+                            }
+                            Text(
+                                text = r.fullRankName,
+                                fontSize = 13.sp,
+                                fontWeight = if (r.isNewHighestRank) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                color = if (r.isNewHighestRank) SumoColors.Crimson else SumoColors.Heading,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (!r.recordRaw.isNullOrBlank()) {
+                                val isKachi = (r.wins ?: 0) > (r.losses ?: 0)
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(if (isKachi) SumoColors.GoldSoft else SumoColors.ChipBg)
+                                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = r.recordRaw,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isKachi) SumoColors.AwardGold else SumoColors.Indigo,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                            ChevronGlyph(isLeft = false, color = SumoColors.MutedText, size = 12.dp)
+                        }
+                        if (!r.hoshiStr.isNullOrBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(SumoColors.Page)
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                HoshiStrip(r.hoshiStr, glyphSize = 9.dp, gap = 2.dp)
+                            }
+                        }
+                    }
+                }
             }
+            item { Spacer(Modifier.height(24.dp)) }
         }
-        item { Spacer(Modifier.height(24.dp)) }
-    }
-    ScrollToTopFab(listState)
+        ScrollToTopFab(listState)
     }
 }
 
 @Composable
-private fun ProfileMeasurementsTab(points: List<MeasurementPoint>, onOpenBanzuke: (String) -> Unit) {
-    val weights = remember(points) { points.mapNotNull { p -> p.weightKg?.let { p.bashoId to it } } }
-    LazyColumn(modifier = Modifier.fillMaxSize()) {
-        item { SectionBanner("体格推移（全${points.size}記録）") }
-        if (weights.size >= 2) {
+private fun ProfileMeasurementsTab(
+    points: List<MeasurementPoint>,
+    loaded: Boolean,
+    onOpenBanzuke: (String) -> Unit
+) {
+    val listState = rememberLazyListState()
+    val validPoints = remember(points) { points.filter { it.heightCm != null || it.weightKg != null } }
+    val reversedPoints = remember(validPoints) { validPoints.asReversed() }
+    val weights = remember(validPoints) { validPoints.mapNotNull { p -> p.weightKg?.let { p.bashoId to it } } }
+    val minW = remember(weights) { weights.minOfOrNull { it.second } ?: 0.0 }
+    val maxW = remember(weights) { weights.maxOfOrNull { it.second } ?: 0.0 }
+    val latestBmi = remember(validPoints) {
+        val last = validPoints.lastOrNull { it.heightCm != null && it.weightKg != null && it.heightCm > 0 }
+        if (last != null) {
+            val hm = last.heightCm!! / 100.0
+            last.weightKg!! / (hm * hm)
+        } else null
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             item {
-                val minW = weights.minOf { it.second }
-                val maxW = weights.maxOf { it.second }
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(SumoColors.CardBg)
-                        .border(0.5.dp, SumoColors.TableBorder)
-                        .padding(12.dp)
-                ) {
-                    Text(
-                        String.format("体重推移グラフ（最小 %.1fkg 〜 最大 %.1fkg）", minW, maxW),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = SumoColors.Heading
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Canvas(modifier = Modifier.fillMaxWidth().height(140.dp)) {
-                        val span = (maxW - minW).coerceAtLeast(1.0)
-                        val stepX = size.width / (weights.size - 1).coerceAtLeast(1)
-                        val path = Path()
-                        weights.forEachIndexed { idx, (_, w) ->
-                            val x = idx * stepX
-                            val y = size.height - ((w - minW) / span).toFloat() * (size.height - 16f) - 8f
-                            if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
-                        }
-                        drawLine(SumoColors.TableBorder, Offset(0f, size.height - 8f), Offset(size.width, size.height - 8f), 1.dp.toPx())
-                        drawPath(path, SumoColors.Crimson, style = Stroke(width = 2.5.dp.toPx()))
+                SectionBanner(
+                    if (loaded) "体格推移（全${validPoints.size}記録）" else "体格推移",
+                    latestBmi?.let { String.format(Locale.US, "最新BMI %.1f", it) }
+                )
+            }
+            if (!loaded) {
+                item {
+                    Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = SumoColors.Indigo)
                     }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(formatBashoIdJp(weights.first().first), fontSize = 10.sp, color = SumoColors.MutedText)
-                        Text(formatBashoIdJp(weights.last().first), fontSize = 10.sp, color = SumoColors.MutedText)
+                }
+            } else if (validPoints.isEmpty()) {
+                item {
+                    Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                        Text("体格計測の記録がありません", fontSize = 13.sp, color = SumoColors.MutedText)
+                    }
+                }
+            } else {
+                if (weights.size >= 2) {
+                    item(key = "weight_chart") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(SumoColors.CardBg)
+                                .border(0.8.dp, SumoColors.TableBorder, RoundedCornerShape(12.dp))
+                                .padding(12.dp)
+                        ) {
+                            Text(
+                                String.format(Locale.US, "体重推移グラフ（最小 %.1fkg 〜 最大 %.1fkg）", minW, maxW),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = SumoColors.Heading
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Canvas(modifier = Modifier.fillMaxWidth().height(136.dp)) {
+                                val padY = 10.dp.toPx()
+                                val plotH = (size.height - padY * 2f).coerceAtLeast(1f)
+                                // Subtle horizontal gridlines
+                                listOf(0f, 0.5f, 1f).forEach { frac ->
+                                    val gy = padY + frac * plotH
+                                    drawLine(SumoColors.TableBorder, Offset(0f, gy), Offset(size.width, gy), 0.8.dp.toPx())
+                                }
+                                val span = maxW - minW
+                                val stepX = size.width / (weights.size - 1).coerceAtLeast(1)
+                                val path = Path()
+                                var peakPos = Offset.Zero
+                                var peakVal = Double.NEGATIVE_INFINITY
+                                weights.forEachIndexed { idx, (_, w) ->
+                                    val x = idx * stepX
+                                    val y = if (span <= 0.01) {
+                                        size.height / 2f
+                                    } else {
+                                        padY + (1f - ((w - minW) / span).toFloat()) * plotH
+                                    }
+                                    if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                                    if (w > peakVal) {
+                                        peakVal = w
+                                        peakPos = Offset(x, y)
+                                    }
+                                }
+                                drawPath(
+                                    path = path,
+                                    color = SumoColors.Indigo,
+                                    style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                                )
+                                drawCircle(color = SumoColors.Gold, radius = 3.8.dp.toPx(), center = peakPos)
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(formatBashoIdJp(weights.first().first), fontSize = 10.sp, color = SumoColors.MutedText)
+                                Text(formatBashoIdJp(weights.last().first), fontSize = 10.sp, color = SumoColors.MutedText)
+                            }
+                        }
+                    }
+                }
+                itemsIndexed(reversedPoints, key = { idx, pt -> "ms_${pt.bashoId}_$idx" }) { _, pt ->
+                    val measureText = buildString {
+                        pt.heightCm?.let { append(String.format(Locale.US, "%.1f cm", it)) }
+                        if (pt.heightCm != null && pt.weightKg != null) append("  ／  ")
+                        pt.weightKg?.let { append(String.format(Locale.US, "%.1f kg", it)) }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(SumoColors.CardBg)
+                            .border(0.5.dp, SumoColors.TableBorder, RoundedCornerShape(10.dp))
+                            .clickable { onOpenBanzuke(pt.bashoId) }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(formatBashoIdJp(pt.bashoId), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = SumoColors.Link)
+                        Text(measureText, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = SumoColors.Text)
                     }
                 }
             }
+            item { Spacer(Modifier.height(24.dp)) }
         }
-        items(points.reversed()) { pt ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(SumoColors.CardBg)
-                    .border(0.5.dp, SumoColors.TableBorder)
-                    .clickable { onOpenBanzuke(pt.bashoId) }
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(formatBashoIdJp(pt.bashoId), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = SumoColors.Link)
-                Text(
-                    buildString {
-                        pt.heightCm?.let { append(String.format("%.1f cm  ", it)) }
-                        pt.weightKg?.let { append(String.format("%.1f kg", it)) }
-                    },
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = SumoColors.Text
-                )
-            }
-        }
-        item { Spacer(Modifier.height(24.dp)) }
+        ScrollToTopFab(listState)
     }
 }
 
@@ -620,6 +919,7 @@ private fun ProfileMeasurementsTab(points: List<MeasurementPoint>, onOpenBanzuke
 @Composable
 private fun ProfileH2HTab(
     db: SumoDatabase,
+    rikishiId: Int,
     list: List<H2HOpponentSummary>,
     loaded: Boolean = true,
     onOpenRikishi: (Int) -> Unit,
@@ -627,15 +927,29 @@ private fun ProfileH2HTab(
     onSelect: (H2HOpponentSummary) -> Unit
 ) {
     val nav = LocalSumoNavigator.current
-    var query by remember { mutableStateOf("") }
-    var sortMode by remember { mutableIntStateOf(0) } // 0=対戦数順, 1=最新順, 2=勝ち数順
+    var query by rememberSaveable(rikishiId) { mutableStateOf("") }
+    var sortMode by rememberSaveable(rikishiId) { mutableIntStateOf(0) } // 0=対戦数順, 1=最新順, 2=勝ち数順
+
+    val (winOpps, loseOpps, evenOpps) = remember(list) {
+        var w = 0; var l = 0; var e = 0
+        for (item in list) {
+            when {
+                item.wins > item.losses -> w++
+                item.wins < item.losses -> l++
+                else -> e++
+            }
+        }
+        Triple(w, l, e)
+    }
 
     val filtered = remember(list, query, sortMode) {
         val q = query.trim()
+        val qNoSuffix = q.removeSuffix("部屋")
         val base = if (q.isEmpty()) list else list.filter {
             it.opponentShikona.contains(q, ignoreCase = true) ||
                 (it.opponentHighestRank?.contains(q, ignoreCase = true) == true) ||
-                (it.opponentHeyaName?.contains(q, ignoreCase = true) == true)
+                (it.opponentHeyaName?.contains(qNoSuffix, ignoreCase = true) == true) ||
+                (formatHeyaName(it.opponentHeyaName)?.contains(q, ignoreCase = true) == true)
         }
         when (sortMode) {
             1 -> base.sortedByDescending { it.lastBashoId }
@@ -646,195 +960,249 @@ private fun ProfileH2HTab(
 
     val listState = rememberLazyListState()
     Box(modifier = Modifier.fillMaxSize()) {
-    LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        item {
-            SectionBanner("対戦相手別成績（全${list.size}名）", "タップで全取組表示")
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                placeholder = { Text("相手四股名・部屋で絞り込み（例: 豊昇龍 / 伊勢ヶ濱）", fontSize = 12.sp) },
-                trailingIcon = if (query.isNotEmpty()) {
-                    {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable { query = "" }
-                                .padding(8.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            CloseIconGlyph(color = SumoColors.MutedText, size = 12.dp)
-                        }
-                    }
-                } else null,
-                singleLine = true,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 4.dp)
-            )
-            SegmentedTabGrid(
-                items = listOf(0 to "対戦数順", 1 to "最新対戦順", 2 to "勝ち数順"),
-                selected = sortMode,
-                columnsPerRow = 3,
-                useGoldActive = true,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                onSelect = { sortMode = it }
-            )
-        }
-        if (loaded && filtered.isEmpty()) {
+        LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             item {
-                Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
-                    Text(
-                        if (list.isEmpty()) "1958年以降の対戦データがありません" else "該当する対戦相手が見つかりません",
-                        color = SumoColors.MutedText
-                    )
-                }
-            }
-        }
-        items(filtered, key = { it.opponentId }) { item ->
-            val oppShort = item.opponentShikona.substringBefore(" ")
-            val leadBg = when {
-                item.wins > item.losses -> Color(0xFFFFF8E8)
-                item.wins < item.losses -> SumoColors.IndigoSoft
-                else -> SumoColors.Page
-            }
-            val leadCol = when {
-                item.wins > item.losses -> SumoColors.Heading
-                item.wins < item.losses -> SumoColors.Indigo
-                else -> SumoColors.MutedText
-            }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp)
-                    .heightIn(min = 74.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(SumoColors.CardBg)
-                    .border(0.8.dp, SumoColors.TableBorder, RoundedCornerShape(12.dp))
-                    .clickable { onSelect(item) }
-                    .padding(horizontal = 10.dp, vertical = 9.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                LocalSumoImage(
-                    db = db,
-                    localPath = item.opponentThumbPath,
-                    contentDescription = item.opponentShikona,
-                    modifier = Modifier
-                        .width(42.dp)
-                        .height(54.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .border(0.6.dp, SumoColors.TableBorder, RoundedCornerShape(8.dp))
-                        .clickable { onOpenRikishi(item.opponentId) },
-                    contentScale = ContentScale.Crop,
-                    alignment = Alignment.TopCenter,
-                    placeholderText = oppShort
+                SectionBanner(
+                    if (loaded) "対戦相手別成績（全${list.size}名）" else "対戦相手別成績",
+                    if (loaded && list.isNotEmpty()) "勝越${winOpps}・負越${loseOpps}・五分${evenOpps}" else "タップで全取組表示"
                 )
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        item.opponentShikona,
-                        fontSize = 15.5.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = SumoColors.Heading,
-                        modifier = Modifier.clickable { onOpenRikishi(item.opponentId) }
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        verticalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        item.opponentHighestRank?.ifBlank { null }?.let { hr ->
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(Color(0xFFF2F4F7))
-                                    .padding(horizontal = 5.dp, vertical = 1.5.dp)
-                            ) {
-                                Text("最高位 $hr", fontSize = 10.5.sp, color = SumoColors.MutedText, fontWeight = FontWeight.Medium, softWrap = false)
-                            }
-                        }
-                        item.opponentHeyaName?.ifBlank { null }?.let { h ->
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(Color(0xFFF0F5FD))
-                                    .clickable { nav.openHeyaByName(h) }
-                                    .padding(horizontal = 5.dp, vertical = 1.5.dp)
-                            ) {
-                                Text(formatHeyaName(h) ?: h, fontSize = 10.5.sp, color = SumoColors.Link, fontWeight = FontWeight.Medium, softWrap = false)
-                            }
-                        }
+                SumoSearchField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = "相手四股名・部屋で絞り込み（例: 豊昇龍 / 伊勢ヶ濱）",
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                )
+                SegmentedTabGrid(
+                    items = listOf(0 to "対戦数順", 1 to "最新対戦順", 2 to "勝ち数順"),
+                    selected = sortMode,
+                    columnsPerRow = 3,
+                    useGoldActive = true,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                    onSelect = { sortMode = it }
+                )
+            }
+            if (!loaded) {
+                item {
+                    Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = SumoColors.Indigo)
                     }
-                    if (item.lastBashoId.isNotBlank()) {
+                }
+            } else if (filtered.isEmpty()) {
+                item {
+                    Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
                         Text(
-                            text = "最終対戦 ${formatBashoIdJp(item.lastBashoId)}",
-                            fontSize = 11.sp,
-                            color = SumoColors.Link,
-                            modifier = Modifier.clickable { onOpenBanzuke(item.lastBashoId) }
+                            if (list.isEmpty()) "1958年以降の対戦データがありません" else "該当する対戦相手が見つかりません",
+                            color = SumoColors.MutedText
                         )
                     }
                 }
-                Column(
+            }
+            items(filtered, key = { it.opponentId }) { item ->
+                val oppShort = item.opponentShikona.substringBefore(" ")
+                val leadBg = when {
+                    item.wins > item.losses -> SumoColors.GoldSoft
+                    item.wins < item.losses -> SumoColors.IndigoSoft
+                    else -> SumoColors.Page
+                }
+                val leadCol = when {
+                    item.wins > item.losses -> SumoColors.AwardGold
+                    item.wins < item.losses -> SumoColors.Indigo
+                    else -> SumoColors.MutedText
+                }
+                val decided = (item.wins + item.losses).coerceAtLeast(1)
+                val winRatio = (item.wins.toFloat() / decided).coerceIn(0f, 1f)
+                Row(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(leadBg)
-                        .border(0.7.dp, SumoColors.TableBorder, RoundedCornerShape(8.dp))
-                        .padding(horizontal = 9.dp, vertical = 5.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(1.dp)
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp)
+                        .heightIn(min = 76.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(SumoColors.CardBg)
+                        .border(0.8.dp, SumoColors.TableBorder, RoundedCornerShape(12.dp))
+                        .clickable { onSelect(item) }
+                        .padding(horizontal = 10.dp, vertical = 9.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        "${item.wins}勝${item.losses}敗",
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = leadCol
+                    LocalSumoImage(
+                        db = db,
+                        localPath = item.opponentThumbPath,
+                        contentDescription = item.opponentShikona,
+                        modifier = Modifier
+                            .width(44.dp)
+                            .height(55.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .border(0.6.dp, SumoColors.TableBorder, RoundedCornerShape(8.dp))
+                            .clickable { onOpenRikishi(item.opponentId) },
+                        contentScale = ContentScale.Crop,
+                        alignment = Alignment.TopCenter,
+                        placeholderText = oppShort
                     )
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("全${item.totalBouts}番", fontSize = 9.5.sp, color = SumoColors.MutedText, fontWeight = FontWeight.Medium)
-                        ChevronGlyph(isLeft = false, color = SumoColors.MutedText, size = 9.dp)
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            item.opponentShikona,
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = SumoColors.Heading,
+                            modifier = Modifier.clickable { onOpenRikishi(item.opponentId) }
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            item.opponentHighestRank?.ifBlank { null }?.let { hr ->
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(Color(0xFFF2F4F7))
+                                        .padding(horizontal = 5.dp, vertical = 1.5.dp)
+                                ) {
+                                    Text("最高位 $hr", fontSize = 10.5.sp, color = SumoColors.MutedText, fontWeight = FontWeight.Medium, softWrap = false)
+                                }
+                            }
+                            item.opponentHeyaName?.ifBlank { null }?.let { h ->
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(Color(0xFFF0F5FD))
+                                        .clickable { nav.openHeyaByName(h) }
+                                        .padding(horizontal = 5.dp, vertical = 1.5.dp)
+                                ) {
+                                    Text(formatHeyaName(h) ?: h, fontSize = 10.5.sp, color = SumoColors.Link, fontWeight = FontWeight.Medium, softWrap = false)
+                                }
+                            }
+                        }
+                        if (item.lastBashoId.isNotBlank()) {
+                            Text(
+                                text = "最終対戦 ${formatBashoIdJp(item.lastBashoId)}",
+                                fontSize = 11.sp,
+                                color = SumoColors.Link,
+                                modifier = Modifier.clickable { onOpenBanzuke(item.lastBashoId) }
+                            )
+                        }
+                    }
+                    Column(
+                        modifier = Modifier
+                            .widthIn(min = 76.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(leadBg)
+                            .border(0.7.dp, SumoColors.TableBorder, RoundedCornerShape(8.dp))
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(
+                            "${item.wins}勝${item.losses}敗",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = leadCol,
+                            softWrap = false
+                        )
+                        // Visual win-ratio comparison bar
+                        Box(
+                            modifier = Modifier
+                                .width(56.dp)
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(SumoColors.Indigo.copy(alpha = 0.25f))
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(winRatio)
+                                    .height(4.dp)
+                                    .background(SumoColors.Gold)
+                            )
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("全${item.totalBouts}番", fontSize = 9.5.sp, color = SumoColors.MutedText, fontWeight = FontWeight.Medium)
+                            ChevronGlyph(isLeft = false, color = SumoColors.MutedText, size = 9.dp)
+                        }
                     }
                 }
             }
+            item { Spacer(Modifier.height(24.dp)) }
         }
-        item { Spacer(Modifier.height(24.dp)) }
-    }
-    ScrollToTopFab(listState)
+        ScrollToTopFab(listState)
     }
 }
 
 @Composable
 private fun ProfileKimariteTab(
+    db: SumoDatabase,
     wins: List<KimariteCountStat>,
     losses: List<KimariteCountStat>,
+    loaded: Boolean,
     onSelectKimarite: (String, Boolean) -> Unit
 ) {
+    val listState = rememberLazyListState()
     val maxWin = (wins.firstOrNull()?.count ?: 1).coerceAtLeast(1)
     val maxLose = (losses.firstOrNull()?.count ?: 1).coerceAtLeast(1)
-    LazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        item { SectionBanner("勝ち決まり手（全${wins.size}種・タップで全取組）", "1958年〜") }
-        items(wins) { k ->
-            KimariteStatBarRow(k.kimariteName, k.count, maxWin, SumoColors.Crimson) {
-                onSelectKimarite(k.kimariteName, true)
+    val totalWins = remember(wins) { wins.sumOf { it.count }.coerceAtLeast(1) }
+    val totalLosses = remember(losses) { losses.sumOf { it.count }.coerceAtLeast(1) }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (!loaded) {
+                item {
+                    Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = SumoColors.Indigo)
+                    }
+                }
+            } else if (wins.isEmpty() && losses.isEmpty()) {
+                item {
+                    Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                        Text("1958年以降の決まり手データがありません", fontSize = 13.sp, color = SumoColors.MutedText)
+                    }
+                }
+            } else {
+                item { SectionBanner("勝ち決まり手（全${wins.size}種・タップで全取組）", "1958年〜") }
+                items(wins, key = { "w_${it.kimariteName}" }) { k ->
+                    KimariteStatBarRow(
+                        db = db,
+                        name = k.kimariteName,
+                        count = k.count,
+                        totalCount = totalWins,
+                        maxCount = maxWin,
+                        barColor = SumoColors.Gold
+                    ) {
+                        onSelectKimarite(k.kimariteName, true)
+                    }
+                }
+                item { SectionBanner("負け決まり手（全${losses.size}種・タップで全取組）", "1958年〜") }
+                items(losses, key = { "l_${it.kimariteName}" }) { k ->
+                    KimariteStatBarRow(
+                        db = db,
+                        name = k.kimariteName,
+                        count = k.count,
+                        totalCount = totalLosses,
+                        maxCount = maxLose,
+                        barColor = SumoColors.IndigoMid
+                    ) {
+                        onSelectKimarite(k.kimariteName, false)
+                    }
+                }
             }
+            item { Spacer(Modifier.height(24.dp)) }
         }
-        item { SectionBanner("負け決まり手（全${losses.size}種・タップで全取組）", "1958年〜") }
-        items(losses) { k ->
-            KimariteStatBarRow(k.kimariteName, k.count, maxLose, SumoColors.Indigo) {
-                onSelectKimarite(k.kimariteName, false)
-            }
-        }
-        item { Spacer(Modifier.height(24.dp)) }
+        ScrollToTopFab(listState)
     }
 }
 
 @Composable
 private fun KimariteStatBarRow(
+    db: SumoDatabase,
     name: String,
     count: Int,
+    totalCount: Int,
     maxCount: Int,
     barColor: Color,
     onClick: () -> Unit
 ) {
     val nav = LocalSumoNavigator.current
+    val hasEncyclopedia = remember(name) { db.resolveKimariteIdxSync(name) != null }
+    val pct = (count * 100.0 / totalCount)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -851,35 +1219,56 @@ private fun KimariteStatBarRow(
             name,
             fontSize = 13.sp,
             fontWeight = FontWeight.Bold,
-            color = SumoColors.Link,
+            color = if (hasEncyclopedia) SumoColors.Link else SumoColors.Heading,
             modifier = Modifier
-                .width(96.dp)
-                .clickable { nav.openKimariteByName(name) }
+                .width(92.dp)
+                .let { m -> if (hasEncyclopedia) m.clickable { nav.openKimariteByName(name) } else m }
         )
-        Box(modifier = Modifier.weight(1f).height(12.dp).background(SumoColors.Page, RoundedCornerShape(4.dp))) {
+        Box(modifier = Modifier.weight(1f).height(10.dp).clip(RoundedCornerShape(5.dp)).background(SumoColors.Page)) {
             val frac = (count.toFloat() / maxCount).coerceIn(0.04f, 1f)
-            Box(modifier = Modifier.fillMaxWidth(frac).height(12.dp).background(barColor, RoundedCornerShape(4.dp)))
+            Box(modifier = Modifier.fillMaxWidth(frac).height(10.dp).clip(RoundedCornerShape(5.dp)).background(barColor))
         }
-        Text("${count}回", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = SumoColors.Text, modifier = Modifier.width(46.dp))
+        Column(
+            modifier = Modifier.widthIn(min = 52.dp),
+            horizontalAlignment = Alignment.End
+        ) {
+            Text(
+                "${count}回",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                color = SumoColors.Heading,
+                textAlign = TextAlign.End,
+                softWrap = false
+            )
+            Text(
+                String.format(Locale.US, "%.1f%%", pct),
+                fontSize = 9.5.sp,
+                color = SumoColors.MutedText,
+                textAlign = TextAlign.End,
+                softWrap = false
+            )
+        }
         ChevronGlyph(isLeft = false, color = SumoColors.MutedText, size = 11.dp)
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ProfileChipKeyValueRow(label: String, chips: List<Pair<String, Boolean>>) {
+private fun ProfileActionChipRow(label: String, chips: List<Triple<String, Boolean, (() -> Unit)?>>) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 2.dp)
+            .clip(RoundedCornerShape(10.dp))
             .background(SumoColors.CardBg)
-            .border(0.5.dp, SumoColors.TableBorder)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .border(0.5.dp, SumoColors.TableBorder, RoundedCornerShape(10.dp))
+            .padding(horizontal = 12.dp, vertical = 9.dp),
         verticalAlignment = Alignment.Top
     ) {
         Text(
             text = label,
             fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold,
+            fontWeight = FontWeight.Medium,
             color = SumoColors.MutedText,
             modifier = Modifier.width(96.dp).padding(top = 2.dp)
         )
@@ -888,7 +1277,7 @@ private fun ProfileChipKeyValueRow(label: String, chips: List<Pair<String, Boole
             horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-            chips.forEach { (txt, isGold) ->
+            chips.forEach { (txt, isGold, onClick) ->
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(5.dp))
@@ -898,13 +1287,14 @@ private fun ProfileChipKeyValueRow(label: String, chips: List<Pair<String, Boole
                             if (isGold) SumoColors.Gold.copy(alpha = 0.65f) else SumoColors.TableBorder,
                             RoundedCornerShape(5.dp)
                         )
+                        .let { m -> if (onClick != null) m.clickable(onClick = onClick) else m }
                         .padding(horizontal = 7.dp, vertical = 2.dp)
                 ) {
                     Text(
                         text = txt,
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Bold,
-                        color = if (isGold) SumoColors.AwardGold else SumoColors.Indigo,
+                        color = if (isGold) SumoColors.AwardGold else if (onClick != null) SumoColors.Link else SumoColors.Indigo,
                         softWrap = false
                     )
                 }

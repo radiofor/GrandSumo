@@ -14,25 +14,24 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -40,7 +39,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grandsumo.app.data.RikishiSummary
@@ -51,17 +49,24 @@ import com.grandsumo.app.ui.components.CloseIconGlyph
 import com.grandsumo.app.ui.components.DropdownArrowGlyph
 import com.grandsumo.app.ui.components.LocalSumoNavigator
 import com.grandsumo.app.ui.components.ScrollToTopFab
+import com.grandsumo.app.ui.components.StatusDotGlyph
+import com.grandsumo.app.ui.components.SumoSearchField
 import com.grandsumo.app.ui.components.SumoTopBar
 import com.grandsumo.app.ui.components.extractBirthplaceFilterKey
 import com.grandsumo.app.ui.components.formatBirthplace
 import com.grandsumo.app.ui.components.formatHeyaName
+import com.grandsumo.app.ui.theme.LocalDataRevision
 import com.grandsumo.app.ui.theme.LocalSumoImage
 import com.grandsumo.app.ui.theme.SumoColors
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import java.text.NumberFormat
 import java.util.Locale
 
+private enum class SearchFilterPickerType { HEYA, BIRTHPLACE, RANK, UNI }
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SearchScreen(
     db: SumoDatabase,
@@ -72,25 +77,30 @@ fun SearchScreen(
     onBack: (() -> Unit)?,
     onOpenRikishi: (Int) -> Unit
 ) {
-    var query by remember { mutableStateOf("") }
-    var retiredFilter by remember { mutableIntStateOf(0) } // 0=全時代, 1=現役, 2=引退
-    var selectedHeya by remember(initialHeya) { mutableStateOf(initialHeya) }
-    var selectedBirthplace by remember(initialBirthplace) { mutableStateOf(initialBirthplace) }
-    var selectedRankTier by remember(initialRankTier) { mutableStateOf(initialRankTier) }
-    var selectedUni by remember(initialUniversity) { mutableStateOf(initialUniversity) }
-    var sortMode by remember { mutableStateOf("default") }
+    val dataRevision = LocalDataRevision.current
+    val normalizedInitHeya = remember(initialHeya) { initialHeya?.trim()?.removeSuffix("部屋")?.ifBlank { null } }
 
-    var heyaExpanded by remember { mutableStateOf(false) }
-    var birthplaceExpanded by remember { mutableStateOf(false) }
-    var rankExpanded by remember { mutableStateOf(false) }
-    var uniExpanded by remember { mutableStateOf(false) }
+    var query by rememberSaveable(normalizedInitHeya, initialBirthplace, initialRankTier, initialUniversity) { mutableStateOf("") }
+    var retiredFilter by rememberSaveable(normalizedInitHeya, initialBirthplace, initialRankTier, initialUniversity) { mutableIntStateOf(0) }
+    var selectedHeya by rememberSaveable(normalizedInitHeya) { mutableStateOf(normalizedInitHeya) }
+    var selectedBirthplace by rememberSaveable(initialBirthplace) { mutableStateOf(initialBirthplace) }
+    var selectedRankTier by rememberSaveable(initialRankTier) { mutableStateOf(initialRankTier) }
+    var selectedUni by rememberSaveable(initialUniversity) { mutableStateOf(initialUniversity) }
+    var sortMode by rememberSaveable(normalizedInitHeya, initialBirthplace, initialRankTier, initialUniversity) { mutableStateOf("default") }
+
+    var activePicker by remember { mutableStateOf<SearchFilterPickerType?>(null) }
     var sortExpanded by remember { mutableStateOf(false) }
 
-    var options by remember { mutableStateOf(SearchFilterOptions(emptyList(), emptyList(), emptyList())) }
+    var options by remember { mutableStateOf(db.peekSearchFilterOptions() ?: SearchFilterOptions(emptyList(), emptyList(), emptyList())) }
     var results by remember { mutableStateOf<List<RikishiSummary>>(emptyList()) }
     var totalCount by remember { mutableIntStateOf(0) }
     var hasLoaded by remember { mutableStateOf(false) }
+    var isInitialLoading by remember { mutableStateOf(true) }
     var loadingMore by remember { mutableStateOf(false) }
+    var hasMore by remember { mutableStateOf(false) }
+    var searchGeneration by remember { mutableIntStateOf(0) }
+    var lastLoadedSignature by rememberSaveable(normalizedInitHeya, initialBirthplace, initialRankTier, initialUniversity) { mutableStateOf("") }
+
     val listState = rememberLazyListState()
     val pageSize = 80
     val numberFmt = remember { NumberFormat.getNumberInstance(Locale.US) }
@@ -107,54 +117,88 @@ fun SearchScreen(
         )
     }
 
-    LaunchedEffect(Unit) { options = db.getSearchFilterOptions() }
-    LaunchedEffect(query, retiredFilter, selectedHeya, selectedBirthplace, selectedRankTier, selectedUni, sortMode) {
-        loadingMore = false
-        val page = db.searchRikishi(
-            query = query,
-            retiredFilter = retiredFilter,
-            heya = selectedHeya,
-            birthplace = selectedBirthplace,
-            highestRankTier = selectedRankTier,
-            university = selectedUni,
-            sortMode = sortMode,
-            limit = pageSize,
-            offset = 0
-        )
-        results = page.items
-        totalCount = page.totalCount
-        hasLoaded = true
-        listState.scrollToItem(0)
+    LaunchedEffect(dataRevision) {
+        options = db.getSearchFilterOptions()
     }
 
-    // Seamless infinite scroll: automatically load next 80 wrestlers as user scrolls near bottom
-    LaunchedEffect(listState, query, retiredFilter, selectedHeya, selectedBirthplace, selectedRankTier, selectedUni, sortMode) {
+    // Debounced page-0 fetch with monotonic generation guard so pagination never interleaves stale results
+    LaunchedEffect(query, retiredFilter, selectedHeya, selectedBirthplace, selectedRankTier, selectedUni, sortMode, dataRevision) {
+        val gen = ++searchGeneration
+        isInitialLoading = true
+        loadingMore = false
+        if (query.isNotEmpty()) {
+            delay(150)
+        }
+        val sig = "$query|$retiredFilter|$selectedHeya|$selectedBirthplace|$selectedRankTier|$selectedUni|$sortMode"
+        try {
+            val page = db.searchRikishi(
+                query = query,
+                retiredFilter = retiredFilter,
+                heya = selectedHeya,
+                birthplace = selectedBirthplace,
+                highestRankTier = selectedRankTier,
+                university = selectedUni,
+                sortMode = sortMode,
+                limit = pageSize,
+                offset = 0
+            )
+            if (gen == searchGeneration) {
+                results = page.items
+                totalCount = page.totalCount
+                hasMore = page.items.isNotEmpty() && page.items.size < page.totalCount
+                hasLoaded = true
+                if (lastLoadedSignature.isNotEmpty() && lastLoadedSignature != sig) {
+                    listState.scrollToItem(0)
+                }
+                lastLoadedSignature = sig
+            }
+        } finally {
+            if (gen == searchGeneration) {
+                isInitialLoading = false
+            }
+        }
+    }
+
+    // Race-free infinite scroll gated on !isInitialLoading and verified against searchGeneration
+    LaunchedEffect(listState, query, retiredFilter, selectedHeya, selectedBirthplace, selectedRankTier, selectedUni, sortMode, dataRevision) {
         snapshotFlow {
             val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            lastVisible to results.size
+            Triple(lastVisible, results.size, totalCount)
         }
             .distinctUntilChanged()
-            .filter { (lastVisible, loaded) -> loaded > 0 && loaded < totalCount && lastVisible >= loaded - 12 }
+            .filter { (lastVisible, loaded, total) ->
+                !isInitialLoading && hasMore && loaded > 0 && loaded < total && lastVisible >= loaded - 12
+            }
             .collect {
-                if (!loadingMore && results.size < totalCount) {
+                if (!isInitialLoading && !loadingMore && hasMore && results.size < totalCount) {
+                    val genAtStart = searchGeneration
                     loadingMore = true
-                    val next = db.searchRikishi(
-                        query = query,
-                        retiredFilter = retiredFilter,
-                        heya = selectedHeya,
-                        birthplace = selectedBirthplace,
-                        highestRankTier = selectedRankTier,
-                        university = selectedUni,
-                        sortMode = sortMode,
-                        limit = pageSize,
-                        offset = results.size
-                    )
-                    if (next.items.isNotEmpty()) {
-                        val existingIds = results.mapTo(HashSet(results.size)) { it.id }
-                        results = results + next.items.filter { existingIds.add(it.id) }
+                    try {
+                        val next = db.searchRikishi(
+                            query = query,
+                            retiredFilter = retiredFilter,
+                            heya = selectedHeya,
+                            birthplace = selectedBirthplace,
+                            highestRankTier = selectedRankTier,
+                            university = selectedUni,
+                            sortMode = sortMode,
+                            limit = pageSize,
+                            offset = results.size
+                        )
+                        if (genAtStart == searchGeneration) {
+                            if (next.items.isNotEmpty()) {
+                                val existingIds = results.mapTo(HashSet(results.size)) { it.id }
+                                val merged = results + next.items.filter { existingIds.add(it.id) }
+                                results = merged
+                                totalCount = next.totalCount
+                                hasMore = merged.size < next.totalCount
+                            } else {
+                                hasMore = false
+                            }
+                        }
+                    } finally {
+                        loadingMore = false
                     }
-                    totalCount = next.totalCount
-                    loadingMore = false
                 }
             }
     }
@@ -173,25 +217,10 @@ fun SearchScreen(
             modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 5.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            OutlinedTextField(
+            SumoSearchField(
                 value = query,
                 onValueChange = { query = it },
-                placeholder = { Text("例：大の里 / 白鵬 / hakuho / 秋田市 / 日大", fontSize = 13.sp) },
-                singleLine = true,
-                shape = RoundedCornerShape(10.dp),
-                trailingIcon = if (query.isNotEmpty()) {
-                    {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable { query = "" }
-                                .padding(8.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            CloseIconGlyph(color = SumoColors.MutedText, size = 13.dp)
-                        }
-                    }
-                } else null,
+                placeholder = "例：大の里 / 白鵬 / はくほう / 秋田市 / 日大",
                 modifier = Modifier.fillMaxWidth()
             )
 
@@ -200,7 +229,7 @@ fun SearchScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(10.dp))
-                    .background(Color(0xFFE6EBF3))
+                    .background(SumoColors.TrayBg)
                     .padding(3.dp),
                 horizontalArrangement = Arrangement.spacedBy(3.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -225,16 +254,17 @@ fun SearchScreen(
                             lbl,
                             fontSize = 11.5.sp,
                             fontWeight = if (sel) FontWeight.ExtraBold else FontWeight.SemiBold,
-                            color = if (sel) Color.White else SumoColors.Text
+                            color = if (sel) Color.White else SumoColors.Text,
+                            softWrap = false
                         )
                     }
                 }
                 Box(modifier = Modifier.weight(1f)) {
-                    val sortLbl = sortOptions.firstOrNull { it.first == sortMode }?.second ?: "標準"
                     val sortActive = sortMode != "default" || sortExpanded
                     SearchDropdownTrigger(
-                        label = if (sortMode == "default") "並び順" else sortLbl,
+                        label = "並び順",
                         active = sortActive,
+                        hasSelection = sortMode != "default",
                         isGoldStyle = true,
                         expanded = sortExpanded,
                         onClick = { sortExpanded = true }
@@ -266,79 +296,97 @@ fun SearchScreen(
                 }
             }
 
-            // Tray 2: 4 equal-width filter dropdowns (部屋 / 出身 / 最高位 / 大学)
+            // Tray 2: 4 equal-width filter buttons opening fast searchable LazyColumn dialogs (zero ellipsis!)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(10.dp))
-                    .background(Color(0xFFE6EBF3))
+                    .background(SumoColors.TrayBg)
                     .padding(3.dp),
                 horizontalArrangement = Arrangement.spacedBy(3.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(modifier = Modifier.weight(1f)) {
                     SearchDropdownTrigger(
-                        label = selectedHeya ?: "部屋",
-                        active = selectedHeya != null || heyaExpanded,
-                        expanded = heyaExpanded,
-                        onClick = { heyaExpanded = true }
-                    )
-                    SearchFilterMenu(
-                        expanded = heyaExpanded,
-                        onDismiss = { heyaExpanded = false },
-                        allLabel = "すべての部屋（${options.heyas.size}）",
-                        items = options.heyas,
-                        selected = selectedHeya,
-                        onSelect = { selectedHeya = it; heyaExpanded = false }
+                        label = "部屋",
+                        active = selectedHeya != null || activePicker == SearchFilterPickerType.HEYA,
+                        hasSelection = selectedHeya != null,
+                        expanded = activePicker == SearchFilterPickerType.HEYA,
+                        onClick = { activePicker = SearchFilterPickerType.HEYA }
                     )
                 }
                 Box(modifier = Modifier.weight(1f)) {
                     SearchDropdownTrigger(
-                        label = selectedBirthplace ?: "出身地",
-                        active = selectedBirthplace != null || birthplaceExpanded,
-                        expanded = birthplaceExpanded,
-                        onClick = { birthplaceExpanded = true }
-                    )
-                    SearchFilterMenu(
-                        expanded = birthplaceExpanded,
-                        onDismiss = { birthplaceExpanded = false },
-                        allLabel = "すべての出身地（${options.birthplaces.size}）",
-                        items = options.birthplaces,
-                        selected = selectedBirthplace,
-                        onSelect = { selectedBirthplace = it; birthplaceExpanded = false }
+                        label = "出身地",
+                        active = selectedBirthplace != null || activePicker == SearchFilterPickerType.BIRTHPLACE,
+                        hasSelection = selectedBirthplace != null,
+                        expanded = activePicker == SearchFilterPickerType.BIRTHPLACE,
+                        onClick = { activePicker = SearchFilterPickerType.BIRTHPLACE }
                     )
                 }
                 Box(modifier = Modifier.weight(1f)) {
                     SearchDropdownTrigger(
-                        label = selectedRankTier ?: "最高位",
-                        active = selectedRankTier != null || rankExpanded,
-                        expanded = rankExpanded,
-                        onClick = { rankExpanded = true }
-                    )
-                    SearchFilterMenu(
-                        expanded = rankExpanded,
-                        onDismiss = { rankExpanded = false },
-                        allLabel = "すべての最高位",
-                        items = rankTierOptions,
-                        selected = selectedRankTier,
-                        onSelect = { selectedRankTier = it; rankExpanded = false }
+                        label = "最高位",
+                        active = selectedRankTier != null || activePicker == SearchFilterPickerType.RANK,
+                        hasSelection = selectedRankTier != null,
+                        expanded = activePicker == SearchFilterPickerType.RANK,
+                        onClick = { activePicker = SearchFilterPickerType.RANK }
                     )
                 }
                 Box(modifier = Modifier.weight(1f)) {
                     SearchDropdownTrigger(
-                        label = selectedUni ?: "大学",
-                        active = selectedUni != null || uniExpanded,
-                        expanded = uniExpanded,
-                        onClick = { uniExpanded = true }
+                        label = "大学",
+                        active = selectedUni != null || activePicker == SearchFilterPickerType.UNI,
+                        hasSelection = selectedUni != null,
+                        expanded = activePicker == SearchFilterPickerType.UNI,
+                        onClick = { activePicker = SearchFilterPickerType.UNI }
                     )
-                    SearchFilterMenu(
-                        expanded = uniExpanded,
-                        onDismiss = { uniExpanded = false },
-                        allLabel = "すべての大学（${options.universities.size}）",
-                        items = options.universities,
-                        selected = selectedUni,
-                        onSelect = { selectedUni = it; uniExpanded = false }
-                    )
+                }
+            }
+
+            // Full untruncated active filter chips (1-tap removal)
+            val activeChips = buildList<Triple<String, Boolean, () -> Unit>> {
+                if (sortMode != "default") {
+                    val lbl = sortOptions.firstOrNull { it.first == sortMode }?.second ?: sortMode
+                    add(Triple("並び: $lbl", true) { sortMode = "default" })
+                }
+                selectedHeya?.let { add(Triple("部屋: ${formatHeyaName(it, withSuffix = true) ?: it}", false) { selectedHeya = null }) }
+                selectedBirthplace?.let { add(Triple("出身: $it", false) { selectedBirthplace = null }) }
+                selectedRankTier?.let { add(Triple("最高位: $it", false) { selectedRankTier = null }) }
+                selectedUni?.let { add(Triple("大学: $it", false) { selectedUni = null }) }
+            }
+            if (activeChips.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    activeChips.forEach { (txt, isGold, onRemove) ->
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(if (isGold) SumoColors.GoldSoft else SumoColors.IndigoSoft)
+                                .border(
+                                    0.7.dp,
+                                    if (isGold) SumoColors.Gold else SumoColors.Indigo.copy(alpha = 0.35f),
+                                    RoundedCornerShape(7.dp)
+                                )
+                                .clickable(onClick = onRemove)
+                                .padding(horizontal = 7.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Text(
+                                txt,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isGold) SumoColors.AwardGold else SumoColors.Indigo
+                            )
+                            CloseIconGlyph(
+                                color = if (isGold) SumoColors.AwardGold else SumoColors.Indigo,
+                                size = 9.dp
+                            )
+                        }
+                    }
                 }
             }
 
@@ -349,10 +397,10 @@ fun SearchScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = if (results.size < totalCount) {
-                        "該当 ${numberFmt.format(totalCount)}名（${numberFmt.format(results.size)}名表示中）"
-                    } else {
-                        "該当 ${numberFmt.format(totalCount)}名"
+                    text = when {
+                        !hasLoaded -> ""
+                        results.size < totalCount -> "該当 ${numberFmt.format(totalCount)}名（${numberFmt.format(results.size)}名表示中）"
+                        else -> "該当 ${numberFmt.format(totalCount)}名"
                     },
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -384,7 +432,7 @@ fun SearchScreen(
 
         Box(modifier = Modifier.weight(1f)) {
             LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (hasLoaded && results.isEmpty()) {
+                if (hasLoaded && !isInitialLoading && results.isEmpty()) {
                     item {
                         Box(Modifier.fillMaxWidth().padding(36.dp), contentAlignment = Alignment.Center) {
                             Text("条件に一致する力士が見つかりません", fontSize = 13.sp, color = SumoColors.MutedText)
@@ -393,13 +441,14 @@ fun SearchScreen(
                 }
                 items(results, key = { it.id }) { r ->
                     val stat = when (sortMode) {
+                        "makuuchi_wins" -> r.makuuchiWins?.takeIf { it > 0 }?.let { "幕内${it}勝" }
                         "career_wins" -> r.careerWins?.takeIf { it > 0 }?.let { "通算${it}勝" }
                         "yusho" -> r.yushoMakuuchi?.takeIf { it > 0 }?.let { "優勝${it}回" }
                         else -> null
                     }
                     RikishiSummaryRow(db = db, r = r, trailingStat = stat, onClick = { onOpenRikishi(r.id) })
                 }
-                if (results.size < totalCount) {
+                if (hasMore && results.size < totalCount) {
                     item(key = "load_more_footer") {
                         Box(
                             modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
@@ -418,19 +467,60 @@ fun SearchScreen(
             ScrollToTopFab(listState)
         }
     }
+
+    when (activePicker) {
+        SearchFilterPickerType.HEYA -> SearchFilterPickerDialog(
+            title = "部屋で絞り込み",
+            allLabel = "すべての部屋（${options.heyas.size}）",
+            items = options.heyas,
+            selected = selectedHeya,
+            searchable = true,
+            onSelect = { selectedHeya = it; activePicker = null },
+            onDismiss = { activePicker = null }
+        )
+        SearchFilterPickerType.BIRTHPLACE -> SearchFilterPickerDialog(
+            title = "出身地で絞り込み",
+            allLabel = "すべての出身地（${options.birthplaces.size}）",
+            items = options.birthplaces,
+            selected = selectedBirthplace,
+            searchable = true,
+            onSelect = { selectedBirthplace = it; activePicker = null },
+            onDismiss = { activePicker = null }
+        )
+        SearchFilterPickerType.RANK -> SearchFilterPickerDialog(
+            title = "最高位で絞り込み",
+            allLabel = "すべての最高位",
+            items = rankTierOptions,
+            selected = selectedRankTier,
+            searchable = false,
+            onSelect = { selectedRankTier = it; activePicker = null },
+            onDismiss = { activePicker = null }
+        )
+        SearchFilterPickerType.UNI -> SearchFilterPickerDialog(
+            title = "出身大学で絞り込み",
+            allLabel = "すべての大学（${options.universities.size}）",
+            items = options.universities,
+            selected = selectedUni,
+            searchable = true,
+            onSelect = { selectedUni = it; activePicker = null },
+            onDismiss = { activePicker = null }
+        )
+        null -> Unit
+    }
 }
 
 @Composable
 private fun SearchDropdownTrigger(
     label: String,
     active: Boolean,
+    hasSelection: Boolean,
     expanded: Boolean,
     isGoldStyle: Boolean = false,
     onClick: () -> Unit
 ) {
-    val activeBg = if (isGoldStyle) SumoColors.GoldSoft else SumoColors.CrimsonSoft
-    val activeBorder = if (isGoldStyle) SumoColors.Gold else SumoColors.Crimson.copy(alpha = 0.65f)
-    val activeText = if (isGoldStyle) SumoColors.AwardGold else SumoColors.Crimson
+    val activeBg = if (isGoldStyle) SumoColors.GoldSoft else SumoColors.IndigoSoft
+    val activeBorder = if (isGoldStyle) SumoColors.Gold else SumoColors.Indigo.copy(alpha = 0.55f)
+    val activeText = if (isGoldStyle) SumoColors.AwardGold else SumoColors.Indigo
     val fg = if (active) activeText else SumoColors.Heading
 
     Row(
@@ -447,71 +537,114 @@ private fun SearchDropdownTrigger(
             .clickable(onClick = onClick)
             .padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)
+        horizontalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterHorizontally)
     ) {
+        if (hasSelection) {
+            StatusDotGlyph(filled = true, color = activeText, size = 6.dp)
+        }
         Text(
             text = label,
             fontSize = 11.5.sp,
             fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
             color = fg,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false)
+            softWrap = false
         )
-        DropdownArrowGlyph(expanded = expanded, color = fg, size = 9.dp)
+        DropdownArrowGlyph(expanded = expanded, color = fg, size = 8.5.dp)
     }
 }
 
 @Composable
-private fun SearchFilterMenu(
-    expanded: Boolean,
-    onDismiss: () -> Unit,
+private fun SearchFilterPickerDialog(
+    title: String,
     allLabel: String,
     items: List<String>,
     selected: String?,
-    onSelect: (String?) -> Unit
+    searchable: Boolean,
+    onSelect: (String?) -> Unit,
+    onDismiss: () -> Unit
 ) {
-    DropdownMenu(
-        expanded = expanded,
+    var filter by remember { mutableStateOf("") }
+    val filtered = remember(items, filter) {
+        val f = filter.trim()
+        if (f.isEmpty()) items else items.filter { it.contains(f, ignoreCase = true) }
+    }
+    AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = SumoColors.CardBg,
-        modifier = Modifier.heightIn(max = 340.dp)
-    ) {
-        DropdownMenuItem(
-            text = {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (selected == null) CheckIconGlyph(color = SumoColors.Indigo, size = 12.dp)
-                    Text(
-                        text = allLabel,
-                        fontSize = 13.sp,
-                        fontWeight = if (selected == null) FontWeight.Bold else FontWeight.Medium,
-                        color = if (selected == null) SumoColors.Indigo else SumoColors.Heading
+        containerColor = SumoColors.Page,
+        title = { Text(title, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = SumoColors.Heading) },
+        text = {
+            Column(
+                modifier = Modifier.height(if (searchable) 380.dp else 320.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (searchable) {
+                    SumoSearchField(
+                        value = filter,
+                        onValueChange = { filter = it },
+                        placeholder = "絞り込み検索",
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
-            },
-            onClick = { onSelect(null) },
-            modifier = Modifier.background(if (selected == null) SumoColors.IndigoSoft else Color.Transparent)
-        )
-        HorizontalDivider(color = SumoColors.TableBorder, thickness = 0.6.dp)
-        items.forEach { opt ->
-            val sel = opt == selected
-            DropdownMenuItem(
-                text = {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (sel) CheckIconGlyph(color = SumoColors.Crimson, size = 12.dp)
-                        Text(
-                            text = opt,
-                            fontSize = 13.sp,
-                            fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
-                            color = if (sel) SumoColors.Crimson else SumoColors.Heading
-                        )
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (filter.isBlank()) {
+                        item(key = "__all__") {
+                            val isAll = selected == null
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (isAll) SumoColors.IndigoSoft else SumoColors.CardBg)
+                                    .border(0.7.dp, if (isAll) SumoColors.Indigo else SumoColors.TableBorder, RoundedCornerShape(8.dp))
+                                    .clickable { onSelect(null) }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (isAll) CheckIconGlyph(color = SumoColors.Indigo, size = 12.dp)
+                                Text(
+                                    allLabel,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (isAll) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isAll) SumoColors.Indigo else SumoColors.Heading
+                                )
+                            }
+                        }
                     }
-                },
-                onClick = { onSelect(opt) },
-                modifier = Modifier.background(if (sel) SumoColors.CrimsonSoft else Color.Transparent)
-            )
+                    items(filtered, key = { it }) { opt ->
+                        val isSel = opt == selected
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (isSel) SumoColors.IndigoSoft else SumoColors.CardBg)
+                                .border(0.7.dp, if (isSel) SumoColors.Indigo else SumoColors.TableBorder, RoundedCornerShape(8.dp))
+                                .clickable { onSelect(opt) }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (isSel) CheckIconGlyph(color = SumoColors.Indigo, size = 12.dp)
+                            Text(
+                                opt,
+                                fontSize = 13.sp,
+                                fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal,
+                                color = if (isSel) SumoColors.Indigo else SumoColors.Heading
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("閉じる", fontWeight = FontWeight.Bold, color = SumoColors.Indigo)
+            }
         }
-    }
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -548,24 +681,25 @@ fun RikishiSummaryRow(db: SumoDatabase, r: RikishiSummary, trailingStat: String?
             localPath = r.thumbLocalPath ?: r.photoLocalPath ?: r.sumodbPhotoLocalPath,
             contentDescription = r.shikona,
             modifier = Modifier
-                .width(46.dp)
-                .height(58.dp)
+                .width(48.dp)
+                .height(60.dp)
                 .clip(RoundedCornerShape(8.dp))
                 .border(0.6.dp, SumoColors.TableBorder, RoundedCornerShape(8.dp)),
             alignment = Alignment.TopCenter,
             placeholderText = r.shikona
         )
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            // Row 1: Identity (Shikona + Kana) + Key stat pill
+            // Row 1: Identity (Shikona + Kana wrapped naturally) + Key stat pill
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
+                FlowRow(
                     modifier = Modifier.weight(1f).padding(end = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(1.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(r.shikona, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = SumoColors.Heading)
                     if (!r.shikonaKana.isNullOrBlank()) {
@@ -595,7 +729,7 @@ fun RikishiSummaryRow(db: SumoDatabase, r: RikishiSummary, trailingStat: String?
                 }
             }
 
-            // Row 2: Sumo Status chips (Rank + Stable + optional University — no slash soup)
+            // Row 2: Sumo Status chips (Rank + Stable + optional University)
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp)
@@ -604,7 +738,7 @@ fun RikishiSummaryRow(db: SumoDatabase, r: RikishiSummary, trailingStat: String?
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(4.dp))
-                            .background(if (isActive) Color(0xFFEEF2F8) else Color(0xFFF2F4F7))
+                            .background(if (isActive) SumoColors.ChipBg else Color(0xFFF2F4F7))
                             .padding(horizontal = 5.dp, vertical = 1.5.dp)
                     ) {
                         Text(
@@ -652,12 +786,13 @@ fun RikishiSummaryRow(db: SumoDatabase, r: RikishiSummary, trailingStat: String?
                 }
             }
 
-            // Row 3: Full-width official birthplace (dedicated row so long town/foreign names never collide)
+            // Row 3: Full-width official birthplace
             if (!bpDisplay.isNullOrBlank()) {
                 Text(
                     text = bpDisplay,
                     fontSize = 11.sp,
                     color = if (bpKey != null) SumoColors.Link else SumoColors.MutedText,
+                    fontWeight = if (bpKey != null) FontWeight.Medium else FontWeight.Normal,
                     modifier = if (bpKey != null) {
                         Modifier.clickable { nav.openSearchFiltered(null, bpKey, null, null) }
                     } else Modifier

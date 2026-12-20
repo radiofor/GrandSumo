@@ -61,22 +61,25 @@ def http_get_text(url: str, timeout: int = 25, retries: int = 3) -> str:
     raise RuntimeError(f"HTTP fetch failed for {url}: {last_err}")
 
 
+def _extract_selected_basho(html: str) -> Tuple[Optional[str], Optional[str]]:
+    m_sel = re.search(r"<select[^>]*id=['\"]xbasho['\"][^>]*>(.*?)</select>", html, re.S | re.I)
+    scope = m_sel.group(1) if m_sel else html
+    m = re.search(r"<option[^>]*value=['\"]?(\d{6})['\"]?[^>]*selected[^>]*>(.*?)</option>", scope, re.S | re.I)
+    if not m:
+        m = re.search(r"<option[^>]*selected[^>]*value=['\"]?(\d{6})['\"]?[^>]*>(.*?)</option>", scope, re.S | re.I)
+    if not m:
+        return None, None
+    return m.group(1), clean_text(m.group(2))
+
+
 def discover_latest_state() -> Tuple[str, Optional[str], int, bool, Optional[str]]:
     """Query SumoDB Banzuke.aspx & Results.aspx to find latest basho_id and match day."""
     bz_html = http_get_text(f"{SUMODB_BASE}/Banzuke.aspx?l=j")
-    m_bz = re.search(r"<option[^>]*value=['\"]?(\d{6})['\"]?[^>]*selected[^>]*>(.*?)</option>", bz_html, re.S | re.I)
-    if not m_bz:
-        m_bz = re.search(r"<option[^>]*selected[^>]*value=['\"]?(\d{6})['\"]?[^>]*>(.*?)</option>", bz_html, re.S | re.I)
-    bz_basho = m_bz.group(1) if m_bz else None
-    bz_label = clean_text(m_bz.group(2)) if m_bz else None
+    bz_basho, bz_label = _extract_selected_basho(bz_html)
 
     time.sleep(0.4)
     res_html = http_get_text(f"{SUMODB_BASE}/Results.aspx?l=j")
-    m_rb = re.search(r"<option[^>]*value=['\"]?(\d{6})['\"]?[^>]*selected[^>]*>(.*?)</option>", res_html, re.S | re.I)
-    if not m_rb:
-        m_rb = re.search(r"<option[^>]*selected[^>]*value=['\"]?(\d{6})['\"]?[^>]*>(.*?)</option>", res_html, re.S | re.I)
-    res_basho = m_rb.group(1) if m_rb else None
-    res_label = clean_text(m_rb.group(2)) if m_rb else None
+    res_basho, res_label = _extract_selected_basho(res_html)
 
     m_rd = re.search(r"<select[^>]*id=['\"]xday['\"][^>]*>(.*?)</select>", res_html, re.S | re.I)
     res_day = 15
@@ -90,9 +93,11 @@ def discover_latest_state() -> Tuple[str, Optional[str], int, bool, Optional[str
         if md:
             res_day = int(md.group(1))
 
-    latest_basho = max(x for x in (bz_basho, res_basho) if x)
+    candidates = [x for x in (bz_basho, res_basho) if x]
+    if not candidates:
+        raise RuntimeError("Failed to discover latest basho_id from SumoDB Banzuke.aspx / Results.aspx")
+    latest_basho = max(candidates)
     latest_label = bz_label if latest_basho == bz_basho else res_label
-    # Only reuse res_html if Results.aspx is for latest_basho
     return latest_basho, latest_label, (res_day if res_basho == latest_basho else 0), (has_playoff_opt if res_basho == latest_basho else False), (res_html if res_basho == latest_basho else None)
 
 
@@ -291,20 +296,24 @@ def update_banzuke_and_events(
 
         # Keep active rikishi summary & measurements fresh
         if is_latest_basho:
+            new_heya = e.get("heya_name_at_basho")
+            new_heya_id = heya_to_id.get(clean_text(new_heya)) if new_heya else None
             conn.execute(
                 """
                 UPDATE rikishi SET
                     current_rank = ?,
+                    heya_id = COALESCE(?, heya_id),
                     heya_name = COALESCE(?, heya_name),
                     height_cm = COALESCE(?, height_cm),
                     weight_kg = COALESCE(?, weight_kg),
                     is_retired = CASE WHEN ? = 1 THEN 1 ELSE 0 END
                 WHERE id = ?
                 """,
-                (e["full_rank_name"], e["heya_name_at_basho"], e["height_cm"], e["weight_kg"], e["is_retired_at_basho"], rid),
+                (e["full_rank_name"], new_heya_id, new_heya, e["height_cm"], e["weight_kg"], e["is_retired_at_basho"], rid),
             )
             if e["is_new_highest_rank"]:
-                conn.execute("UPDATE rikishi SET highest_rank_sumodb = ? WHERE id = ?", (e["full_rank_name"], rid))
+                clean_hr = re.sub(r"^[東西張出]+", "", e.get("rank_name") or e["full_rank_name"]).strip()
+                conn.execute("UPDATE rikishi SET highest_rank_sumodb = ? WHERE id = ?", (clean_hr or e["full_rank_name"], rid))
         if e["height_cm"] is not None or e["weight_kg"] is not None:
             conn.execute(
                 """
@@ -317,7 +326,9 @@ def update_banzuke_and_events(
                 (rid, basho_id, e["height_cm"], e["weight_kg"]),
             )
 
-    # Kaimei / Shindeshi / Intai
+    # Kaimei / Shindeshi / Intai (delete prior rows for basho only when non-empty parsed list is present)
+    if parsed["kaimei"]:
+        conn.execute("DELETE FROM basho_kaimei WHERE basho_id = ?", (basho_id,))
     for km in parsed["kaimei"]:
         rid = sdb_to_rid.get(km["sumodb_id"]) if km["sumodb_id"] else None
         if rid:
@@ -344,7 +355,24 @@ def update_banzuke_and_events(
                 """,
                 (rid, basho_id, km["new_shikona"], km["kana"], km["old_shikona"]),
             )
+            if is_latest_basho:
+                conn.execute(
+                    """
+                    UPDATE rikishi SET
+                        shikona = ?,
+                        shikona_search = ?,
+                        shikona_kana = COALESCE(?, shikona_kana)
+                    WHERE id = ?
+                    """,
+                    (km["new_shikona"], normalize_search_text(km["new_shikona"]), km["kana"], rid),
+                )
+                conn.execute(
+                    "UPDATE banzuke SET shikona = ? WHERE basho_id = ? AND rikishi_id = ?",
+                    (km["new_shikona"], basho_id, rid),
+                )
 
+    if parsed["shindeshi"]:
+        conn.execute("DELETE FROM basho_shindeshi WHERE basho_id = ?", (basho_id,))
     for sd in parsed["shindeshi"]:
         rid = sdb_to_rid.get(sd["sumodb_id"]) if sd["sumodb_id"] else None
         if rid:
@@ -361,6 +389,8 @@ def update_banzuke_and_events(
             (basho_id, sd["sort_order"], sd["sumodb_id"], rid, sd["shikona"], sd["kana"], sd["heya_name"], sd["shusshin"], sd["birth_date_raw"], sd["birth_date"]),
         )
 
+    if parsed["intai"]:
+        conn.execute("DELETE FROM basho_intai WHERE basho_id = ?", (basho_id,))
     for it in parsed["intai"]:
         rid = sdb_to_rid.get(it["sumodb_id"]) if it["sumodb_id"] else None
         if rid:
@@ -456,12 +486,15 @@ def update_torikumi_days(
         is_playoff = 1 if d_param == 16 else 0
         store_day = 15 if d_param == 16 else d_param
         bout_date = _compute_bout_date(conn, basho_id, store_day, is_playoff)
+        if not bout_date:
+            m_h2 = re.search(r"<h2[^>]*>(.*?)</h2>", html, re.S | re.I)
+            if m_h2:
+                md_jp = re.search(r"(\d{4})年\s*(\d{1,2})月\s*(\d{1,2})日", strip_tags(m_h2.group(1)))
+                if md_jp:
+                    bout_date = f"{int(md_jp.group(1)):04d}-{int(md_jp.group(2)):02d}-{int(md_jp.group(3)):02d}"
 
-        conn.execute(
-            "DELETE FROM torikumi WHERE basho_id = ? AND day = ? AND is_playoff = ?",
-            (basho_id, store_day, is_playoff),
-        )
-
+        # Parse all bouts into memory FIRST — never DELETE existing rows if HTML changed or parsed 0 bouts!
+        parsed_day_bouts: List[tuple] = []
         for tbl_body in tables:
             trs = re.findall(r"<tr[^>]*>(.*?)</tr>", tbl_body, re.S | re.I)
             if len(trs) <= 1:
@@ -483,11 +516,6 @@ def update_torikumi_days(
                 if not e_sdb or not w_sdb:
                     continue
 
-                e_rid = _resolve_or_create_rikishi(conn, sdb_to_rid, heya_to_id, e_sdb, e_sh)
-                w_rid = _resolve_or_create_rikishi(conn, sdb_to_rid, heya_to_id, w_sdb, w_sh)
-                touched_rids.add(e_rid)
-                touched_rids.add(w_rid)
-
                 er_m = re.search(r"<font[^>]*>(.*?)</font>", tds[1][1], re.S | re.I)
                 wr_m = re.search(r"<font[^>]*>(.*?)</font>", tds[3][1], re.S | re.I)
                 e_rank = strip_tags(er_m.group(1)) if er_m else None
@@ -500,42 +528,64 @@ def update_torikumi_days(
 
                 yt_m = re.search(r"href=['\"]([^'\"]*youtube\.com/embed/[^'\"]*)['\"]", tds[2][1], re.I)
                 yt_url = yt_m.group(1) if yt_m else None
-                kim_txt = strip_tags(re.sub(r"<a\b[^>]*>.*?</a>", "", tds[2][1], flags=re.S | re.I)) or None
+                kim_raw = strip_tags(re.sub(r"<a\b[^>]*>.*?</a>", "", tds[2][1], flags=re.S | re.I)) or None
+                kim_txt = {"浴せ倒し": "浴びせ倒し", "たすき反り": "襷反り"}.get(kim_raw, kim_raw) if kim_raw else None
                 kim_id = kim_name_to_id.get(kim_txt) if kim_txt else None
 
-                winner_side, is_fusen, winner_rid = "none", 0, None
-                if "fusensho" in e_gif:
-                    winner_side, is_fusen, winner_rid = "east", 1, e_rid
-                elif "fusensho" in w_gif:
-                    winner_side, is_fusen, winner_rid = "west", 1, w_rid
-                elif "shiro" in e_gif or "hansokugachi" in e_gif:
-                    winner_side, winner_rid = "east", e_rid
-                elif "shiro" in w_gif or "hansokugachi" in w_gif:
-                    winner_side, winner_rid = "west", w_rid
-                elif "hikiwake" in e_gif:
-                    winner_side = "draw"
-
                 bout_order += 1
-                conn.execute(
-                    """
-                    INSERT INTO torikumi (
-                        basho_id, division_code, day, bout_date, is_playoff, bout_order,
-                        east_rikishi_id, east_rank, east_shikona, east_record_raw,
-                        west_rikishi_id, west_rank, west_shikona, west_record_raw,
-                        winner_side, winner_rikishi_id, is_fusensho,
-                        kimarite_id, kimarite_name, youtube_url
-                    )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        basho_id, div_code, store_day, bout_date, is_playoff, bout_order,
-                        e_rid, e_rank, e_sh, e_rec,
-                        w_rid, w_rank, w_sh, w_rec,
-                        winner_side, winner_rid, is_fusen,
-                        kim_id, kim_txt, yt_url,
-                    ),
+                parsed_day_bouts.append((
+                    div_code, bout_order, e_sdb, e_sh, e_rank, e_rec, e_gif,
+                    w_sdb, w_sh, w_rank, w_rec, w_gif, kim_id, kim_txt, yt_url,
+                ))
+
+        if not parsed_day_bouts:
+            continue
+
+        conn.execute(
+            "DELETE FROM torikumi WHERE basho_id = ? AND day = ? AND is_playoff = ?",
+            (basho_id, store_day, is_playoff),
+        )
+        for (
+            div_code, bout_order, e_sdb, e_sh, e_rank, e_rec, e_gif,
+            w_sdb, w_sh, w_rank, w_rec, w_gif, kim_id, kim_txt, yt_url,
+        ) in parsed_day_bouts:
+            e_rid = _resolve_or_create_rikishi(conn, sdb_to_rid, heya_to_id, e_sdb, e_sh)
+            w_rid = _resolve_or_create_rikishi(conn, sdb_to_rid, heya_to_id, w_sdb, w_sh)
+            touched_rids.add(e_rid)
+            touched_rids.add(w_rid)
+
+            winner_side, is_fusen, winner_rid = "none", 0, None
+            if "fusensho" in e_gif:
+                winner_side, is_fusen, winner_rid = "east", 1, e_rid
+            elif "fusensho" in w_gif:
+                winner_side, is_fusen, winner_rid = "west", 1, w_rid
+            elif "shiro" in e_gif or "hansokugachi" in e_gif:
+                winner_side, winner_rid = "east", e_rid
+            elif "shiro" in w_gif or "hansokugachi" in w_gif:
+                winner_side, winner_rid = "west", w_rid
+            elif "hikiwake" in e_gif or "itamiwake" in e_gif or "azukari" in e_gif:
+                winner_side = "draw"
+
+            conn.execute(
+                """
+                INSERT INTO torikumi (
+                    basho_id, division_code, day, bout_date, is_playoff, bout_order,
+                    east_rikishi_id, east_rank, east_shikona, east_record_raw,
+                    west_rikishi_id, west_rank, west_shikona, west_record_raw,
+                    winner_side, winner_rikishi_id, is_fusensho,
+                    kimarite_id, kimarite_name, youtube_url
                 )
-                total_upserted += 1
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    basho_id, div_code, store_day, bout_date, is_playoff, bout_order,
+                    e_rid, e_rank, e_sh, e_rec,
+                    w_rid, w_rank, w_sh, w_rec,
+                    winner_side, winner_rid, is_fusen,
+                    kim_id, kim_txt, yt_url,
+                ),
+            )
+            total_upserted += 1
 
     print(f"[CloudUpdate] Torikumi {basho_id}: fetched days={days_to_fetch}, bouts={total_upserted}", flush=True)
     return total_upserted, touched_rids
@@ -555,7 +605,7 @@ def update_yusho_and_sansho_for_basho(
         m_yt = re.search(r"<table[^>]*class=['\"]yusho['\"][^>]*>(.*?)</table>", y_html, re.S | re.I)
         if m_yt:
             trs = re.findall(r"<tr[^>]*>(.*?)</tr>", m_yt.group(1), re.S | re.I)
-            for tr in trs[1:12]:
+            for tr in trs[1:]:
                 tds = _parse_td_list(tr)
                 if not tds:
                     continue
@@ -564,6 +614,7 @@ def update_yusho_and_sansho_for_basho(
                     continue
                 bid = bm.group(1)
                 blabel = strip_tags(tds[0][1])
+                conn.execute("DELETE FROM all_time_yusho WHERE basho_id = ?", (bid,))
                 expanded: List[Tuple[str, str]] = []
                 for attrs, body, cs in tds[1:]:
                     expanded.append((attrs, body))
@@ -626,7 +677,7 @@ def update_yusho_and_sansho_for_basho(
         if m_st:
             trs = re.findall(r"<tr[^>]*>(.*?)</tr>", m_st.group(1), re.S | re.I)
             award_names = ["技能賞", "殊勲賞", "敢闘賞"]
-            for tr in trs[1:12]:
+            for tr in trs[1:]:
                 tds = _parse_td_list(tr)
                 if len(tds) < 4:
                     continue
@@ -635,6 +686,7 @@ def update_yusho_and_sansho_for_basho(
                     continue
                 bid = bm.group(1)
                 blabel = strip_tags(tds[0][1])
+                conn.execute("DELETE FROM all_time_sansho WHERE basho_id = ?", (bid,))
                 for a_idx, award_name in enumerate(award_names):
                     cell = tds[a_idx + 1][1]
                     parts = re.split(r"<br\s*/?>", cell, flags=re.I)
@@ -761,9 +813,15 @@ def export_patch_from_release_db(
                     new_images.append({"local_path": str(lp), "url": full_u})
                     seen_img.add(str(lp))
 
-        # Refresh FTS5 in local release_db too
+        # Refresh FTS5 in local release_db too (including rikishi_shikona_history)
         with conn:
             conn.execute(f"DELETE FROM rikishi_fts WHERE rikishi_id IN ({r_ph})", r_tup)
+            hist_map: Dict[int, List[str]] = {}
+            for hr in conn.execute(
+                f"SELECT rikishi_id, shikona_jp, shikona_kana, shikona_en, old_shikona_jp FROM rikishi_shikona_history WHERE rikishi_id IN ({r_ph})",
+                r_tup,
+            ).fetchall():
+                hist_map.setdefault(int(hr[0]), []).extend([x for x in hr[1:] if x])
             rk_fts = conn.execute(
                 f"""
                 SELECT id, shikona, shikona_search, shikona_kana, shikona_en,
@@ -773,7 +831,7 @@ def export_patch_from_release_db(
                 """,
                 r_tup,
             ).fetchall()
-            fts_batch = [(r[0], _build_fts_tokens(list(r[1:]))) for r in rk_fts]
+            fts_batch = [(r[0], _build_fts_tokens(list(r[1:]) + hist_map.get(int(r[0]), []))) for r in rk_fts]
             conn.executemany("INSERT INTO rikishi_fts (rikishi_id, tokens) VALUES (?, ?)", fts_batch)
 
     if include_heya:
@@ -873,7 +931,14 @@ def main() -> None:
     latest_basho, latest_label, latest_day, has_po, prefetched_res = discover_latest_state()
     target_basho = args.basho or latest_basho
     if args.basho and args.basho != latest_basho:
-        latest_day, has_po, prefetched_res = 15, False, None
+        latest_day, prefetched_res = 15, None
+        try:
+            chk_html = http_get_text(f"{SUMODB_BASE}/Results.aspx?b={target_basho}&d=15&l=j")
+            m_rd = re.search(r"<select[^>]*id=['\"]xday['\"][^>]*>(.*?)</select>", chk_html, re.S | re.I)
+            has_po = bool(m_rd and re.search(r"value=['\"]?16['\"]?", m_rd.group(1)))
+            prefetched_res = chk_html
+        except Exception:
+            has_po = False
 
     print(f"=== CloudUpdate target={target_basho} ({latest_label}) latest_day={latest_day} po={has_po} ===", flush=True)
 
@@ -906,11 +971,30 @@ def main() -> None:
     )
 
     if args.rebuild_base:
+        mf_path = release_dir / "manifest.json"
+        mf = json.loads(mf_path.read_text(encoding="utf-8")) if mf_path.exists() else {}
+        baked_patch_id = mf.get("latest_patch_id")
+        if baked_patch_id:
+            # Stamp all manifest patches up to baked_patch_id inside the base DB so fresh downloads don't re-apply them!
+            conn_stamp = sqlite3.connect(str(release_db))
+            with conn_stamp:
+                now_ts = now_iso()
+                for pe in (mf.get("patches") or []):
+                    pid = pe.get("patch_id")
+                    if not pid:
+                        continue
+                    conn_stamp.execute(
+                        "INSERT INTO scrape_meta(key, value, updated_at) VALUES (?, ?, ?) "
+                        "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+                        (f"patch_applied:{pid}", pe.get("basho_id") or target_basho, now_ts),
+                    )
+                    if pid == baked_patch_id:
+                        break
+            conn_stamp.close()
+
         gz_out = release_dir / "sumo_release.db.gz"
         compress_db_gz(release_db, gz_out)
-        mf_path = release_dir / "manifest.json"
         if mf_path.exists():
-            mf = json.loads(mf_path.read_text(encoding="utf-8"))
             arts = mf.setdefault("artifacts", {})
             arts["sumo_release.db.gz"] = {
                 "file": "sumo_release.db.gz",
@@ -918,6 +1002,8 @@ def main() -> None:
                 "size_mb": round(gz_out.stat().st_size / (1024 * 1024), 2),
                 "sha256": sha256_file(gz_out),
             }
+            if baked_patch_id:
+                mf["base_db_patch_id"] = baked_patch_id
             mf["updated_at"] = now_iso()
             mf_path.write_text(json.dumps(mf, ensure_ascii=False, indent=2), encoding="utf-8")
 

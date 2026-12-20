@@ -12,11 +12,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -28,30 +31,41 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grandsumo.app.data.SyncEngine
 import com.grandsumo.app.data.SyncProgress
 import com.grandsumo.app.ui.theme.SumoColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * Clean zero-config launch splash. Automatically unpacks bundled offline DB (~1.5s)
- * and immediately enters the app with zero forms or technical jargon!
+ * and enters the app with a retry path if initialization fails.
  */
 @Composable
 fun LaunchSplashScreen(
     syncEngine: SyncEngine,
-    onReady: () -> Unit
+    onReady: () -> Boolean
 ) {
     var progress by remember { mutableStateOf(SyncProgress(true, "データを準備しています...", 0.1f)) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    var retryTick by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(Unit) {
-        val res = syncEngine.unpackBundledDatabase { progress = it }
+    LaunchedEffect(retryTick) {
+        errorMsg = null
+        progress = SyncProgress(true, "データを準備しています...", 0.1f)
+        val res = syncEngine.unpackBundledDatabase { p ->
+            progress = p
+        }
         res.onSuccess {
-            onReady()
+            val ready = withContext(Dispatchers.Main) { onReady() }
+            if (!ready) {
+                errorMsg = "データベースの検証に失敗しました。再試行してください。"
+            }
         }.onFailure { err ->
-            errorMsg = err.message ?: "初期化エラー"
+            errorMsg = err.message ?: "初期化エラーが発生しました"
         }
     }
 
@@ -66,7 +80,6 @@ fun LaunchSplashScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp),
             modifier = Modifier.padding(horizontal = 40.dp)
         ) {
-            // Minimal ceremonial gold dohyo emblem
             Box(contentAlignment = Alignment.Center, modifier = Modifier.size(92.dp)) {
                 Canvas(Modifier.fillMaxSize()) {
                     drawCircle(
@@ -92,16 +105,32 @@ fun LaunchSplashScreen(
                 letterSpacing = 4.sp
             )
             Text(
-                text = "GRAND SUMO ARCHIVE",
-                color = SumoColors.Gold.copy(alpha = 0.85f),
-                fontSize = 11.sp,
-                letterSpacing = 3.sp
+                text = "番付・取組・力士全記録",
+                color = SumoColors.Gold.copy(alpha = 0.88f),
+                fontSize = 12.sp,
+                letterSpacing = 2.sp
             )
 
             Spacer(Modifier.height(20.dp))
 
-            if (errorMsg != null) {
-                Text(errorMsg!!, color = Color(0xFFFF8A80), fontSize = 13.sp)
+            val err = errorMsg
+            if (err != null) {
+                Text(
+                    text = err,
+                    color = Color(0xFFFFB4A8),
+                    fontSize = 13.sp,
+                    textAlign = TextAlign.Center
+                )
+                Button(
+                    onClick = { retryTick++ },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = SumoColors.Gold,
+                        contentColor = SumoColors.Indigo
+                    ),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text("再試行", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                }
             } else {
                 val frac = progress.fraction
                 if (frac != null) {

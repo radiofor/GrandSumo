@@ -3,6 +3,7 @@ package com.grandsumo.app.ui.theme
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.graphics.drawable.AnimatedImageDrawable
+import android.graphics.drawable.Drawable
 import android.os.Build
 import android.util.LruCache
 import android.widget.ImageView
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
@@ -34,17 +36,33 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 
-/** Incremented once background images_pack.zip finishes extracting so images pop in seamlessly! */
+/** Incremented once background images_pack.zip finishes extracting or images are re-imported. */
 val LocalImageReloadTick = compositionLocalOf { 0 }
 
+/** Incremented whenever SQLite data is mutated by Layer A cloud patches, Layer B live sync, or DB import. */
+val LocalDataRevision = compositionLocalOf { 0 }
+
 private object LocalBitmapCache {
-    private val cache = object : LruCache<String, ImageBitmap>(64 * 1024) {
+    private val maxKb: Int = ((Runtime.getRuntime().maxMemory() / 1024L) / 8L)
+        .toInt()
+        .coerceIn(16 * 1024, 48 * 1024)
+
+    private val cache = object : LruCache<String, ImageBitmap>(maxKb) {
         override fun sizeOf(key: String, value: ImageBitmap): Int {
-            return (value.width * value.height * 4) / 1024
+            return ((value.width.toLong() * value.height.toLong() * 4L) / 1024L)
+                .toInt()
+                .coerceAtLeast(1)
         }
     }
+
     fun get(path: String): ImageBitmap? = cache.get(path)
     fun put(path: String, bmp: ImageBitmap) { cache.put(path, bmp) }
+    fun clear() { cache.evictAll() }
+}
+
+/** Clears the in-memory decoded bitmap cache (call on image-pack reload or system memory pressure). */
+fun clearLocalBitmapCache() {
+    LocalBitmapCache.clear()
 }
 
 @Composable
@@ -55,50 +73,109 @@ fun LocalSumoImage(
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Crop,
     alignment: Alignment? = null,
-    placeholderText: String = ""
+    placeholderText: String = "",
+    maxDecodePx: Int = 960
 ) {
     val reloadTick = LocalImageReloadTick.current
-    val file = remember(localPath, reloadTick) { db.resolveImageFile(localPath) }
+
+    // Fast path: non-blocking memory lookup first; resolve disk existence off the main thread on cache miss.
+    val peekedFile = remember(localPath, reloadTick) { db.peekImageFile(localPath) }
+    var resolvedFile by remember(localPath, reloadTick) { mutableStateOf(peekedFile) }
+    var fileResolved by remember(localPath, reloadTick) {
+        mutableStateOf(localPath.isNullOrBlank() || db.isImageFileCached(localPath))
+    }
+
+    LaunchedEffect(localPath, reloadTick) {
+        if (!fileResolved && !localPath.isNullOrBlank()) {
+            resolvedFile = withContext(Dispatchers.IO) { db.resolveImageFile(localPath) }
+            fileResolved = true
+        }
+    }
+
+    val file = resolvedFile
     if (file == null) {
         Box(
             modifier = modifier.background(SumoColors.IndigoSoft),
             contentAlignment = Alignment.Center
         ) {
-            if (placeholderText.isNotEmpty()) {
-                Text(placeholderText.take(2), color = SumoColors.IndigoMid, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            if (fileResolved && placeholderText.isNotEmpty()) {
+                Text(
+                    placeholderText.take(2),
+                    color = SumoColors.IndigoMid,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
             }
         }
         return
     }
 
     if (file.name.endsWith(".gif", ignoreCase = true) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-        AndroidView(
-            modifier = modifier,
-            factory = { ctx ->
-                ImageView(ctx).apply {
-                    scaleType = if (contentScale == ContentScale.Fit) ImageView.ScaleType.FIT_CENTER else ImageView.ScaleType.CENTER_CROP
-                }
-            },
-            update = { iv ->
+        var gifDrawable by remember(file.absolutePath, reloadTick) { mutableStateOf<Drawable?>(null) }
+        LaunchedEffect(file.absolutePath, reloadTick) {
+            gifDrawable = withContext(Dispatchers.IO) {
                 try {
                     val src = ImageDecoder.createSource(file)
-                    val dr = ImageDecoder.decodeDrawable(src)
-                    iv.setImageDrawable(dr)
-                    if (dr is AnimatedImageDrawable) dr.start()
-                } catch (_: Exception) {
+                    ImageDecoder.decodeDrawable(src)
+                } catch (_: Throwable) {
+                    null
                 }
             }
-        )
+        }
+        DisposableEffect(gifDrawable) {
+            val dr = gifDrawable
+            if (dr is AnimatedImageDrawable) dr.start()
+            onDispose {
+                if (dr is AnimatedImageDrawable) dr.stop()
+            }
+        }
+        val currentDr = gifDrawable
+        if (currentDr == null) {
+            Box(modifier = modifier.background(SumoColors.IndigoSoft))
+        } else {
+            AndroidView(
+                modifier = modifier,
+                factory = { ctx ->
+                    ImageView(ctx).apply {
+                        scaleType = if (contentScale == ContentScale.Fit) {
+                            ImageView.ScaleType.FIT_CENTER
+                        } else {
+                            ImageView.ScaleType.CENTER_CROP
+                        }
+                    }
+                },
+                update = { iv ->
+                    val desiredScale = if (contentScale == ContentScale.Fit) {
+                        ImageView.ScaleType.FIT_CENTER
+                    } else {
+                        ImageView.ScaleType.CENTER_CROP
+                    }
+                    if (iv.scaleType != desiredScale) iv.scaleType = desiredScale
+                    if (iv.drawable !== currentDr) {
+                        (iv.drawable as? AnimatedImageDrawable)?.stop()
+                        iv.setImageDrawable(currentDr)
+                        if (currentDr is AnimatedImageDrawable && !currentDr.isRunning) {
+                            currentDr.start()
+                        }
+                    }
+                },
+                onRelease = { iv ->
+                    (iv.drawable as? AnimatedImageDrawable)?.stop()
+                    iv.setImageDrawable(null)
+                }
+            )
+        }
         return
     }
 
-    val cachedAtStart = remember(file.absolutePath, reloadTick) { LocalBitmapCache.get(file.absolutePath) }
-    var bitmap by remember(file.absolutePath, reloadTick) { mutableStateOf(cachedAtStart) }
-    LaunchedEffect(file.absolutePath, reloadTick) {
+    val cacheKey = "${file.absolutePath}@$maxDecodePx"
+    val cachedAtStart = remember(cacheKey, reloadTick) { LocalBitmapCache.get(cacheKey) }
+    var bitmap by remember(cacheKey, reloadTick) { mutableStateOf(cachedAtStart) }
+    LaunchedEffect(cacheKey, reloadTick) {
         if (bitmap == null) {
-            val loaded = withContext(Dispatchers.IO) { decodeSampled(file) }
+            val loaded = withContext(Dispatchers.IO) { decodeSampled(file, maxDecodePx) }
             if (loaded != null) {
-                LocalBitmapCache.put(file.absolutePath, loaded)
+                LocalBitmapCache.put(cacheKey, loaded)
                 bitmap = loaded
             }
         }
@@ -108,14 +185,13 @@ fun LocalSumoImage(
     val targetAlpha = if (bmp != null) 1f else 0f
     val imageAlpha by animateFloatAsState(
         targetValue = targetAlpha,
-        animationSpec = tween(durationMillis = if (cachedAtStart != null) 0 else 160),
+        animationSpec = tween(durationMillis = if (cachedAtStart != null) 0 else 140),
         label = "imgFade"
     )
 
     Box(modifier = modifier.background(SumoColors.IndigoSoft)) {
         if (bmp != null) {
-            // Portrait/standing photos (e.g. 270x474 full-body rikishi shots) must crop from
-            // TopCenter so the head & face stay framed instead of cropping onto the waist.
+            // Portrait/standing photos must crop from TopCenter so heads & faces stay framed.
             val resolvedAlignment = alignment ?: if (
                 contentScale == ContentScale.Crop && bmp.height > bmp.width * 1.12f
             ) {
@@ -136,10 +212,28 @@ fun LocalSumoImage(
     }
 }
 
-private fun decodeSampled(file: File): ImageBitmap? {
+private fun decodeSampled(file: File, maxDimPx: Int): ImageBitmap? {
     return try {
-        BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap()
-    } catch (_: Exception) {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        val rawW = bounds.outWidth
+        val rawH = bounds.outHeight
+        if (rawW <= 0 || rawH <= 0) {
+            return BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap()
+        }
+        var inSample = 1
+        val safeMax = maxDimPx.coerceAtLeast(128)
+        while ((rawW / (inSample * 2)) >= safeMax || (rawH / (inSample * 2)) >= safeMax) {
+            inSample *= 2
+        }
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = inSample
+        }
+        BitmapFactory.decodeFile(file.absolutePath, opts)?.asImageBitmap()
+    } catch (_: OutOfMemoryError) {
+        LocalBitmapCache.clear()
+        null
+    } catch (_: Throwable) {
         null
     }
 }

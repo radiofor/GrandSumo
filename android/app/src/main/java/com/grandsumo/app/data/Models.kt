@@ -513,12 +513,22 @@ data class SyncProgress(
     val error: String? = null
 )
 
+data class CloudPatchResult(
+    val appliedCount: Int,
+    val message: String
+) {
+    val changed: Boolean get() = appliedCount > 0
+}
+
 data class LiveRefreshResult(
     val bashoId: String,
     val dayParam: Int,
     val upsertedCount: Int,
-    val message: String
-)
+    val message: String,
+    val patchAppliedCount: Int = 0
+) {
+    val changed: Boolean get() = upsertedCount > 0 || patchAppliedCount > 0
+}
 
 object DivisionNames {
     val ALL = listOf(

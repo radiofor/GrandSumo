@@ -21,16 +21,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import com.grandsumo.app.data.SumoDatabase
-import com.grandsumo.app.data.SyncEngine
 import com.grandsumo.app.ui.components.GrandSumoBottomBar
 import com.grandsumo.app.ui.components.LocalNavigateHome
 import com.grandsumo.app.ui.components.LocalSumoNavigator
@@ -53,10 +52,10 @@ import com.grandsumo.app.ui.screens.SearchScreen
 import com.grandsumo.app.ui.screens.TorikumiScreen
 import com.grandsumo.app.ui.screens.YushoSanshoScreen
 import com.grandsumo.app.ui.theme.GrandSumoTheme
+import com.grandsumo.app.ui.theme.LocalDataRevision
 import com.grandsumo.app.ui.theme.LocalImageReloadTick
 import com.grandsumo.app.ui.theme.SumoColors
 
-private enum class NavTransitionKind { PUSH, POP, TAB }
 private data class NavSnapshot(val depth: Int, val route: AppRoute)
 
 sealed interface AppRoute {
@@ -84,15 +83,14 @@ sealed interface AppRoute {
 }
 
 class MainActivity : ComponentActivity() {
-    private lateinit var database: SumoDatabase
-    private lateinit var syncEngine: SyncEngine
-    private val backStack = mutableStateListOf<AppRoute>(AppRoute.Home)
+    private val app: GrandSumoApp get() = application as GrandSumoApp
     private var popHandler: (() -> Unit)? = null
 
     private val backCallback = object : OnBackPressedCallback(true) {
         override fun handleOnBackPressed() {
-            if (backStack.size > 1) {
-                popHandler?.invoke() ?: backStack.removeAt(backStack.lastIndex)
+            val stack = app.navBackStack
+            if (stack.size > 1) {
+                popHandler?.invoke() ?: stack.removeAt(stack.lastIndex)
             } else {
                 isEnabled = false
                 onBackPressedDispatcher.onBackPressed()
@@ -103,8 +101,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        database = SumoDatabase(applicationContext)
-        syncEngine = SyncEngine(applicationContext, database)
         onBackPressedDispatcher.addCallback(this, backCallback)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
@@ -113,32 +109,31 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             GrandSumoTheme {
-                var dbReady by remember { mutableStateOf(database.isReady()) }
-                var latestBashoId by remember { mutableStateOf("202611") }
-                var imageReloadTick by remember { mutableIntStateOf(0) }
-                var launchSyncBanner by remember { mutableStateOf<String?>(null) }
+                val database = app.database
+                val syncEngine = app.syncEngine
+                val backStack = app.navBackStack
+                val dataRevision by app.dataRevision.collectAsState()
+                val imageReloadTick by app.imageReloadTick.collectAsState()
 
-                // Once DB is ready: load latestBashoId, warm up core metadata caches for 0-frame tab switches,
-                // unpack bundled images silently in background, and perform silent Layer A cloud patch check.
+                var dbReady by remember { mutableStateOf(database.isReady()) }
+                var latestBashoId by remember { mutableStateOf(database.peekAllBashos().firstOrNull()?.bashoId ?: "") }
+
+                // Lightweight latest basho lookup + core cache warm-up + background image unpack + launch cloud check
+                LaunchedEffect(dbReady, dataRevision) {
+                    if (dbReady) {
+                        runCatching { database.getLatestBashoId() }.getOrNull()?.let { latestBashoId = it }
+                        database.warmUpCoreCaches()
+                    }
+                }
+
                 LaunchedEffect(dbReady) {
                     if (dbReady) {
-                        database.getOverviewStats().latestBashoId?.let { latestBashoId = it }
-                        database.warmUpCoreCaches()
                         val unpacked = syncEngine.unpackBundledImagesInBackground()
                         if (unpacked) {
-                            database.clearImagePathCache()
-                            imageReloadTick++
+                            app.notifyImagesUpdated()
                         }
                         if (syncEngine.autoCheckOnLaunch && syncEngine.baseUrl.isNotBlank()) {
-                            val res = syncEngine.checkAndApplyCloudPatches()
-                            res.onSuccess { msg ->
-                                if (msg.contains("適用しました")) {
-                                    database.invalidateCaches()
-                                    launchSyncBanner = "最新データを自動反映しました"
-                                    database.getOverviewStats().latestBashoId?.let { latestBashoId = it }
-                                    database.warmUpCoreCaches()
-                                }
-                            }
+                            app.startCloudPatchCheck(silentIfNoChange = true)
                         }
                     }
                 }
@@ -146,58 +141,79 @@ class MainActivity : ComponentActivity() {
                 if (!dbReady) {
                     LaunchSplashScreen(
                         syncEngine = syncEngine,
-                        onReady = { dbReady = database.isReady() }
+                        onReady = {
+                            val ok = database.isReady()
+                            dbReady = ok
+                            ok
+                        }
                     )
                 } else {
-                    CompositionLocalProvider(LocalImageReloadTick provides imageReloadTick) {
+                    CompositionLocalProvider(
+                        LocalImageReloadTick provides imageReloadTick,
+                        LocalDataRevision provides dataRevision
+                    ) {
                         val stateHolder = rememberSaveableStateHolder()
-                        val stateKeyOf: (Int, AppRoute) -> String = { depth, r -> "$depth:$r" }
-                        var lastTransition by remember { mutableStateOf(NavTransitionKind.TAB) }
-                        val push: (AppRoute) -> Unit = { route ->
-                            lastTransition = NavTransitionKind.PUSH
-                            backStack.add(route)
+                        val latestBashoState by rememberUpdatedState(latestBashoId)
+
+                        fun rootStateKey(route: AppRoute): String = when (route) {
+                            is AppRoute.Home -> "root:Home"
+                            is AppRoute.Banzuke -> "root:Banzuke"
+                            is AppRoute.Torikumi -> "root:Torikumi"
+                            is AppRoute.Search -> "root:Search"
+                            is AppRoute.Records -> "root:Records"
+                            else -> "root:$route"
                         }
-                        val pop: () -> Unit = {
-                            if (backStack.size > 1) {
-                                lastTransition = NavTransitionKind.POP
-                                backStack.removeAt(backStack.lastIndex)
-                            }
+
+                        fun stateKeyOf(depth: Int, route: AppRoute): String =
+                            if (depth == 1) rootStateKey(route) else "$depth:$route"
+
+                        val push: (AppRoute) -> Unit = remember(backStack) {
+                            { route -> backStack.add(route) }
                         }
-                        popHandler = pop
-                        val switchRootTab: (Int) -> Unit = { tabIdx ->
-                            val target = when (tabIdx) {
-                                0 -> AppRoute.Home
-                                1 -> AppRoute.Banzuke(latestBashoId)
-                                2 -> AppRoute.Torikumi(latestBashoId)
-                                3 -> AppRoute.Search()
-                                else -> AppRoute.Records
-                            }
-                            if (!(backStack.size == 1 && backStack.last() == target)) {
-                                lastTransition = NavTransitionKind.TAB
-                                backStack.forEachIndexed { idx, r ->
-                                    if (idx > 0 || r != target) {
-                                        stateHolder.removeState(stateKeyOf(idx + 1, r))
-                                    }
+                        val pop: () -> Unit = remember(backStack, stateHolder) {
+                            {
+                                if (backStack.size > 1) {
+                                    val removedDepth = backStack.size
+                                    val removedRoute = backStack.removeAt(backStack.lastIndex)
+                                    stateHolder.removeState(stateKeyOf(removedDepth, removedRoute))
                                 }
-                                backStack.clear()
-                                backStack.add(target)
+                            }
+                        }
+                        SideEffect { popHandler = pop }
+
+                        val switchRootTab: (Int) -> Unit = remember(backStack, stateHolder) {
+                            { tabIdx ->
+                                val bid = latestBashoState
+                                val target = when (tabIdx) {
+                                    0 -> AppRoute.Home
+                                    1 -> AppRoute.Banzuke(bid)
+                                    2 -> AppRoute.Torikumi(bid)
+                                    3 -> AppRoute.Search()
+                                    else -> AppRoute.Records
+                                }
+                                // Keep root tab saved states intact; only clear popped detail screens (depth > 1)
+                                for (idx in backStack.lastIndex downTo 1) {
+                                    stateHolder.removeState(stateKeyOf(idx + 1, backStack[idx]))
+                                }
+                                if (backStack.size != 1 || backStack[0]::class != target::class) {
+                                    backStack.clear()
+                                    backStack.add(target)
+                                }
                             }
                         }
 
-                        val cur = backStack.last()
-                        val activeBottomTab = when (cur) {
+                        val cur = backStack.lastOrNull() ?: AppRoute.Home
+                        val rootRoute = backStack.firstOrNull() ?: AppRoute.Home
+                        val activeBottomTab = when (rootRoute) {
                             is AppRoute.Home -> 0
                             is AppRoute.Banzuke -> 1
                             is AppRoute.Torikumi -> 2
-                            is AppRoute.Search, is AppRoute.Rikishi, is AppRoute.RikishiBasho,
-                            is AppRoute.RikishiOpponent, is AppRoute.RikishiKimariteBouts -> 3
-                            is AppRoute.Records, is AppRoute.YushoSansho, is AppRoute.Kimarite,
-                            is AppRoute.KimariteDetail, is AppRoute.Rekidai -> 4
+                            is AppRoute.Search -> 3
+                            is AppRoute.Records -> 4
                             else -> 0
                         }
-                        val isRootScreen = backStack.size == 1
 
-                        val sumoNavigator = remember(push, switchRootTab) {
+                        val sumoNavigator = remember(database, push, switchRootTab) {
                             SumoNavigator(
                                 openHome = { switchRootTab(0) },
                                 openBanzuke = { push(AppRoute.Banzuke(it)) },
@@ -235,32 +251,34 @@ class MainActivity : ComponentActivity() {
                             )
                         }
 
+                        val navigateHome = remember(switchRootTab) { { switchRootTab(0) } }
+
                         Column(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
                             Box(modifier = Modifier.weight(1f).background(SumoColors.Page)) {
                                 CompositionLocalProvider(
-                                    LocalNavigateHome provides { switchRootTab(0) },
+                                    LocalNavigateHome provides navigateHome,
                                     LocalSumoNavigator provides sumoNavigator
                                 ) {
                                     AnimatedContent(
                                         targetState = NavSnapshot(backStack.size, cur),
                                         transitionSpec = {
                                             val ease = FastOutSlowInEasing
-                                            when (lastTransition) {
-                                                NavTransitionKind.PUSH -> (
+                                            when {
+                                                targetState.depth > initialState.depth -> (
                                                     slideInHorizontally(tween(220, easing = ease)) { it / 7 } +
                                                         fadeIn(tween(200, easing = ease))
                                                 ) togetherWith (
                                                     slideOutHorizontally(tween(180, easing = ease)) { -it / 16 } +
                                                         fadeOut(tween(150, easing = ease))
                                                 )
-                                                NavTransitionKind.POP -> (
+                                                targetState.depth < initialState.depth -> (
                                                     slideInHorizontally(tween(200, easing = ease)) { -it / 12 } +
                                                         fadeIn(tween(190, easing = ease))
                                                 ) togetherWith (
                                                     slideOutHorizontally(tween(180, easing = ease)) { it / 7 } +
                                                         fadeOut(tween(150, easing = ease))
                                                 )
-                                                NavTransitionKind.TAB -> (
+                                                else -> (
                                                     fadeIn(tween(170, easing = ease))
                                                 ) togetherWith (
                                                     fadeOut(tween(140, easing = ease))
@@ -274,13 +292,8 @@ class MainActivity : ComponentActivity() {
                                         stateHolder.SaveableStateProvider(stateKeyOf(snap.depth, route)) {
                                             when (route) {
                                                 is AppRoute.Home -> HomeScreen(
+                                                    app = app,
                                                     db = database,
-                                                    syncEngine = syncEngine,
-                                                    launchSyncBanner = launchSyncBanner,
-                                                    onDataUpdated = { newBid ->
-                                                        if (newBid > latestBashoId) latestBashoId = newBid
-                                                        imageReloadTick++
-                                                    },
                                                     onOpenLatestTorikumi = { bid, day ->
                                                         push(AppRoute.Torikumi(bid, initialDay = day))
                                                     },
@@ -294,7 +307,7 @@ class MainActivity : ComponentActivity() {
                                                 )
                                                 is AppRoute.Banzuke -> BanzukeScreen(
                                                     db = database,
-                                                    initialBashoId = route.bashoId,
+                                                    initialBashoId = route.bashoId.ifBlank { latestBashoId },
                                                     onBack = if (isSnapRoot) null else pop,
                                                     onOpenRikishi = { push(AppRoute.Rikishi(it)) },
                                                     onOpenRikishiBasho = { rid, bid -> push(AppRoute.RikishiBasho(rid, bid)) },
@@ -302,8 +315,7 @@ class MainActivity : ComponentActivity() {
                                                 )
                                                 is AppRoute.Torikumi -> TorikumiScreen(
                                                     db = database,
-                                                    syncEngine = syncEngine,
-                                                    initialBashoId = route.bashoId,
+                                                    initialBashoId = route.bashoId.ifBlank { latestBashoId },
                                                     initialDay = route.initialDay,
                                                     initialDiv = route.initialDiv,
                                                     onBack = if (isSnapRoot) null else pop,
@@ -404,14 +416,10 @@ class MainActivity : ComponentActivity() {
                                                     onOpenRikishi = { push(AppRoute.Rikishi(it)) }
                                                 )
                                                 is AppRoute.DataSync -> DataSyncScreen(
+                                                    app = app,
                                                     db = database,
                                                     syncEngine = syncEngine,
-                                                    onBack = pop,
-                                                    onDataUpdated = {
-                                                        database.invalidateCaches()
-                                                        launchSyncBanner = "データを更新しました"
-                                                        imageReloadTick++
-                                                    }
+                                                    onBack = pop
                                                 )
                                             }
                                         }
@@ -427,10 +435,5 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-    }
-
-    override fun onDestroy() {
-        super.onDestroy()
-        database.close()
     }
 }
