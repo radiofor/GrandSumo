@@ -25,6 +25,8 @@ android/app/*.iml
 *.aab
 *.keystore
 *.jks
+android/keystore/
+android/keystore.properties
 
 # Python caches
 __pycache__/

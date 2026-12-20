@@ -304,7 +304,7 @@ fun RikishiBashoScreen(
                                     color = SumoColors.Gold,
                                     fontWeight = FontWeight.Bold
                                 )
-                                RankDeltaBadge(curBanzuke?.rankMovement, curBanzuke?.rankDelta)
+                                RankDeltaBadge(curBanzuke?.rankMovement)
                             }
                             Text(
                                 curBanzuke?.shikona ?: displayName,

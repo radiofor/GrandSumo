@@ -2,7 +2,6 @@ package com.grandsumo.app
 
 import android.app.Application
 import android.content.ComponentCallbacks2
-import android.net.Uri
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.mutableStateListOf
 import com.grandsumo.app.data.LiveRefreshResult
@@ -88,15 +87,7 @@ class GrandSumoApp : Application() {
         }
     }
 
-    fun dismissBanner() {
-        _syncState.value = _syncState.value.copy(
-            bannerMessage = null,
-            bannerError = false,
-            latestJumpTarget = null
-        )
-    }
-
-    fun startUnifiedRefresh(onComplete: ((LiveRefreshResult) -> Unit)? = null) {
+    fun startUnifiedRefresh() {
         if (!syncInFlight.compareAndSet(false, true)) return
         _syncState.value = SyncUiState(
             progress = SyncProgress(true, "最新データを確認中..."),
@@ -119,7 +110,6 @@ class GrandSumoApp : Application() {
                         bannerError = false,
                         latestJumpTarget = live.bashoId to live.dayParam
                     )
-                    onComplete?.invoke(live)
                 }.onFailure { err ->
                     _syncState.value = SyncUiState(
                         progress = SyncProgress(),
@@ -174,132 +164,6 @@ class GrandSumoApp : Application() {
                             bannerError = true
                         )
                     }
-                }
-            } finally {
-                _syncState.value = _syncState.value.copy(progress = SyncProgress())
-                syncInFlight.set(false)
-            }
-        }
-    }
-
-    fun startBaseDownload(includeImages: Boolean) {
-        if (!syncInFlight.compareAndSet(false, true)) return
-        _syncState.value = SyncUiState(
-            progress = SyncProgress(true, "完全パックを取得準備中...")
-        )
-        appScope.launch {
-            try {
-                val res = syncEngine.downloadBasePackage(includeImages = includeImages) { p ->
-                    _syncState.value = _syncState.value.copy(progress = p)
-                }
-                res.onSuccess { msg ->
-                    notifyDataUpdated(alsoClearImages = includeImages)
-                    _syncState.value = SyncUiState(
-                        progress = SyncProgress(),
-                        bannerMessage = msg,
-                        bannerError = false
-                    )
-                }.onFailure { err ->
-                    _syncState.value = SyncUiState(
-                        progress = SyncProgress(),
-                        bannerMessage = "取得失敗: ${err.message ?: "通信エラー"}",
-                        bannerError = true
-                    )
-                }
-            } finally {
-                _syncState.value = _syncState.value.copy(progress = SyncProgress())
-                syncInFlight.set(false)
-            }
-        }
-    }
-
-    fun startDayLiveRefresh(bashoId: String, dayParam: Int) {
-        if (!syncInFlight.compareAndSet(false, true)) return
-        _syncState.value = SyncUiState(
-            progress = SyncProgress(true, "${bashoId} の最新取組を取得中...")
-        )
-        appScope.launch {
-            try {
-                val res = syncEngine.refreshDayLive(bashoId, dayParam) { p ->
-                    _syncState.value = _syncState.value.copy(progress = p)
-                }
-                res.onSuccess { msg ->
-                    val changed = !msg.contains("公開されていません")
-                    if (changed) notifyDataUpdated(alsoClearImages = false)
-                    _syncState.value = SyncUiState(
-                        progress = SyncProgress(),
-                        bannerMessage = msg,
-                        bannerError = false,
-                        latestJumpTarget = if (changed) bashoId to dayParam else null
-                    )
-                }.onFailure { err ->
-                    _syncState.value = SyncUiState(
-                        progress = SyncProgress(),
-                        bannerMessage = "取得失敗: ${err.message ?: "通信エラー"}",
-                        bannerError = true
-                    )
-                }
-            } finally {
-                _syncState.value = _syncState.value.copy(progress = SyncProgress())
-                syncInFlight.set(false)
-            }
-        }
-    }
-
-    fun startLocalDbImport(uri: Uri) {
-        if (!syncInFlight.compareAndSet(false, true)) return
-        _syncState.value = SyncUiState(
-            progress = SyncProgress(true, "データベースを読み込み中...")
-        )
-        appScope.launch {
-            try {
-                val res = syncEngine.importLocalDatabase(uri) { p ->
-                    _syncState.value = _syncState.value.copy(progress = p)
-                }
-                res.onSuccess { msg ->
-                    notifyDataUpdated(alsoClearImages = false)
-                    _syncState.value = SyncUiState(
-                        progress = SyncProgress(),
-                        bannerMessage = msg,
-                        bannerError = false
-                    )
-                }.onFailure { err ->
-                    _syncState.value = SyncUiState(
-                        progress = SyncProgress(),
-                        bannerMessage = "取込失敗: ${err.message ?: "読込エラー"}",
-                        bannerError = true
-                    )
-                }
-            } finally {
-                _syncState.value = _syncState.value.copy(progress = SyncProgress())
-                syncInFlight.set(false)
-            }
-        }
-    }
-
-    fun startLocalImagesImport(uri: Uri) {
-        if (!syncInFlight.compareAndSet(false, true)) return
-        _syncState.value = SyncUiState(
-            progress = SyncProgress(true, "画像パックを展開中...")
-        )
-        appScope.launch {
-            try {
-                val res = syncEngine.importLocalImagesZip(uri) { p ->
-                    _syncState.value = _syncState.value.copy(progress = p)
-                }
-                res.onSuccess { msg ->
-                    notifyImagesUpdated()
-                    _syncState.value = SyncUiState(
-                        progress = SyncProgress(),
-                        bannerMessage = msg,
-                        bannerError = false
-                    )
-                }.onFailure { err ->
-                    _syncState.value = SyncUiState(
-                        progress = SyncProgress(),
-                        bannerMessage = "取込失敗: ${err.message ?: "展開エラー"}",
-                        bannerError = true
-                    )
                 }
             } finally {
                 _syncState.value = _syncState.value.copy(progress = SyncProgress())

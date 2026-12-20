@@ -610,11 +610,14 @@ CREATE INDEX idx_torikumi_east_rid ON torikumi(east_rikishi_id, basho_id);
 CREATE INDEX idx_torikumi_west_rid ON torikumi(west_rikishi_id, basho_id);
 CREATE INDEX idx_torikumi_h2h_rid ON torikumi(east_rikishi_id, west_rikishi_id);
 CREATE INDEX idx_torikumi_kimarite ON torikumi(kimarite_id);
+CREATE INDEX idx_torikumi_kimarite_rec ON torikumi(kimarite_name, basho_id DESC, is_playoff DESC, day DESC);
+CREATE INDEX idx_torikumi_basho_playoff_day ON torikumi(basho_id, is_playoff, day, division_code);
 
 CREATE INDEX idx_basho_kaimei_rikishi ON basho_kaimei(rikishi_id);
 CREATE INDEX idx_basho_shindeshi_rikishi ON basho_shindeshi(rikishi_id);
 CREATE INDEX idx_basho_intai_rikishi ON basho_intai(rikishi_id);
 CREATE INDEX idx_all_time_yusho_rikishi ON all_time_yusho(rikishi_id);
+CREATE INDEX idx_all_time_yusho_div_basho ON all_time_yusho(division_code, basho_id DESC);
 CREATE INDEX idx_all_time_sansho_rikishi ON all_time_sansho(rikishi_id);
 
 CREATE INDEX idx_kimarite_category ON kimarite(entry_type, category_code, sekitorikun_idx);

@@ -2,18 +2,15 @@ package com.grandsumo.app.ui.theme
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.compositionLocalOf
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -39,13 +36,8 @@ data class SumoWindowLayout(
             else -> SumoWidthClass.Compact
         }
 
-    val isCompact: Boolean get() = widthClass == SumoWidthClass.Compact
-    val isMedium: Boolean get() = widthClass == SumoWidthClass.Medium
-    val isExpanded: Boolean get() = widthClass == SumoWidthClass.Expanded
     val isTabletOrWide: Boolean get() = widthClass != SumoWidthClass.Compact
-    val isLandscape: Boolean get() = widthDp > heightDp
     val isShortHeight: Boolean get() = heightDp < 540.dp
-    val isNarrowPhone: Boolean get() = widthDp < 375.dp
 
     /**
      * Switch from bottom navigation bar to left vertical navigation rail on landscape tablets
@@ -85,36 +77,9 @@ data class SumoWindowLayout(
     /** Multi-column count for wide bout cards (Torikumi / RikishiBasho / H2H bouts). */
     val boutColumns: Int
         get() = if (contentWidthDp >= 780.dp) 2 else 1
-
-    /** Clean upper bound for modal dialogs so they never stretch awkwardly on tablets. */
-    val dialogMaxWidth: Dp
-        get() = if (isTabletOrWide) 540.dp else (widthDp - 24.dp).coerceAtLeast(280.dp)
 }
 
 val LocalSumoWindowLayout = compositionLocalOf { SumoWindowLayout() }
-
-/**
- * Centers content cleanly within a comfortable reading width on tablets & wide screens
- * while remaining full-width on compact phones.
- */
-@Composable
-fun AdaptiveCenteredBox(
-    maxWidth: Dp,
-    modifier: Modifier = Modifier,
-    content: @Composable BoxScope.() -> Unit
-) {
-    Box(
-        modifier = modifier.fillMaxWidth(),
-        contentAlignment = Alignment.TopCenter
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .widthIn(max = maxWidth),
-            content = content
-        )
-    }
-}
 
 /**
  * Renders a 1..N column equal-height row inside a LazyColumn so lists effortlessly adapt

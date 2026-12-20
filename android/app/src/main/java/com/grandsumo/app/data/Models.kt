@@ -13,8 +13,7 @@ data class BashoItem(
     val venueEn: String?,
     val dateRangeJp: String?,
     val startDate: String?,
-    val endDate: String?,
-    val torikumiPdfsJson: String?
+    val endDate: String?
 )
 
 @Immutable
@@ -244,8 +243,7 @@ data class RikishiProfile(
     val ginoCount: Int?,
     val kinboshiCount: Int?,
     val sumodbCareerBreakdownJson: String?,
-    val sumodbExtraFieldsJson: String?,
-    val youtubeVideosJson: String?
+    val sumodbExtraFieldsJson: String?
 )
 
 @Immutable
@@ -253,15 +251,6 @@ data class MeasurementPoint(
     val bashoId: String,
     val heightCm: Double?,
     val weightKg: Double?
-)
-
-@Immutable
-data class ShikonaChangeItem(
-    val bashoId: String,
-    val shikonaJp: String?,
-    val shikonaKana: String?,
-    val shikonaEn: String?,
-    val oldShikonaJp: String?
 )
 
 @Immutable
@@ -555,8 +544,7 @@ data class DbOverviewStats(
 data class SyncProgress(
     val busy: Boolean = false,
     val message: String = "",
-    val fraction: Float? = null,
-    val error: String? = null
+    val fraction: Float? = null
 )
 
 @Immutable

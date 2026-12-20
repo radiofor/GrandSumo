@@ -3,8 +3,6 @@ package com.grandsumo.app.data
 import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
-import android.net.Uri
-import com.grandsumo.app.ui.theme.clearLocalBitmapCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -29,7 +27,7 @@ import java.util.zip.ZipInputStream
 
 /**
  * Dual-Engine Data Sync Manager (Layer A + Layer B):
- *  - Bootstrap: Unpack APK assets or download base release pack / import local .db/.db.gz/.zip
+ *  - Bootstrap: Unpack bundled offline DB & images from APK assets/
  *  - Layer A: On-launch check of manifest.json -> download & apply lightweight grandsumo_patch_v1
  *  - Layer B: On-demand / match-day live refresh of active basho daily bouts from SumoDB into local SQLite
  */
@@ -37,9 +35,6 @@ class SyncEngine(
     private val context: Context,
     private val database: SumoDatabase
 ) {
-    private val prefs by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        context.getSharedPreferences("grandsumo_sync", Context.MODE_PRIVATE)
-    }
     private val writeMutex = Mutex()
     private val imageUnpackMutex = Mutex()
 
@@ -84,31 +79,12 @@ class SyncEngine(
         )
     }
 
-    var baseUrl: String
-        get() = prefs.getString("release_base_url", null)?.takeIf { it.isNotBlank() } ?: DEFAULT_RELEASE_BASE_URL
-        set(value) {
-            val clean = value.trim().trimEnd('/')
-            prefs.edit().putString("release_base_url", clean.ifBlank { DEFAULT_RELEASE_BASE_URL }).apply()
-        }
-
-    var autoCheckOnLaunch: Boolean
-        get() = prefs.getBoolean("auto_check_on_launch", true)
-        set(value) {
-            prefs.edit().putBoolean("auto_check_on_launch", value).apply()
-        }
+    val baseUrl: String = DEFAULT_RELEASE_BASE_URL
+    val autoCheckOnLaunch: Boolean = true
 
     // =========================================================================
     // 0. Zero-Config First-Launch Auto-Unpack from APK assets/
     // =========================================================================
-
-    fun hasBundledAssets(): Boolean {
-        return try {
-            val list = context.assets.list("") ?: emptyArray()
-            "sumo_release.db.bin" in list || "sumo_release.db" in list
-        } catch (_: Exception) {
-            false
-        }
-    }
 
     /**
      * Unpacks bundled sumo_release.db.bin (gzipped SQLite) into filesDir/data/sumo_release.db
@@ -144,7 +120,7 @@ class SyncEngine(
                                     BufferedOutputStream(FileOutputStream(tmpFile), 128 * 1024).use { out ->
                                         val buf = ByteArray(128 * 1024)
                                         var written = 0L
-                                        val estTotal = 285L * 1024 * 1024
+                                        val estTotal = 319L * 1024 * 1024
                                         while (true) {
                                             val n = stream.read(buf)
                                             if (n <= 0) break
@@ -182,97 +158,12 @@ class SyncEngine(
                 }
                 database.imagesDir.mkdirs()
                 context.assets.open("images_pack.zip").use { raw ->
-                    unzipIntoImages(raw) { }
+                    unzipIntoImages(raw)
                 }
                 marker.writeText("ok")
                 true
             } catch (_: Exception) {
                 false
-            }
-        }
-    }
-
-    // =========================================================================
-    // 1. Local SAF File Import (.db / .db.gz and images_pack.zip)
-    // =========================================================================
-
-    suspend fun importLocalDatabase(
-        uri: Uri,
-        onProgress: (SyncProgress) -> Unit
-    ): Result<String> = withContext(Dispatchers.IO) {
-        writeMutex.withLock {
-            runCatching {
-                onProgress(SyncProgress(true, "データベースを読み込み中..."))
-                database.dataRootDir.mkdirs()
-                val tmpFile = File(database.dataRootDir, "sumo_release.db.tmp")
-                try {
-                    if (tmpFile.exists()) tmpFile.delete()
-
-                    val rawIn = context.contentResolver.openInputStream(uri)
-                        ?: error("ファイルを開けませんでした")
-                    rawIn.use { input ->
-                        BufferedInputStream(input, 128 * 1024).use { bis ->
-                            bis.mark(4)
-                            val b0 = bis.read()
-                            val b1 = bis.read()
-                            bis.reset()
-                            val isGzip = (b0 == 0x1F && b1 == 0x8B)
-                            val stream: InputStream = if (isGzip) GZIPInputStream(bis, 128 * 1024) else bis
-                            stream.use { src ->
-                                BufferedOutputStream(FileOutputStream(tmpFile), 128 * 1024).use { out ->
-                                    val buf = ByteArray(128 * 1024)
-                                    var copied = 0L
-                                    while (true) {
-                                        val n = src.read(buf)
-                                        if (n <= 0) break
-                                        out.write(buf, 0, n)
-                                        copied += n
-                                        if (copied % (4 * 1024 * 1024L) < buf.size) {
-                                            val mb = copied / (1024.0 * 1024.0)
-                                            onProgress(SyncProgress(true, String.format(Locale.US, "データベース展開中... %.1f MB", mb)))
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    onProgress(SyncProgress(true, "データベース整合性を検証中..."))
-                    val testDb = SQLiteDatabase.openDatabase(tmpFile.absolutePath, null, SQLiteDatabase.OPEN_READONLY)
-                    val bashoCount = try {
-                        testDb.rawQuery("SELECT COUNT(*) FROM basho", null).use {
-                            if (it.moveToFirst()) it.getInt(0) else 0
-                        }
-                    } finally {
-                        testDb.close()
-                    }
-                    if (bashoCount <= 0) {
-                        error("有効な大相撲データベースではありません")
-                    }
-
-                    swapDatabaseFile(tmpFile)
-                    "データベースを取込完了（全${bashoCount}場所）"
-                } finally {
-                    if (tmpFile.exists()) tmpFile.delete()
-                }
-            }
-        }
-    }
-
-    suspend fun importLocalImagesZip(
-        uri: Uri,
-        onProgress: (SyncProgress) -> Unit
-    ): Result<String> = withContext(Dispatchers.IO) {
-        imageUnpackMutex.withLock {
-            runCatching {
-                onProgress(SyncProgress(true, "画像パックを展開中..."))
-                val rawIn = context.contentResolver.openInputStream(uri)
-                    ?: error("ZIPファイルを開けませんでした")
-                val count = rawIn.use { unzipIntoImages(it, onProgress) }
-                File(database.imagesDir, ".unpacked_v2").writeText("ok")
-                database.clearImagePathCache()
-                clearLocalBitmapCache()
-                "画像パックを取込完了（${count}ファイル）"
             }
         }
     }
@@ -288,7 +179,7 @@ class SyncEngine(
         database.open()
     }
 
-    private fun unzipIntoImages(input: InputStream, onProgress: (SyncProgress) -> Unit): Int {
+    private fun unzipIntoImages(input: InputStream): Int {
         database.imagesDir.mkdirs()
         val rootPath = database.imagesDir.toPath().toAbsolutePath().normalize()
         val createdDirs = HashSet<File>(64)
@@ -323,9 +214,6 @@ class SyncEngine(
                         }
                     }
                     extracted++
-                    if (extracted % 250 == 0) {
-                        onProgress(SyncProgress(true, "画像展開中... ${extracted}ファイル"))
-                    }
                 }
                 zis.closeEntry()
             }
@@ -334,127 +222,7 @@ class SyncEngine(
     }
 
     // =========================================================================
-    // 2. Remote Base Package Download (sumo_release.db.gz + images_pack.zip)
-    // =========================================================================
-
-    suspend fun downloadBasePackage(
-        includeImages: Boolean = true,
-        onProgress: (SyncProgress) -> Unit
-    ): Result<String> = withContext(Dispatchers.IO) {
-        writeMutex.withLock {
-            runCatching {
-                val root = baseUrl
-                if (root.isBlank()) error("配信URLが設定されていません")
-
-                onProgress(SyncProgress(true, "マニフェストを確認中..."))
-                val manifestJson = fetchText("$root/manifest.json")
-                val mf = JSONObject(manifestJson)
-                val artifacts = mf.optJSONObject("artifacts")
-
-                // 1. Download sumo_release.db.gz
-                val gzMeta = artifacts?.optJSONObject("sumo_release.db.gz")
-                val expectedGzSha = gzMeta?.optString("sha256", "")?.ifBlank { null }
-                database.dataRootDir.mkdirs()
-                val gzFile = File(database.dataRootDir, "sumo_release.db.gz.dl")
-                val tmpDb = File(database.dataRootDir, "sumo_release.db.tmp")
-                try {
-                    val actualGzSha = downloadFile("$root/sumo_release.db.gz", gzFile) { done, tot ->
-                        val frac = if (tot > 0) done.toFloat() / tot else null
-                        val label = if (tot > 0) {
-                            String.format(Locale.US, "DB取得中... %.1f / %.1f MB", done / 1048576.0, tot / 1048576.0)
-                        } else {
-                            String.format(Locale.US, "DB取得中... %.1f MB", done / 1048576.0)
-                        }
-                        onProgress(SyncProgress(true, label, frac))
-                    }
-                    if (expectedGzSha != null && !actualGzSha.equals(expectedGzSha, ignoreCase = true)) {
-                        error("DBのSHA-256検証に失敗しました")
-                    }
-
-                    onProgress(SyncProgress(true, "データベースを展開中..."))
-                    GZIPInputStream(BufferedInputStream(FileInputStream(gzFile), 128 * 1024)).use { gis ->
-                        BufferedOutputStream(FileOutputStream(tmpDb), 128 * 1024).use { out ->
-                            gis.copyTo(out, 128 * 1024)
-                        }
-                    }
-                    swapDatabaseFile(tmpDb)
-                } finally {
-                    if (gzFile.exists()) gzFile.delete()
-                    if (tmpDb.exists()) tmpDb.delete()
-                }
-
-                // 2. Optionally download images_pack.zip
-                var imgCount = 0
-                if (includeImages && artifacts?.has("images_pack.zip") == true) {
-                    val zipMeta = artifacts.optJSONObject("images_pack.zip")
-                    val expectedZipSha = zipMeta?.optString("sha256", "")?.ifBlank { null }
-                    val zipFile = File(database.dataRootDir, "images_pack.zip.dl")
-                    try {
-                        val actualZipSha = downloadFile("$root/images_pack.zip", zipFile) { done, tot ->
-                            val frac = if (tot > 0) done.toFloat() / tot else null
-                            val label = if (tot > 0) {
-                                String.format(Locale.US, "画像パック取得中... %.1f / %.1f MB", done / 1048576.0, tot / 1048576.0)
-                            } else {
-                                String.format(Locale.US, "画像パック取得中... %.1f MB", done / 1048576.0)
-                            }
-                            onProgress(SyncProgress(true, label, frac))
-                        }
-                        if (expectedZipSha != null && !actualZipSha.equals(expectedZipSha, ignoreCase = true)) {
-                            error("画像パックのSHA-256検証に失敗しました")
-                        }
-                        imageUnpackMutex.withLock {
-                            FileInputStream(zipFile).use { fis ->
-                                imgCount = unzipIntoImages(fis, onProgress)
-                            }
-                            File(database.imagesDir, ".unpacked_v2").writeText("ok")
-                            database.clearImagePathCache()
-                            clearLocalBitmapCache()
-                        }
-                    } finally {
-                        if (zipFile.exists()) zipFile.delete()
-                    }
-                }
-
-                // Mark ONLY patches already baked into sumo_release.db.gz (up to base_db_patch_id) as applied,
-                // so newer Mon-Sat patches still apply and older patches never roll the base DB backwards!
-                val baseDbPatchId = mf.optString("base_db_patch_id", "").ifBlank { null }
-                val patches = mf.optJSONArray("patches") ?: JSONArray()
-                if (baseDbPatchId != null) {
-                    val d = database.open()
-                    val nowIso = Instant.now().toString()
-                    d.beginTransactionNonExclusive()
-                    try {
-                        for (i in 0 until patches.length()) {
-                            val p = patches.getJSONObject(i)
-                            val pid = p.optString("patch_id", "")
-                            if (pid.isBlank()) continue
-                            val cv = ContentValues().apply {
-                                put("key", "patch_applied:$pid")
-                                put("value", p.optString("basho_id", ""))
-                                put("updated_at", nowIso)
-                            }
-                            d.insertWithOnConflict("scrape_meta", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
-                            if (pid == baseDbPatchId) break
-                        }
-                        val baseCv = ContentValues().apply {
-                            put("key", "patch_applied:$baseDbPatchId")
-                            put("value", mf.optString("latest_basho_id", ""))
-                            put("updated_at", nowIso)
-                        }
-                        d.insertWithOnConflict("scrape_meta", null, baseCv, SQLiteDatabase.CONFLICT_REPLACE)
-                        d.setTransactionSuccessful()
-                    } finally {
-                        d.endTransaction()
-                    }
-                }
-
-                "初回データ構築完了（画像${imgCount}件）"
-            }
-        }
-    }
-
-    // =========================================================================
-    // 3. Layer A: Check manifest.json & Apply Lightweight Incremental Patches
+    // 1. Layer A: Check manifest.json & Apply Lightweight Incremental Patches
     // =========================================================================
 
     suspend fun checkAndApplyCloudPatches(
@@ -762,14 +530,6 @@ class SyncEngine(
         }
     }
 
-    suspend fun refreshLatestLive(
-        onProgress: (SyncProgress) -> Unit = {}
-    ): Result<LiveRefreshResult> = withContext(Dispatchers.IO) {
-        writeMutex.withLock {
-            runCatching { refreshLatestLiveLocked(onProgress) }
-        }
-    }
-
     private fun refreshLatestLiveLocked(
         onProgress: (SyncProgress) -> Unit
     ): LiveRefreshResult {
@@ -833,35 +593,6 @@ class SyncEngine(
             upsertedCount = upserted + playoffCount,
             message = msg
         )
-    }
-
-    suspend fun refreshDayLive(
-        bashoId: String,
-        dayParam: Int,
-        onProgress: (SyncProgress) -> Unit = {}
-    ): Result<String> = withContext(Dispatchers.IO) {
-        writeMutex.withLock {
-            runCatching {
-                val d = database.open()
-                val label = if (dayParam == 16) "決定戦" else "${dayParam}日目"
-                onProgress(SyncProgress(true, "$bashoId $label の最新取組を取得中..."))
-
-                val url = "https://sumodb.sumogames.de/Results.aspx?b=$bashoId&d=$dayParam&l=j"
-                val doc = Jsoup.connect(url)
-                    .userAgent("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/124.0 Mobile Safari/537.36")
-                    .timeout(20_000)
-                    .get()
-
-                val sumodbLabel = doc.selectFirst("select#xbasho option[selected]")?.text()?.trim()?.ifBlank { null }
-                val (upserted, insertedNewBasho) = upsertResultsDocument(d, doc, bashoId, dayParam, sumodbLabel)
-                if (insertedNewBasho || upserted > 0) {
-                    database.invalidateCaches()
-                }
-
-                if (upserted == 0) "$bashoId $label の取組データはまだ公開されていません"
-                else "$bashoId $label の取組 ${upserted}番をリアルタイム更新しました"
-            }
-        }
     }
 
     private data class ParsedBout(
@@ -969,7 +700,6 @@ class SyncEngine(
 
         var upserted = 0
         var insertedNewBasho = false
-        val newRikishiIds = ArrayList<Int>()
         d.beginTransactionNonExclusive()
         try {
             val bExists = d.rawQuery("SELECT 1 FROM basho WHERE basho_id = ?", arrayOf(bashoId)).use { it.moveToFirst() }
@@ -1028,8 +758,8 @@ class SyncEngine(
             )
 
             for (pb in parsed) {
-                val eRid = ensureRikishiId(d, sdbToRid, pb.eSdb, pb.eShikona, newRikishiIds)
-                val wRid = ensureRikishiId(d, sdbToRid, pb.wSdb, pb.wShikona, newRikishiIds)
+                val eRid = ensureRikishiId(d, sdbToRid, pb.eSdb, pb.eShikona)
+                val wRid = ensureRikishiId(d, sdbToRid, pb.wSdb, pb.wShikona)
                 val kimId = pb.kimName?.let { kimNameToId[it] }
 
                 var winnerSide = "none"
@@ -1101,8 +831,7 @@ class SyncEngine(
         d: SQLiteDatabase,
         cache: MutableMap<Int, Int>,
         sumodbId: Int,
-        shikona: String,
-        newlyCreated: MutableList<Int>
+        shikona: String
     ): Int {
         cache[sumodbId]?.let { return it }
         val cv = ContentValues().apply {
@@ -1114,7 +843,7 @@ class SyncEngine(
         }
         val inserted = d.insertWithOnConflict("rikishi", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
         val rid = if (inserted > 0L) {
-            inserted.toInt().also { newlyCreated.add(it) }
+            inserted.toInt()
         } else {
             d.rawQuery("SELECT id FROM rikishi WHERE sumodb_id = ?", arrayOf(sumodbId.toString())).use { c ->
                 if (c.moveToFirst()) c.getInt(0) else error("力士IDの登録に失敗しました (sumodb_id=$sumodbId)")

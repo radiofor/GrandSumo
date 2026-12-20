@@ -48,7 +48,6 @@ import androidx.compose.ui.unit.sp
 import com.grandsumo.app.data.AllTimeSanshoRow
 import com.grandsumo.app.data.AllTimeYushoRow
 import com.grandsumo.app.data.DivisionNames
-import com.grandsumo.app.data.KimariteItem
 import com.grandsumo.app.data.KimariteLeaderItem
 import com.grandsumo.app.data.KimariteRareItem
 import com.grandsumo.app.data.RekidaiItem

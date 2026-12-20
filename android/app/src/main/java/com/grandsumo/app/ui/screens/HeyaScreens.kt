@@ -40,8 +40,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.grandsumo.app.data.HeyaItem
-import com.grandsumo.app.data.HeyaRosterItem
 import com.grandsumo.app.data.HeyaStaffItem
 import com.grandsumo.app.data.SumoDatabase
 import com.grandsumo.app.ui.components.ChevronGlyph

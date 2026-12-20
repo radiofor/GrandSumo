@@ -49,7 +49,6 @@ import com.grandsumo.app.data.DivisionNames
 import com.grandsumo.app.data.H2HRecord
 import com.grandsumo.app.data.SumoDatabase
 import com.grandsumo.app.data.TorikumiBout
-import com.grandsumo.app.data.YushoRaceEntry
 import com.grandsumo.app.ui.components.LocalSumoNavigator
 import com.grandsumo.app.ui.components.PlayTriangleGlyph
 import com.grandsumo.app.ui.components.ScrollToTopFab

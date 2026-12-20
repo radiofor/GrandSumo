@@ -82,14 +82,9 @@ val LocalNavigateHome = compositionLocalOf<(() -> Unit)?> { null }
  * Kimarite detail, H2H, Rikishi-Basho, or pre-filtered Search (by heya / birthplace / university).
  */
 data class SumoNavigator(
-    val openHome: () -> Unit = {},
     val openBanzuke: (bashoId: String) -> Unit = {},
-    val openTorikumi: (bashoId: String, day: Int?, div: Int?) -> Unit = { _, _, _ -> },
-    val openRikishi: (rikishiId: Int) -> Unit = {},
     val openRikishiBasho: (rikishiId: Int, bashoId: String?) -> Unit = { _, _ -> },
     val openOpponent: (rikishiId: Int, opponentId: Int) -> Unit = { _, _ -> },
-    val openKimariteBouts: (rikishiId: Int, kimariteName: String, asWinner: Boolean) -> Unit = { _, _, _ -> },
-    val openHeya: (heyaId: Int) -> Unit = {},
     val openHeyaByName: (heyaName: String) -> Unit = {},
     val openKimariteByName: (kimariteName: String) -> Unit = {},
     val openSearchFiltered: (
@@ -619,7 +614,7 @@ fun InfoKeyValueRow(key: String, value: String?, onClick: (() -> Unit)? = null) 
 }
 
 @Composable
-fun RankDeltaBadge(movement: String?, delta: Int?) {
+fun RankDeltaBadge(movement: String?) {
     if (movement.isNullOrBlank()) return
     // Crisp proportional vector badge (immune to tiny CJK font arrow rendering).
     when (movement) {

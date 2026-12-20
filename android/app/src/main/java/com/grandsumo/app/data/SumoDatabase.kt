@@ -144,11 +144,6 @@ class SumoDatabase(private val context: Context) {
         return computeRecordsFromIndex(idx, mode).also { recordsCache[mode] = it }
     }
 
-    fun clearImagePathCache() {
-        imageFileCache.clear()
-        existingImagesSet = null
-    }
-
     /** Scans imagesDir once in background into an O(1) HashSet (~250KB) to eliminate per-row File.exists() syscalls. */
     fun refreshImageInventory(): Int {
         val root = imagesDir
@@ -278,12 +273,6 @@ class SumoDatabase(private val context: Context) {
         d.rawQuery("SELECT MAX(basho_id) FROM basho", null).use { c ->
             if (c.moveToFirst()) c.getString(0)?.ifBlank { null } else null
         }
-    }
-
-    /** Pure memory lookup (never touches SQLite on UI thread). */
-    fun peekHeyaIdSync(heyaName: String?): Int? {
-        val clean = heyaName?.trim()?.removeSuffix("部屋")?.ifBlank { null } ?: return null
-        return heyaIdByNameCache?.get(clean)
     }
 
     /** Fast cached lookup from stable name (e.g. "二所ノ関" or "二所ノ関部屋") to official active heya_id. */
@@ -602,8 +591,8 @@ class SumoDatabase(private val context: Context) {
         }
     }
 
-    suspend fun getOverviewStats(forceRefresh: Boolean = false): DbOverviewStats = withContext(Dispatchers.IO) {
-        if (!forceRefresh) overviewStatsCache?.let { return@withContext it }
+    suspend fun getOverviewStats(): DbOverviewStats = withContext(Dispatchers.IO) {
+        overviewStatsCache?.let { return@withContext it }
         val d = open()
         fun countOf(tbl: String): Int =
             d.rawQuery("SELECT COUNT(*) FROM $tbl", null).use { if (it.moveToFirst()) it.getInt(0) else 0 }
@@ -647,7 +636,7 @@ class SumoDatabase(private val context: Context) {
         d.rawQuery(
             """
             SELECT basho_id, year, month, name_jp, sumodb_label, venue_jp, venue_en,
-                   date_range_jp, start_date, end_date, torikumi_pdfs_json
+                   date_range_jp, start_date, end_date
             FROM basho
             ORDER BY basho_id DESC
             """,
@@ -666,8 +655,7 @@ class SumoDatabase(private val context: Context) {
                     venueEn = if (c.isNull(6)) null else c.getString(6),
                     dateRangeJp = if (c.isNull(7)) null else c.getString(7),
                     startDate = if (c.isNull(8)) null else c.getString(8),
-                    endDate = if (c.isNull(9)) null else c.getString(9),
-                    torikumiPdfsJson = if (c.isNull(10)) null else c.getString(10)
+                    endDate = if (c.isNull(9)) null else c.getString(9)
                 )
                 out.add(item)
                 byId[bid] = item
@@ -686,7 +674,7 @@ class SumoDatabase(private val context: Context) {
         d.rawQuery(
             """
             SELECT basho_id, year, month, name_jp, sumodb_label, venue_jp, venue_en,
-                   date_range_jp, start_date, end_date, torikumi_pdfs_json
+                   date_range_jp, start_date, end_date
             FROM basho WHERE basho_id = ?
             """,
             arrayOf(bashoId)
@@ -702,8 +690,7 @@ class SumoDatabase(private val context: Context) {
                 venueEn = if (c.isNull(6)) null else c.getString(6),
                 dateRangeJp = if (c.isNull(7)) null else c.getString(7),
                 startDate = if (c.isNull(8)) null else c.getString(8),
-                endDate = if (c.isNull(9)) null else c.getString(9),
-                torikumiPdfsJson = if (c.isNull(10)) null else c.getString(10)
+                endDate = if (c.isNull(9)) null else c.getString(9)
             )
         }
     }
@@ -1448,7 +1435,7 @@ class SumoDatabase(private val context: Context) {
                    makuuchi_record_raw, makuuchi_wins, makuuchi_losses, makuuchi_absences, makuuchi_basho_count,
                    yusho_makuuchi, yusho_juryo, yusho_makushita, yusho_sandanme, yusho_jonidan, yusho_jonokuchi,
                    jun_yusho_makuuchi, shukun_count, kanto_count, gino_count, kinboshi_count,
-                   sumodb_career_breakdown_json, sumodb_extra_fields_json, youtube_videos_json
+                   sumodb_career_breakdown_json, sumodb_extra_fields_json
             FROM rikishi WHERE id = ?
             """,
             arrayOf(rikishiId.toString())
@@ -1521,8 +1508,7 @@ class SumoDatabase(private val context: Context) {
                 ginoCount = iv(60),
                 kinboshiCount = iv(61),
                 sumodbCareerBreakdownJson = s(62),
-                sumodbExtraFieldsJson = s(63),
-                youtubeVideosJson = s(64)
+                sumodbExtraFieldsJson = s(63)
             ).also {
                 synchronized(lruLock) { rikishiProfileCache[rikishiId] = it }
             }
@@ -1844,11 +1830,6 @@ class SumoDatabase(private val context: Context) {
                 synchronized(lruLock) { rikishiKimaritePairCache[rikishiId] = it }
             }
         }
-
-    suspend fun getRikishiKimariteStats(rikishiId: Int, asWinner: Boolean = true): List<KimariteCountStat> {
-        val pair = getRikishiKimariteStatsPair(rikishiId)
-        return if (asWinner) pair.first else pair.second
-    }
 
     private data class SearchFilterKey(
         val query: String,

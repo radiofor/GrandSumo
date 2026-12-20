@@ -466,7 +466,7 @@ fun RikishiDetailScreen(
 @Composable
 private fun SmallTagButton(
     label: String,
-    bg: Color = SumoColors.Button,
+    bg: Color,
     fg: Color = Color.White,
     onClick: () -> Unit
 ) {
@@ -879,7 +879,7 @@ private fun ProfileBanzukeTab(
                             ) {
                                 Text(formatBashoIdJp(r.bashoId), fontSize = 11.5.sp, color = SumoColors.Link, fontWeight = FontWeight.Bold)
                                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    RankDeltaBadge(r.rankMovement, r.rankDelta)
+                                    RankDeltaBadge(r.rankMovement)
                                     Text("番付", fontSize = 9.5.sp, color = SumoColors.MutedText)
                                 }
                             }

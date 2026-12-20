@@ -32,7 +32,6 @@ object SumoColors {
     val Text = Color(0xFF1E293B)
     val Heading = Color(0xFF0F172A)
     val MutedText = Color(0xFF64748B)
-    val Button = Color(0xFF243B6B)
     val RefreshGreen = Color(0xFF1E7E57)
     val Debut = Color(0xFFEEF4FF)
     val Retired = Color(0xFFF1F3F6)

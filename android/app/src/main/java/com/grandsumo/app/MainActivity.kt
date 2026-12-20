@@ -155,10 +155,7 @@ class MainActivity : ComponentActivity() {
                         if (unpacked) {
                             app.notifyImagesUpdated()
                         }
-                        val shouldCheckCloud = withContext(Dispatchers.IO) {
-                            syncEngine.autoCheckOnLaunch && syncEngine.baseUrl.isNotBlank()
-                        }
-                        if (shouldCheckCloud) {
+                        if (syncEngine.autoCheckOnLaunch && syncEngine.baseUrl.isNotBlank()) {
                             app.startCloudPatchCheck(silentIfNoChange = true)
                         }
                     }
@@ -239,16 +236,11 @@ class MainActivity : ComponentActivity() {
                             else -> 0
                         }
 
-                        val sumoNavigator = remember(database, push, switchRootTab) {
+                        val sumoNavigator = remember(database, push) {
                             SumoNavigator(
-                                openHome = { switchRootTab(0) },
                                 openBanzuke = { push(AppRoute.Banzuke(it)) },
-                                openTorikumi = { bid, day, div -> push(AppRoute.Torikumi(bid, day, div)) },
-                                openRikishi = { push(AppRoute.Rikishi(it)) },
                                 openRikishiBasho = { rid, bid -> push(AppRoute.RikishiBasho(rid, bid)) },
                                 openOpponent = { r1, r2 -> push(AppRoute.RikishiOpponent(r1, r2)) },
-                                openKimariteBouts = { rid, kName, isWin -> push(AppRoute.RikishiKimariteBouts(rid, kName, isWin)) },
-                                openHeya = { push(AppRoute.HeyaDetail(it)) },
                                 openHeyaByName = { name ->
                                     val clean = name.trim().removeSuffix("部屋")
                                     val hid = database.resolveHeyaIdSync(clean)
