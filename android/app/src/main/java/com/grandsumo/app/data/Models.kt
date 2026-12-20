@@ -589,7 +589,8 @@ data class LiveRefreshResult(
     val message: String,
     val patchAppliedCount: Int = 0,
     val liveChecked: Boolean = true,
-    val liveChanged: Boolean = false
+    val liveChanged: Boolean = false,
+    val insertedNewBasho: Boolean = false
 ) {
     val changed: Boolean get() = liveChanged || patchAppliedCount > 0
 }

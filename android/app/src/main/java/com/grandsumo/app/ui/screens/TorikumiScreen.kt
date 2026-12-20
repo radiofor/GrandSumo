@@ -24,15 +24,23 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.pullToRefresh
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import java.time.LocalDate
+import java.time.ZoneId
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -78,6 +86,7 @@ private val TORIKUMI_SHAPE_7 = RoundedCornerShape(7.dp)
 private val TORIKUMI_WIN_TINT = Color(0xFFFFFBF0)
 private val TORIKUMI_SPINE_BG = Color(0xFFF6F8FC)
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TorikumiScreen(
     db: SumoDatabase,
@@ -88,10 +97,13 @@ fun TorikumiScreen(
     onOpenRikishi: (Int) -> Unit,
     onOpenRikishiBasho: (Int, String) -> Unit,
     onOpenOpponent: (Int, Int) -> Unit,
-    onOpenBanzuke: (String) -> Unit
+    onOpenBanzuke: (String) -> Unit,
+    onRefreshLive: (suspend () -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val dataRevision = LocalDataRevision.current
+    var isPullRefreshing by remember { mutableStateOf(false) }
 
     var allBashos by remember { mutableStateOf(db.peekBashosSince1958()) }
     var selectedBashoId by rememberSaveable(initialBashoId) { mutableStateOf(initialBashoId) }
@@ -113,14 +125,29 @@ fun TorikumiScreen(
         } else null
     }
 
+    var availableDays by remember(selectedBashoId, selectedDiv) {
+        mutableStateOf(db.peekAvailableTorikumiDays(selectedBashoId, selectedDiv))
+    }
     var hasPlayoffs by remember {
-        mutableStateOf(initialPage?.hasPlayoffs ?: db.peekHasPlayoffs(selectedBashoId) ?: false)
+        mutableStateOf(
+            availableDays?.contains(16)
+                ?: initialPage?.hasPlayoffs
+                ?: db.peekHasPlayoffs(selectedBashoId)
+                ?: false
+        )
     }
     var bouts by remember { mutableStateOf(initialPage?.bouts ?: emptyList()) }
     var boutsLoaded by remember { mutableStateOf(initialPage != null) }
     var h2hMap by remember { mutableStateOf(initialPage?.h2hMap ?: emptyMap()) }
     var yushoRace by remember { mutableStateOf(initialRace ?: emptyList()) }
     var raceLoaded by remember { mutableStateOf(initialRace != null) }
+    var currentDayHasUndecided by remember {
+        mutableStateOf(
+            initialPage?.bouts?.let { list ->
+                list.isEmpty() || list.any { it.winnerSide.isNullOrBlank() || it.winnerSide == "none" }
+            } ?: false
+        )
+    }
     var showPicker by remember { mutableStateOf(false) }
     val matchListState = rememberLazyListState()
     val raceListState = rememberLazyListState()
@@ -136,17 +163,23 @@ fun TorikumiScreen(
         }
     }
 
-    // Sequenced resolution of playoffs + initial day so Day 15 never flashes empty on an ongoing basho
-    // and switching away from a playoff basho never strands the user on missing Day 16.
-    LaunchedEffect(selectedBashoId, dataRevision) {
+    // Sequenced resolution of available days + playoffs + initial day per (basho, division)
+    // so unavailable future days / missing playoffs render grey & disabled and never strand the user.
+    val todayJstIso = remember(dataRevision) { LocalDate.now(ZoneId.of("Asia/Tokyo")).toString() }
+    LaunchedEffect(selectedBashoId, selectedDiv, dataRevision) {
         if (selectedBashoId.isBlank()) return@LaunchedEffect
-        val po = db.peekHasPlayoffs(selectedBashoId) ?: db.hasPlayoffs(selectedBashoId)
-        hasPlayoffs = po
+        val days = db.getAvailableTorikumiDays(selectedBashoId, selectedDiv)
+        availableDays = days
+        hasPlayoffs = (16 in days)
         if (!dayResolved) {
-            selectedDay = db.getLatestDayWithBouts(selectedBashoId, selectedDiv)
+            val bashoObj = allBashos.firstOrNull { it.bashoId == selectedBashoId } ?: db.getBasho(selectedBashoId)
+            val todayDay = (1..15).firstOrNull { d ->
+                d in days && computeBashoDayIsoDate(bashoObj, d) == todayJstIso
+            }
+            selectedDay = todayDay ?: days.filter { it <= 15 }.maxOrNull() ?: db.getLatestDayWithBouts(selectedBashoId, selectedDiv)
             dayResolved = true
-        } else if (!po && selectedDay == 16) {
-            selectedDay = db.getLatestDayWithBouts(selectedBashoId, selectedDiv)
+        } else if (days.isNotEmpty() && selectedDay !in days) {
+            selectedDay = days.filter { it <= 15 }.maxOrNull() ?: days.max()
         }
     }
 
@@ -165,6 +198,12 @@ fun TorikumiScreen(
                 yushoRace = db.getYushoRace(selectedBashoId, effectiveDay, selectedDiv)
                 raceLoaded = true
             }
+            currentDayHasUndecided = db.hasUndecidedTorikumiBouts(
+                bashoId = selectedBashoId,
+                divisionCode = selectedDiv,
+                day = effectiveDay,
+                playoffsOnly = (selectedDay == 16)
+            )
             if (lastScrolledKey.isNotEmpty() && !isSamePageRefresh) {
                 raceListState.scrollToItem(0)
             }
@@ -181,11 +220,12 @@ fun TorikumiScreen(
                     playoffsOnly = (selectedDay == 16)
                 )
             }
-            // Commit bouts + H2H + hasPlayoffs atomically: zero 2-stage layout shift!
+            // Commit bouts + H2H atomically: zero 2-stage layout shift!
             bouts = page.bouts
             h2hMap = page.h2hMap
-            hasPlayoffs = page.hasPlayoffs
             boutsLoaded = true
+            currentDayHasUndecided = page.bouts.isEmpty() ||
+                page.bouts.any { it.winnerSide.isNullOrBlank() || it.winnerSide == "none" }
             if (lastScrolledKey.isNotEmpty() && !isSamePageRefresh) {
                 matchListState.scrollToItem(0)
             }
@@ -299,18 +339,27 @@ fun TorikumiScreen(
             }
         }
 
-        // Day Grid: 1 full row on wide tablets >= 780dp, 2 rows on phones & portrait tablets
+        // Day Grid: 1 full row (16 cells) on wide tablets >= 780dp, 2 rows (8+8 cells) on phones & portrait tablets
+        // Always show all 15 days + 決定戦; days without published torikumi (or no playoff) are grey & disabled.
         val dayRow1 = remember { (1..8).toList() }
-        val dayRow2 = remember(hasPlayoffs) {
+        val dayRow2 = remember {
             buildList {
                 for (d in 9..15) add(d to "${d}日")
-                if (hasPlayoffs) add(16 to "決定戦")
+                add(16 to "決定戦")
             }
         }
-        val allDays = remember(hasPlayoffs) {
+        val allDays = remember {
             buildList {
                 for (d in 1..15) add(d to "${d}日")
-                if (hasPlayoffs) add(16 to "決")
+                add(16 to "決")
+            }
+        }
+        fun isDayEnabled(d: Int): Boolean {
+            val loaded = availableDays
+            return if (loaded != null) {
+                d in loaded
+            } else {
+                if (d == 16) hasPlayoffs else true
             }
         }
         Column(
@@ -328,10 +377,12 @@ fun TorikumiScreen(
                     horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     allDays.forEach { (d, lbl) ->
+                        val enabled = isDayEnabled(d)
                         TorikumiDayCell(
                             label = lbl,
                             selected = selectedDay == d,
                             isPlayoff = d == 16,
+                            enabled = enabled,
                             modifier = Modifier.weight(1f),
                             onClick = { selectedDay = d; dayResolved = true }
                         )
@@ -343,10 +394,12 @@ fun TorikumiScreen(
                     horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     dayRow1.forEach { d ->
+                        val enabled = isDayEnabled(d)
                         TorikumiDayCell(
                             label = "${d}日",
                             selected = selectedDay == d,
                             isPlayoff = false,
+                            enabled = enabled,
                             modifier = Modifier.weight(1f),
                             onClick = { selectedDay = d; dayResolved = true }
                         )
@@ -357,10 +410,12 @@ fun TorikumiScreen(
                     horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     dayRow2.forEach { (d, lbl) ->
+                        val enabled = isDayEnabled(d)
                         TorikumiDayCell(
                             label = lbl,
                             selected = selectedDay == d,
                             isPlayoff = d == 16,
+                            enabled = enabled,
                             modifier = Modifier.weight(1f),
                             onClick = { selectedDay = d; dayResolved = true }
                         )
@@ -369,10 +424,39 @@ fun TorikumiScreen(
             }
         }
 
+        // Pull-to-Refresh is strictly enabled ONLY on today's actual match day (JST) while bouts are still undecided.
+        // Once all bouts on today's page have results, or when viewing tomorrow's preview matchups, pull-to-refresh is disabled.
+        val allowPullRefresh = onRefreshLive != null &&
+            !displayDateIso.isNullOrBlank() &&
+            displayDateIso == todayJstIso &&
+            currentDayHasUndecided
+        val pullState = rememberPullToRefreshState()
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .pullToRefresh(
+                    isRefreshing = isPullRefreshing,
+                    state = pullState,
+                    enabled = allowPullRefresh,
+                    onRefresh = {
+                        if (!isPullRefreshing && onRefreshLive != null) {
+                            isPullRefreshing = true
+                            scope.launch {
+                                try {
+                                    onRefreshLive()
+                                } finally {
+                                    isPullRefreshing = false
+                                }
+                            }
+                        }
+                    }
+                )
+        ) {
         Crossfade(
             targetState = showRaceMode,
             animationSpec = tween(160),
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.fillMaxSize(),
             label = "torikumiMode"
         ) { raceMode ->
             if (raceMode) {
@@ -515,6 +599,16 @@ fun TorikumiScreen(
                 }
             }
         }
+        if (allowPullRefresh || isPullRefreshing) {
+            PullToRefreshDefaults.Indicator(
+                state = pullState,
+                isRefreshing = isPullRefreshing,
+                containerColor = SumoColors.CardBg,
+                color = SumoColors.Indigo,
+                modifier = Modifier.align(Alignment.TopCenter)
+            )
+        }
+        }
             }
         }
     }
@@ -570,31 +664,43 @@ private fun TorikumiDayCell(
     label: String,
     selected: Boolean,
     isPlayoff: Boolean,
+    enabled: Boolean = true,
     modifier: Modifier,
     onClick: () -> Unit
 ) {
     val activeBg = if (isPlayoff) SumoColors.CrimsonSoft else SumoColors.GoldSoft
     val activeBorder = if (isPlayoff) SumoColors.Crimson.copy(alpha = 0.7f) else SumoColors.Gold
     val activeText = if (isPlayoff) SumoColors.Crimson else SumoColors.AwardGold
+    val bgColor = when {
+        !enabled -> Color(0xFFDFE5EE)
+        selected -> activeBg
+        else -> SumoColors.CardBg.copy(alpha = 0.88f)
+    }
+    val textColor = when {
+        !enabled -> SumoColors.MutedText.copy(alpha = 0.50f)
+        selected -> activeText
+        isPlayoff -> SumoColors.Crimson
+        else -> SumoColors.Heading
+    }
     Box(
         modifier = modifier
             .height(32.dp)
             .clip(RoundedCornerShape(7.dp))
-            .background(if (selected) activeBg else SumoColors.CardBg.copy(alpha = 0.88f))
+            .background(bgColor)
             .border(
-                width = if (selected) 1.dp else 0.5.dp,
-                color = if (selected) activeBorder else Color.Transparent,
+                width = if (selected && enabled) 1.dp else 0.5.dp,
+                color = if (selected && enabled) activeBorder else Color.Transparent,
                 shape = RoundedCornerShape(7.dp)
             )
-            .clickable(onClick = onClick)
+            .then(if (enabled) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(horizontal = 1.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = label,
             fontSize = if (isPlayoff) 9.5.sp else 11.sp,
-            fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium,
-            color = if (selected) activeText else if (isPlayoff) SumoColors.Crimson else SumoColors.Heading,
+            fontWeight = if (selected && enabled) FontWeight.ExtraBold else FontWeight.Medium,
+            color = textColor,
             maxLines = 1,
             softWrap = false
         )

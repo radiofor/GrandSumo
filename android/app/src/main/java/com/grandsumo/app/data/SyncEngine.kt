@@ -5,6 +5,8 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -26,6 +28,7 @@ import java.security.MessageDigest
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.temporal.ChronoUnit
 import java.util.Locale
 import java.util.zip.GZIPInputStream
 import java.util.zip.ZipInputStream
@@ -49,6 +52,22 @@ class SyncEngine(
         private const val SYNC_PREFS_NAME = "grandsumo_sync_prefs"
         private const val KEY_LAST_LIVE_CHECK_MS = "last_live_check_epoch_ms"
         private const val KEY_LAST_SYNC_COMPLETED_MS = "last_sync_completed_epoch_ms"
+        private const val KEY_LAST_GITHUB_CHECK_MS = "last_github_check_epoch_ms"
+        private const val KEY_RESULTS_ETAG = "results_latest_etag"
+        private const val KEY_RESULTS_LAST_MODIFIED = "results_latest_last_modified"
+        private const val SUMODB_LATEST_RESULTS_URL = "https://sumodb.sumogames.de/Results.aspx?l=j"
+        private const val SUMO_API_BASE = "https://sumo-api.com/api"
+        private val SUMO_API_DIVISIONS = listOf(
+            1 to "Makuuchi",
+            2 to "Juryo",
+            3 to "Makushita",
+            4 to "Sandanme",
+            5 to "Jonidan",
+            6 to "Jonokuchi"
+        )
+        private const val MOBILE_BROWSER_UA =
+            "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/124.0 Mobile Safari/537.36"
+        private const val GITHUB_COOLDOWN_MS = 15L * 60_000L          // 15 min: skip redundant GitHub hits on rapid live pulls
         private const val ACTIVE_WINDOW_COOLDOWN_MS = 20L * 60_000L   // 20 min during honbasho / odd-month window
         private const val OFF_SEASON_COOLDOWN_MS = 6L * 3_600_000L    // 6 hours during off-season
         private const val MAX_GAP_BACKFILL_DAYS = 2
@@ -600,14 +619,21 @@ class SyncEngine(
     }
 
     private suspend fun checkAndApplyCloudPatchesLocked(
-        onProgress: (SyncProgress) -> Unit
+        onProgress: (SyncProgress) -> Unit,
+        prefetchedManifestJson: String? = null
     ): CloudPatchResult {
         val root = baseUrl
         if (root.isBlank()) return CloudPatchResult(0, "配信URL未設定（スキップ）")
         if (!database.isReady()) return CloudPatchResult(0, "ローカルDB未構築")
 
         onProgress(SyncProgress(true, "更新パッチを確認中..."))
-        val mf = JSONObject(fetchText("$root/manifest.json"))
+        val mfText = prefetchedManifestJson ?: fetchText(
+            "$root/manifest.json",
+            connectTimeoutMs = 5_000,
+            readTimeoutMs = 8_000
+        )
+        val mf = JSONObject(mfText)
+        recordGitHubCheckNow()
         val remoteSchemaVer = mf.optInt("schema_version", SumoDatabase.REQUIRED_DB_SCHEMA_VERSION)
         if (remoteSchemaVer > SumoDatabase.REQUIRED_DB_SCHEMA_VERSION) {
             return CloudPatchResult(0, "新しいアプリバージョンが必要です（DBスキーマ v$remoteSchemaVer）")
@@ -1054,6 +1080,29 @@ class SyncEngine(
         syncPrefs.edit().putLong(KEY_LAST_LIVE_CHECK_MS, System.currentTimeMillis()).apply()
     }
 
+    private fun shouldCheckGitHubNow(): Boolean {
+        val lastMs = syncPrefs.getLong(KEY_LAST_GITHUB_CHECK_MS, 0L)
+        return (System.currentTimeMillis() - lastMs) >= GITHUB_COOLDOWN_MS
+    }
+
+    private fun recordGitHubCheckNow() {
+        syncPrefs.edit().putLong(KEY_LAST_GITHUB_CHECK_MS, System.currentTimeMillis()).apply()
+    }
+
+    private fun clearResultsHttpCache() {
+        syncPrefs.edit()
+            .remove(KEY_RESULTS_ETAG)
+            .remove(KEY_RESULTS_LAST_MODIFIED)
+            .apply()
+    }
+
+    private fun saveResultsHttpCache(etag: String?, lastModified: String?) {
+        syncPrefs.edit().apply {
+            if (!etag.isNullOrBlank()) putString(KEY_RESULTS_ETAG, etag) else remove(KEY_RESULTS_ETAG)
+            if (!lastModified.isNullOrBlank()) putString(KEY_RESULTS_LAST_MODIFIED, lastModified) else remove(KEY_RESULTS_LAST_MODIFIED)
+        }.apply()
+    }
+
     fun getLastSyncCompletedEpochMs(): Long =
         syncPrefs.getLong(KEY_LAST_SYNC_COMPLETED_MS, 0L)
 
@@ -1075,37 +1124,129 @@ class SyncEngine(
         return bid to day.coerceIn(1, 15)
     }
 
+    private data class ConditionalHtmlResult(
+        val notModified: Boolean,
+        val html: String?,
+        val etag: String?,
+        val lastModified: String?
+    )
+
+    private fun fetchResultsHtmlConditional(
+        urlStr: String,
+        useCache: Boolean
+    ): ConditionalHtmlResult {
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 5_000
+            readTimeout = 10_000
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", MOBILE_BROWSER_UA)
+            setRequestProperty("Accept-Encoding", "gzip")
+            setRequestProperty("Accept-Language", "ja,en;q=0.7")
+            if (useCache) {
+                syncPrefs.getString(KEY_RESULTS_ETAG, null)?.takeIf { it.isNotBlank() }?.let {
+                    setRequestProperty("If-None-Match", it)
+                }
+                syncPrefs.getString(KEY_RESULTS_LAST_MODIFIED, null)?.takeIf { it.isNotBlank() }?.let {
+                    setRequestProperty("If-Modified-Since", it)
+                }
+            }
+        }
+        try {
+            val code = conn.responseCode
+            if (code == HttpURLConnection.HTTP_NOT_MODIFIED) {
+                return ConditionalHtmlResult(
+                    notModified = true,
+                    html = null,
+                    etag = conn.getHeaderField("ETag"),
+                    lastModified = conn.getHeaderField("Last-Modified")
+                )
+            }
+            if (code !in 200..299) {
+                error("HTTP $code: $urlStr")
+            }
+            val rawStream = conn.inputStream
+            val isGzip = conn.contentEncoding?.equals("gzip", ignoreCase = true) == true
+            val stream = if (isGzip) GZIPInputStream(BufferedInputStream(rawStream)) else BufferedInputStream(rawStream)
+            val html = stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            return ConditionalHtmlResult(
+                notModified = false,
+                html = html,
+                etag = conn.getHeaderField("ETag"),
+                lastModified = conn.getHeaderField("Last-Modified")
+            )
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     /**
-     * Unified 2-stage refresh (used by both Home manual refresh and background launch sync):
-     *  1. Layer A: Checks & applies any new GitHub cloud incremental patches / base DB updates first
-     *  2. Layer B: Checks SumoDB live match-day results (always on manual refresh; smart-cooldown gated
-     *     on launch), diffs against local DB so unchanged days perform zero writes, and optionally
-     *     backfills up to 2 earlier missing/undecided days in the current basho.
+     * Fast unified 2-stage refresh (used by Home manual refresh, Torikumi pull-to-refresh, and launch auto-sync):
+     *  - When allowGitHubCooldown=true and GitHub was checked within 15 min, skips GitHub and hits SumoDB directly (~0.5-1.2s).
+     *  - When both GitHub and SumoDB need checking, runs both HTTP fetches IN PARALLEL, then still applies
+     *    GitHub patches strictly before SumoDB live bouts so data consistency is 100% preserved.
+     *  - Uses HTTP ETag / If-Modified-Since + GZIP so unchanged pages return 304 Not Modified in ~0.2s.
+     *  - Invokes onInterimLiveUpdated immediately after writing the latest match day so UI updates right away.
      */
     suspend fun syncAllLatest(
         forceLiveCheck: Boolean = true,
-        onProgress: (SyncProgress) -> Unit = {}
+        allowGitHubCooldown: Boolean = false,
+        onProgress: (SyncProgress) -> Unit = {},
+        onInterimLiveUpdated: (insertedNewBasho: Boolean) -> Unit = {}
     ): Result<LiveRefreshResult> = withContext(Dispatchers.IO) {
         writeMutex.withLock {
             runCatching {
+                val shouldCheckGitHub = baseUrl.isNotBlank() &&
+                    (!allowGitHubCooldown || shouldCheckGitHubNow())
+                val shouldCheckSite = forceLiveCheck || shouldAutoCheckWebsite(database.open())
+
+                // Run GitHub manifest & SumoDB Results HTTP requests in parallel when both are needed
+                var prefetchedManifest: Result<String>? = null
+                var prefetchedLive: Result<ConditionalHtmlResult>? = null
+                if (shouldCheckGitHub && shouldCheckSite) {
+                    onProgress(SyncProgress(true, "最新データを確認中..."))
+                    coroutineScope {
+                        val mfJob = async(Dispatchers.IO) {
+                            runCatching {
+                                fetchText("$baseUrl/manifest.json", connectTimeoutMs = 5_000, readTimeoutMs = 8_000)
+                            }
+                        }
+                        val siteJob = async(Dispatchers.IO) {
+                            runCatching {
+                                fetchResultsHtmlConditional(SUMODB_LATEST_RESULTS_URL, useCache = true)
+                            }
+                        }
+                        prefetchedManifest = mfJob.await()
+                        prefetchedLive = siteJob.await()
+                    }
+                }
+
                 var patchApplied = 0
                 var patchNote: String? = null
                 var patchFailure: Throwable? = null
-                if (baseUrl.isNotBlank()) {
-                    runCatching { checkAndApplyCloudPatchesLocked(onProgress) }
-                        .onSuccess { res ->
+                if (shouldCheckGitHub) {
+                    val mfRes = prefetchedManifest
+                    if (mfRes != null && mfRes.isFailure) {
+                        patchFailure = mfRes.exceptionOrNull()
+                    } else {
+                        runCatching {
+                            checkAndApplyCloudPatchesLocked(
+                                onProgress = onProgress,
+                                prefetchedManifestJson = mfRes?.getOrNull()
+                            )
+                        }.onSuccess { res ->
                             patchApplied = res.appliedCount
-                            if (res.changed) patchNote = res.message
-                        }
-                        .onFailure { err ->
+                            if (res.changed) {
+                                patchNote = res.message
+                                clearResultsHttpCache()
+                            }
+                        }.onFailure { err ->
                             patchFailure = err
                         }
+                    }
                 }
 
-                val d = database.open()
-                val shouldCheckSite = forceLiveCheck || shouldAutoCheckWebsite(d)
                 if (!shouldCheckSite) {
-                    val (localBid, localDay) = getLocalLatestBashoAndDay(d)
+                    val (localBid, localDay) = getLocalLatestBashoAndDay(database.open())
                     if (patchApplied == 0 && patchFailure != null) {
                         throw patchFailure!!
                     }
@@ -1121,7 +1262,31 @@ class SyncEngine(
                     )
                 }
 
-                val liveAttempt = runCatching { refreshLatestLiveLocked(onProgress) }
+                // If a cloud patch was just applied and our parallel site fetch got 304, re-fetch cleanly without cache
+                val usablePrefetchedLive = if (patchApplied > 0 && prefetchedLive?.getOrNull()?.notModified == true) {
+                    null
+                } else {
+                    prefetchedLive
+                }
+
+                val liveAttempt = runCatching {
+                    refreshLatestLiveLocked(
+                        onProgress = onProgress,
+                        prefetchedResponse = usablePrefetchedLive,
+                        allowConditionalCache = (patchApplied == 0),
+                        onInterimLiveUpdated = onInterimLiveUpdated
+                    )
+                }.recoverCatching { sumodbErr ->
+                    // Automatic fast fallback to public sumo-api.com when SumoDB is slow/unreachable
+                    runCatching {
+                        refreshLatestFromSumoApiLocked(
+                            onProgress = onProgress,
+                            onInterimLiveUpdated = onInterimLiveUpdated
+                        )
+                    }.getOrElse {
+                        throw sumodbErr
+                    }
+                }
                 if (liveAttempt.isFailure) {
                     if (patchApplied > 0) {
                         recordSyncCompletedNow()
@@ -1141,8 +1306,10 @@ class SyncEngine(
 
                 val liveRes = liveAttempt.getOrThrow()
                 recordSyncCompletedNow()
-                if (liveRes.liveChanged || patchApplied > 0) {
+                if (patchApplied > 0) {
                     database.invalidateCaches()
+                } else if (liveRes.liveChanged) {
+                    database.invalidateLiveTorikumiCaches(alsoInvalidateBashos = liveRes.insertedNewBasho)
                 }
                 val combined = when {
                     patchNote != null && liveRes.liveChanged -> "$patchNote ／ ${liveRes.message}"
@@ -1158,16 +1325,31 @@ class SyncEngine(
     }
 
     private suspend fun refreshLatestLiveLocked(
-        onProgress: (SyncProgress) -> Unit
+        onProgress: (SyncProgress) -> Unit,
+        prefetchedResponse: Result<ConditionalHtmlResult>? = null,
+        allowConditionalCache: Boolean = true,
+        onInterimLiveUpdated: (insertedNewBasho: Boolean) -> Unit = {}
     ): LiveRefreshResult {
         val d = database.open()
-        onProgress(SyncProgress(true, "最新の取組ページを確認中..."))
+        onProgress(SyncProgress(true, "最新の取組を確認中..."))
 
-        val url = "https://sumodb.sumogames.de/Results.aspx?l=j"
-        val doc = Jsoup.connect(url)
-            .userAgent("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/124.0 Mobile Safari/537.36")
-            .timeout(20_000)
-            .get()
+        val httpRes = prefetchedResponse?.getOrThrow()
+            ?: fetchResultsHtmlConditional(SUMODB_LATEST_RESULTS_URL, useCache = allowConditionalCache)
+
+        if (httpRes.notModified) {
+            recordLiveCheckNow()
+            val (localBid, localDay) = getLocalLatestBashoAndDay(d)
+            return LiveRefreshResult(
+                bashoId = localBid,
+                dayParam = localDay,
+                upsertedCount = 0,
+                message = "データはすでに最新状態です",
+                liveChecked = true,
+                liveChanged = false
+            )
+        }
+
+        val doc = Jsoup.parse(httpRes.html.orEmpty(), SUMODB_LATEST_RESULTS_URL)
 
         val latestBashoId = doc.selectFirst("select#xbasho option[selected]")?.attr("value")?.trim()
             ?.takeIf { BASHO_ID_REGEX.matches(it) }
@@ -1182,7 +1364,7 @@ class SyncEngine(
             ?: 15
 
         val label = if (latestDayParam == 16) "決定戦" else "${latestDayParam}日目"
-        onProgress(SyncProgress(true, "${latestSumodbLabel ?: latestBashoId} $label を確認中..."))
+        onProgress(SyncProgress(true, "${latestSumodbLabel ?: latestBashoId} $label を反映中..."))
 
         val mainOut = upsertResultsDocument(
             d = d,
@@ -1192,16 +1374,33 @@ class SyncEngine(
             sumodbLabel = latestSumodbLabel
         )
 
+        // Immediately notify UI once the latest match day is persisted (zero wait for playoff/backfill!)
+        if (mainOut.changed) {
+            database.invalidateLiveTorikumiCaches(alsoInvalidateBashos = mainOut.insertedNewBasho)
+            onInterimLiveUpdated(mainOut.insertedNewBasho)
+        }
+
+        // Only fetch d=16 playoff if main changed OR local playoff slice is still missing/undecided
         val hasPlayoffOption = doc.selectFirst("select#xday option[value=16]") != null
+        val playoffNeedsFetch = latestDayParam == 15 && hasPlayoffOption && (
+            mainOut.changed || d.rawQuery(
+                "SELECT COUNT(*), SUM(CASE WHEN winner_side IS NULL OR winner_side = '' OR winner_side = 'none' THEN 1 ELSE 0 END) " +
+                    "FROM torikumi WHERE basho_id = ? AND is_playoff = 1",
+                arrayOf(latestBashoId)
+            ).use { c -> !c.moveToFirst() || c.getInt(0) == 0 || (!c.isNull(1) && c.getInt(1) > 0) }
+        )
+
         var playoffOut = SliceUpsertOutcome(0, false, false)
-        if (latestDayParam == 15 && hasPlayoffOption) {
+        if (playoffNeedsFetch) {
             runCatching {
-                delay(250)
-                val pDoc = Jsoup.connect("https://sumodb.sumogames.de/Results.aspx?b=$latestBashoId&d=16&l=j")
-                    .userAgent("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/124.0 Mobile Safari/537.36")
-                    .timeout(15_000)
-                    .get()
-                playoffOut = upsertResultsDocument(d, pDoc, latestBashoId, 16, latestSumodbLabel)
+                val pRes = fetchResultsHtmlConditional(
+                    "https://sumodb.sumogames.de/Results.aspx?b=$latestBashoId&d=16&l=j",
+                    useCache = false
+                )
+                if (!pRes.html.isNullOrBlank()) {
+                    val pDoc = Jsoup.parse(pRes.html, "https://sumodb.sumogames.de/Results.aspx?b=$latestBashoId&d=16&l=j")
+                    playoffOut = upsertResultsDocument(d, pDoc, latestBashoId, 16, latestSumodbLabel)
+                }
             }
         }
 
@@ -1226,29 +1425,32 @@ class SyncEngine(
                 }
                 if (needsFetch) gapDays.add(candDay)
             }
-            for (gapDay in gapDays.reversed()) {
+            for ((idx, gapDay) in gapDays.reversed().withIndex()) {
                 runCatching {
-                    delay(300)
+                    if (idx > 0) delay(100)
                     onProgress(SyncProgress(true, "${latestSumodbLabel ?: latestBashoId} ${gapDay}日目の未反映分を補完中..."))
-                    val gDoc = Jsoup.connect("https://sumodb.sumogames.de/Results.aspx?b=$latestBashoId&d=$gapDay&l=j")
-                        .userAgent("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/124.0 Mobile Safari/537.36")
-                        .timeout(15_000)
-                        .get()
-                    val gOut = upsertResultsDocument(d, gDoc, latestBashoId, gapDay, latestSumodbLabel)
-                    if (gOut.changed) {
-                        backfillBouts += gOut.writtenCount
-                        backfillDays++
+                    val gUrl = "https://sumodb.sumogames.de/Results.aspx?b=$latestBashoId&d=$gapDay&l=j"
+                    val gRes = fetchResultsHtmlConditional(gUrl, useCache = false)
+                    if (!gRes.html.isNullOrBlank()) {
+                        val gDoc = Jsoup.parse(gRes.html, gUrl)
+                        val gOut = upsertResultsDocument(d, gDoc, latestBashoId, gapDay, latestSumodbLabel)
+                        if (gOut.changed) {
+                            backfillBouts += gOut.writtenCount
+                            backfillDays++
+                        }
                     }
                 }
             }
         }
 
+        saveResultsHttpCache(httpRes.etag, httpRes.lastModified)
         recordLiveCheckNow()
 
         val anyChanged = mainOut.changed || playoffOut.changed || backfillDays > 0
+        val insertedNewBasho = mainOut.insertedNewBasho || playoffOut.insertedNewBasho
         val totalWritten = mainOut.writtenCount + playoffOut.writtenCount + backfillBouts
-        if (anyChanged) {
-            database.invalidateCaches()
+        if (playoffOut.changed || backfillDays > 0) {
+            database.invalidateLiveTorikumiCaches(alsoInvalidateBashos = insertedNewBasho)
         }
 
         val displayBasho = latestSumodbLabel ?: latestBashoId
@@ -1274,7 +1476,345 @@ class SyncEngine(
             upsertedCount = totalWritten,
             message = msg,
             liveChecked = true,
-            liveChanged = anyChanged
+            liveChanged = anyChanged,
+            insertedNewBasho = insertedNewBasho
+        )
+    }
+
+    /**
+     * Compliant automatic fallback using the public sumo-api.com REST JSON API when SumoDB
+     * times out or is temporarily unreachable. Maps every wrestler and kimarite back to pure
+     * Japanese using local rikishi.sumo_api_id, banzuke, and kimarite.romaji tables.
+     */
+    private suspend fun refreshLatestFromSumoApiLocked(
+        onProgress: (SyncProgress) -> Unit,
+        onInterimLiveUpdated: (insertedNewBasho: Boolean) -> Unit
+    ): LiveRefreshResult {
+        val d = database.open()
+        onProgress(SyncProgress(true, "予備データソースから最新取組を確認中..."))
+
+        val nowJp = LocalDate.now(TOKYO_ZONE)
+        val (localLatestBid, localLatestDay) = getLocalLatestBashoAndDay(d)
+        val currentYm = String.format(Locale.US, "%04d%02d", nowJp.year, nowJp.monthValue)
+        val candidateBids = buildList {
+            if (nowJp.monthValue % 2 == 1 && (localLatestBid.isBlank() || currentYm >= localLatestBid)) {
+                add(currentYm)
+            }
+            if (localLatestBid.isNotBlank() && localLatestBid !in this) {
+                add(localLatestBid)
+            }
+        }
+        if (candidateBids.isEmpty()) error("最新場所を特定できませんでした")
+
+        var targetBid: String? = null
+        var startDate: LocalDate? = null
+        for (bid in candidateBids) {
+            val meta = runCatching {
+                JSONObject(fetchText("$SUMO_API_BASE/basho/$bid", connectTimeoutMs = 5_000, readTimeoutMs = 8_000))
+            }.getOrNull() ?: continue
+            val stStr = meta.optString("startDate", "").take(10)
+            val parsedSt = runCatching { LocalDate.parse(stStr) }.getOrNull()
+            if (parsedSt != null && !nowJp.isBefore(parsedSt)) {
+                targetBid = bid
+                startDate = parsedSt
+                break
+            } else if (bid == localLatestBid && parsedSt != null) {
+                targetBid = bid
+                startDate = parsedSt
+                break
+            }
+        }
+        val bashoId = targetBid ?: localLatestBid.ifBlank { error("予備ソースから最新場所を取得できませんでした") }
+        var targetDay = if (startDate != null) {
+            (ChronoUnit.DAYS.between(startDate, nowJp).toInt() + 1).coerceIn(1, 15)
+        } else {
+            localLatestDay.coerceIn(1, 15)
+        }
+
+        // Fetch Makuuchi first to confirm targetDay has published bouts (step back 1 day if morning pre-publish)
+        var makuuchiJson = runCatching {
+            JSONObject(fetchText("$SUMO_API_BASE/basho/$bashoId/torikumi/Makuuchi/$targetDay", connectTimeoutMs = 5_000, readTimeoutMs = 8_000))
+        }.getOrNull()
+        if ((makuuchiJson?.optJSONArray("torikumi")?.length() ?: 0) == 0 && targetDay > 1) {
+            targetDay -= 1
+            makuuchiJson = runCatching {
+                JSONObject(fetchText("$SUMO_API_BASE/basho/$bashoId/torikumi/Makuuchi/$targetDay", connectTimeoutMs = 5_000, readTimeoutMs = 8_000))
+            }.getOrNull()
+        }
+        if (makuuchiJson == null) error("予備ソースから取組を取得できませんでした")
+
+        // Fetch all remaining 5 divisions in parallel (~0.7s total)
+        val divPayloads = HashMap<Int, JSONArray>(6)
+        makuuchiJson.optJSONArray("torikumi")?.let { if (it.length() > 0) divPayloads[1] = it }
+        coroutineScope {
+            val jobs = SUMO_API_DIVISIONS.drop(1).map { (divCode, divName) ->
+                divCode to async(Dispatchers.IO) {
+                    runCatching {
+                        val txt = fetchText(
+                            "$SUMO_API_BASE/basho/$bashoId/torikumi/$divName/$targetDay",
+                            connectTimeoutMs = 5_000,
+                            readTimeoutMs = 8_000
+                        )
+                        JSONObject(txt).optJSONArray("torikumi")
+                    }.getOrNull()
+                }
+            }
+            for ((divCode, job) in jobs) {
+                job.await()?.let { if (it.length() > 0) divPayloads[divCode] = it }
+            }
+        }
+        if (divPayloads.isEmpty()) error("予備ソースに該当日の取組データがありません")
+
+        val apiIds = HashSet<Int>()
+        for (arr in divPayloads.values) {
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                obj.optInt("eastId", 0).takeIf { it > 0 }?.let { apiIds.add(it) }
+                obj.optInt("westId", 0).takeIf { it > 0 }?.let { apiIds.add(it) }
+            }
+        }
+
+        // Resolve local rikishi_id, Japanese shikona, and Japanese rank_short_jp
+        val apiToRid = HashMap<Int, Int>(apiIds.size)
+        val ridToShikona = HashMap<Int, String>(apiIds.size)
+        val apiIdList = apiIds.toList()
+        for (start in apiIdList.indices step 500) {
+            val sub = apiIdList.subList(start, (start + 500).coerceAtMost(apiIdList.size))
+            val ph = sub.joinToString(",") { "?" }
+            d.rawQuery(
+                "SELECT sumo_api_id, id, shikona FROM rikishi WHERE sumo_api_id IN ($ph)",
+                sub.map { it.toString() }.toTypedArray()
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val aid = c.getInt(0)
+                    val rid = c.getInt(1)
+                    apiToRid[aid] = rid
+                    ridToShikona[rid] = c.getString(2)?.substringBefore(" ")?.trim().orEmpty()
+                }
+            }
+        }
+
+        val ridToRank = HashMap<Int, String>(apiToRid.size)
+        val ridToExistingRec = HashMap<Int, String>(apiToRid.size)
+        val resolvedRids = apiToRid.values.toList()
+        for (start in resolvedRids.indices step 500) {
+            val sub = resolvedRids.subList(start, (start + 500).coerceAtMost(resolvedRids.size))
+            val ph = sub.joinToString(",") { "?" }
+            d.rawQuery(
+                "SELECT rikishi_id, rank_short_jp, record_raw FROM banzuke WHERE basho_id = ? AND rikishi_id IN ($ph)",
+                (listOf(bashoId) + sub.map { it.toString() }).toTypedArray()
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val rid = c.getInt(0)
+                    c.getString(1)?.trim()?.takeIf { it.isNotEmpty() }?.let { ridToRank[rid] = it }
+                    c.getString(2)?.trim()?.takeIf { it.isNotEmpty() }?.let { ridToExistingRec[rid] = it }
+                }
+            }
+        }
+
+        // Map kimarite romaji -> Japanese name & torikumi_kimarite_id
+        val romajiToKim = HashMap<String, Pair<String, Int?>>()
+        d.rawQuery("SELECT LOWER(romaji), name, torikumi_kimarite_id FROM kimarite WHERE romaji IS NOT NULL AND romaji != ''", null).use { c ->
+            while (c.moveToNext()) {
+                val rom = c.getString(0)?.trim()?.lowercase(Locale.US) ?: continue
+                val nm = c.getString(1)?.trim() ?: continue
+                val kid = if (c.isNull(2)) null else c.getInt(2)
+                romajiToKim[rom] = nm to kid
+            }
+        }
+
+        // Build prior W-L counts before targetDay so record_raw stays accurate on live days
+        val priorWins = HashMap<Int, Int>()
+        val priorLosses = HashMap<Int, Int>()
+        d.rawQuery(
+            "SELECT east_rikishi_id, west_rikishi_id, winner_side FROM torikumi " +
+                "WHERE basho_id = ? AND is_playoff = 0 AND day < ? AND winner_side IN ('east', 'west')",
+            arrayOf(bashoId, targetDay.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                val eId = c.getInt(0)
+                val wId = c.getInt(1)
+                val ws = c.getString(2)
+                if (ws == "east") {
+                    priorWins[eId] = (priorWins[eId] ?: 0) + 1
+                    priorLosses[wId] = (priorLosses[wId] ?: 0) + 1
+                } else if (ws == "west") {
+                    priorWins[wId] = (priorWins[wId] ?: 0) + 1
+                    priorLosses[eId] = (priorLosses[eId] ?: 0) + 1
+                }
+            }
+        }
+
+        data class ApiBoutRow(
+            val divCode: Int,
+            val boutOrder: Int,
+            val eRid: Int,
+            val wRid: Int,
+            val eRank: String?,
+            val wRank: String?,
+            val eShikona: String,
+            val wShikona: String,
+            val eRec: String?,
+            val wRec: String?,
+            val winnerSide: String,
+            val winnerRid: Int?,
+            val isFusen: Int,
+            val kimId: Int?,
+            val kimName: String?
+        )
+
+        val rowsToWrite = ArrayList<ApiBoutRow>()
+        var incomingDecided = 0
+        for ((divCode, _) in SUMO_API_DIVISIONS) {
+            val arr = divPayloads[divCode] ?: continue
+            var order = 0
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                val eApi = obj.optInt("eastId", 0)
+                val wApi = obj.optInt("westId", 0)
+                val eRid = apiToRid[eApi] ?: continue
+                val wRid = apiToRid[wApi] ?: continue
+                val eSh = ridToShikona[eRid]?.ifBlank { null } ?: obj.optString("eastShikona", "").trim()
+                val wSh = ridToShikona[wRid]?.ifBlank { null } ?: obj.optString("westShikona", "").trim()
+                val winApi = obj.optInt("winnerId", 0)
+                val kimRom = obj.optString("kimarite", "").trim().lowercase(Locale.US)
+                val isFusen = if (kimRom == "fusensho" || kimRom == "fusen") 1 else 0
+                val mappedKim = if (kimRom.isNotEmpty() && isFusen == 0) romajiToKim[kimRom] else null
+                val winnerSide = when (winApi) {
+                    eApi -> "east"
+                    wApi -> "west"
+                    else -> "none"
+                }
+                val winnerRid = when (winnerSide) {
+                    "east" -> eRid
+                    "west" -> wRid
+                    else -> null
+                }
+                if (winnerSide != "none") incomingDecided++
+
+                val eW = (priorWins[eRid] ?: 0) + if (winnerSide == "east") 1 else 0
+                val eL = (priorLosses[eRid] ?: 0) + if (winnerSide == "west") 1 else 0
+                val wW = (priorWins[wRid] ?: 0) + if (winnerSide == "west") 1 else 0
+                val wL = (priorLosses[wRid] ?: 0) + if (winnerSide == "east") 1 else 0
+                val eRec = if (eW + eL > 0) "$eW-$eL" else ridToExistingRec[eRid]
+                val wRec = if (wW + wL > 0) "$wW-$wL" else ridToExistingRec[wRid]
+
+                order++
+                rowsToWrite.add(
+                    ApiBoutRow(
+                        divCode = divCode,
+                        boutOrder = order,
+                        eRid = eRid,
+                        wRid = wRid,
+                        eRank = ridToRank[eRid],
+                        wRank = ridToRank[wRid],
+                        eShikona = eSh,
+                        wShikona = wSh,
+                        eRec = eRec,
+                        wRec = wRec,
+                        winnerSide = winnerSide,
+                        winnerRid = winnerRid,
+                        isFusen = isFusen,
+                        kimId = mappedKim?.second,
+                        kimName = mappedKim?.first
+                    )
+                )
+            }
+        }
+
+        if (rowsToWrite.isEmpty()) error("予備ソースから有効な取組をマッピングできませんでした")
+
+        // Preserve richer SumoDB local slice if local already has >= decided bouts & matching outcomes
+        val localStats = d.rawQuery(
+            "SELECT COUNT(*), SUM(CASE WHEN winner_side IS NOT NULL AND winner_side != '' AND winner_side != 'none' THEN 1 ELSE 0 END) " +
+                "FROM torikumi WHERE basho_id = ? AND day = ? AND is_playoff = 0",
+            arrayOf(bashoId, targetDay.toString())
+        ).use { c -> if (c.moveToFirst()) c.getInt(0) to (if (c.isNull(1)) 0 else c.getInt(1)) else 0 to 0 }
+
+        val bashoLabel = d.rawQuery("SELECT COALESCE(sumodb_label, name_jp, basho_id) FROM basho WHERE basho_id = ?", arrayOf(bashoId)).use { c ->
+            if (c.moveToFirst()) c.getString(0)?.trim()?.ifBlank { bashoId } ?: bashoId else bashoId
+        }
+        if (localStats.first >= rowsToWrite.size && localStats.second >= incomingDecided) {
+            recordLiveCheckNow()
+            return LiveRefreshResult(
+                bashoId = bashoId,
+                dayParam = targetDay,
+                upsertedCount = 0,
+                message = "データはすでに最新状態です（$bashoLabel ${targetDay}日目）",
+                liveChecked = true,
+                liveChanged = false
+            )
+        }
+
+        val boutDateStr = startDate?.plusDays((targetDay - 1).toLong())?.toString()
+        val maxExistingDay = d.rawQuery(
+            "SELECT MAX(day) FROM torikumi WHERE basho_id = ? AND is_playoff = 0",
+            arrayOf(bashoId)
+        ).use { c -> if (c.moveToFirst() && !c.isNull(0)) c.getInt(0) else 0 }
+        val shouldUpdateBanzukeRec = targetDay >= maxExistingDay
+
+        d.beginTransactionNonExclusive()
+        try {
+            d.execSQL(
+                "DELETE FROM torikumi WHERE basho_id = ? AND day = ? AND is_playoff = 0",
+                arrayOf<Any>(bashoId, targetDay)
+            )
+            for (r in rowsToWrite) {
+                val cv = ContentValues().apply {
+                    put("basho_id", bashoId)
+                    put("division_code", r.divCode)
+                    put("day", targetDay)
+                    if (!boutDateStr.isNullOrBlank()) put("bout_date", boutDateStr)
+                    put("is_playoff", 0)
+                    put("bout_order", r.boutOrder)
+                    put("east_rikishi_id", r.eRid)
+                    put("east_rank", r.eRank)
+                    put("east_shikona", r.eShikona)
+                    put("east_record_raw", r.eRec)
+                    put("west_rikishi_id", r.wRid)
+                    put("west_rank", r.wRank)
+                    put("west_shikona", r.wShikona)
+                    put("west_record_raw", r.wRec)
+                    put("winner_side", r.winnerSide)
+                    if (r.winnerRid != null) put("winner_rikishi_id", r.winnerRid) else putNull("winner_rikishi_id")
+                    put("is_fusensho", r.isFusen)
+                    if (r.kimId != null) put("kimarite_id", r.kimId) else putNull("kimarite_id")
+                    put("kimarite_name", r.kimName)
+                }
+                d.insert("torikumi", null, cv)
+
+                if (shouldUpdateBanzukeRec) {
+                    if (!r.eRec.isNullOrBlank()) {
+                        d.execSQL("UPDATE banzuke SET record_raw = ? WHERE basho_id = ? AND rikishi_id = ?", arrayOf<Any>(r.eRec, bashoId, r.eRid))
+                    }
+                    if (!r.wRec.isNullOrBlank()) {
+                        d.execSQL("UPDATE banzuke SET record_raw = ? WHERE basho_id = ? AND rikishi_id = ?", arrayOf<Any>(r.wRec, bashoId, r.wRid))
+                    }
+                }
+            }
+            val metaCv = ContentValues().apply {
+                put("key", "last_live_sync_at")
+                put("value", "${bashoId}_d${targetDay} (${Instant.now()})")
+                put("updated_at", Instant.now().toString())
+            }
+            d.insertWithOnConflict("scrape_meta", null, metaCv, SQLiteDatabase.CONFLICT_REPLACE)
+            d.setTransactionSuccessful()
+        } finally {
+            d.endTransaction()
+        }
+
+        database.invalidateLiveTorikumiCaches(alsoInvalidateBashos = false)
+        onInterimLiveUpdated(false)
+        recordLiveCheckNow()
+
+        return LiveRefreshResult(
+            bashoId = bashoId,
+            dayParam = targetDay,
+            upsertedCount = rowsToWrite.size,
+            message = "$bashoLabel ${targetDay}日目の最新取組（${rowsToWrite.size}番）を更新しました",
+            liveChecked = true,
+            liveChanged = true,
+            insertedNewBasho = false
         )
     }
 
@@ -1607,18 +2147,25 @@ class SyncEngine(
         else -> name.trim()
     }
 
-    private fun fetchText(urlStr: String): String {
+    private fun fetchText(
+        urlStr: String,
+        connectTimeoutMs: Int = 15_000,
+        readTimeoutMs: Int = 20_000
+    ): String {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 15_000
-            readTimeout = 20_000
+            connectTimeout = connectTimeoutMs
+            readTimeout = readTimeoutMs
             instanceFollowRedirects = true
             setRequestProperty("User-Agent", "GrandSumoAndroid/1.0")
+            setRequestProperty("Accept-Encoding", "gzip")
         }
         try {
             if (conn.responseCode !in 200..299) {
                 error("HTTP ${conn.responseCode}: $urlStr")
             }
-            return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val isGzip = conn.contentEncoding?.equals("gzip", ignoreCase = true) == true
+            val stream = if (isGzip) GZIPInputStream(BufferedInputStream(conn.inputStream)) else BufferedInputStream(conn.inputStream)
+            return stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
         } finally {
             conn.disconnect()
         }

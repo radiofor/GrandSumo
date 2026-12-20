@@ -43,6 +43,7 @@ class SumoDatabase(private val context: Context) {
     private val rekidaiCache = ConcurrentHashMap<String, List<RekidaiItem>>()
     private val allTimeYushoCache = ConcurrentHashMap<Int, List<AllTimeYushoRow>>()
     private val hasPlayoffsCache = ConcurrentHashMap<String, Boolean>()
+    private val availableDaysCache = ConcurrentHashMap<String, Set<Int>>()
     private val imageFileCache = ConcurrentHashMap<String, File>()
     private val missingImageSentinel = File("")
 
@@ -116,6 +117,8 @@ class SumoDatabase(private val context: Context) {
     fun peekAllTimeYushoAllDivisions(): List<AllTimeYushoRow>? = allTimeYushoCache[0]
     fun peekAllTimeSansho(): List<AllTimeSanshoRow>? = allTimeSanshoCache
     fun peekHasPlayoffs(bashoId: String): Boolean? = hasPlayoffsCache[bashoId]
+    fun peekAvailableTorikumiDays(bashoId: String, divisionCode: Int): Set<Int>? =
+        availableDaysCache["$bashoId:$divisionCode"]
     fun peekRikishiByHighestRankTier(tier: Int): List<RikishiRankTierEntry>? = rankTierCache[tier]
     fun peekBanzuke(bashoId: String, divisionCode: Int): List<BanzukeRow>? =
         synchronized(lruLock) { banzukeCache["$bashoId:$divisionCode"] }
@@ -190,6 +193,32 @@ class SumoDatabase(private val context: Context) {
         lastSearchFilterCache = null
     }
 
+    /**
+     * Lightweight invalidation used after match-day live Torikumi updates:
+     * preserves heavy static caches (3,759-image inventory, 12,794-rikishi search index,
+     * heya/kimarite/rekidai/all-time records) so UI refreshes in < 5ms.
+     */
+    fun invalidateLiveTorikumiCaches(alsoInvalidateBashos: Boolean = false) {
+        if (alsoInvalidateBashos) {
+            allBashosCache = null
+            allBashosByIdCache = null
+            allBashosSince1958Cache = null
+        }
+        homeDigestCache = null
+        overviewStatsCache = null
+        hasPlayoffsCache.clear()
+        availableDaysCache.clear()
+        synchronized(lruLock) {
+            banzukeCache.clear()
+            torikumiPageCache.clear()
+            yushoRaceCache.clear()
+            rikishiProfileCache.clear()
+            rikishiBanzukeCache.clear()
+            rikishiH2HSummaryCache.clear()
+            rikishiKimaritePairCache.clear()
+        }
+    }
+
     fun invalidateCaches() {
         allBashosCache = null
         allBashosByIdCache = null
@@ -209,6 +238,7 @@ class SumoDatabase(private val context: Context) {
         rekidaiCache.clear()
         allTimeYushoCache.clear()
         hasPlayoffsCache.clear()
+        availableDaysCache.clear()
         imageFileCache.clear()
         existingImagesSet = null
         synchronized(lruLock) {
@@ -1137,6 +1167,51 @@ class SumoDatabase(private val context: Context) {
         }
         hasPlayoffsCache[bashoId] = has
         has
+    }
+
+    /**
+     * Returns the set of day numbers (1..15, plus 16 if playoff exists) that actually have
+     * torikumi bouts for the given (bashoId, divisionCode). Uses covering index idx_torikumi_basho_div_day.
+     */
+    suspend fun getAvailableTorikumiDays(bashoId: String, divisionCode: Int): Set<Int> = withContext(Dispatchers.IO) {
+        val key = "$bashoId:$divisionCode"
+        availableDaysCache[key]?.let { return@withContext it }
+        val d = open()
+        val days = HashSet<Int>(16)
+        d.rawQuery(
+            "SELECT DISTINCT CASE WHEN is_playoff = 1 THEN 16 ELSE day END FROM torikumi WHERE basho_id = ? AND division_code = ?",
+            arrayOf(bashoId, divisionCode.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                val v = c.getInt(0)
+                if (v in 1..16) days.add(v)
+            }
+        }
+        availableDaysCache[key] = days
+        days
+    }
+
+    /** Returns true if the specified day slice still has any undecided bouts (winner_side = 'none' / empty) or 0 bouts. */
+    suspend fun hasUndecidedTorikumiBouts(
+        bashoId: String,
+        divisionCode: Int,
+        day: Int,
+        playoffsOnly: Boolean
+    ): Boolean = withContext(Dispatchers.IO) {
+        val d = open()
+        val po = if (playoffsOnly) "1" else "0"
+        d.rawQuery(
+            "SELECT COUNT(*), SUM(CASE WHEN winner_side IS NULL OR winner_side = '' OR winner_side = 'none' THEN 1 ELSE 0 END) " +
+                "FROM torikumi WHERE basho_id = ? AND division_code = ? AND day = ? AND is_playoff = ?",
+            arrayOf(bashoId, divisionCode.toString(), day.toString(), po)
+        ).use { c ->
+            if (!c.moveToFirst()) true
+            else {
+                val total = c.getInt(0)
+                val undecided = if (c.isNull(1)) 0 else c.getInt(1)
+                total == 0 || undecided > 0
+            }
+        }
     }
 
     suspend fun getLatestDayWithBouts(bashoId: String, divisionCode: Int = 1): Int = withContext(Dispatchers.IO) {

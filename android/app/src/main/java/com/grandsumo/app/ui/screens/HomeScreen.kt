@@ -65,7 +65,7 @@ import java.util.Locale
 private val HOME_HERO_BRUSH = Brush.verticalGradient(listOf(SumoColors.Indigo, Color(0xFF1F335C)))
 private val AWARD_STRIP_REGEX = Regex("[優同準技殊敢\\s]+")
 private val HOME_SYNC_TIME_FMT: DateTimeFormatter =
-    DateTimeFormatter.ofPattern("MM/dd HH:mm", Locale.JAPAN)
+    DateTimeFormatter.ofPattern("yyyy/MM/dd HH:mm", Locale.JAPAN)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -532,13 +532,13 @@ private fun HomeSyncControls(app: GrandSumoApp) {
     }
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        horizontalArrangement = Arrangement.spacedBy(7.dp)
     ) {
         if (!lastSyncLabel.isNullOrBlank()) {
             Text(
                 text = lastSyncLabel,
-                color = Color.White.copy(alpha = 0.76f),
-                fontSize = 10.5.sp,
+                color = Color.White.copy(alpha = 0.78f),
+                fontSize = 10.sp,
                 fontWeight = FontWeight.Medium,
                 softWrap = false
             )

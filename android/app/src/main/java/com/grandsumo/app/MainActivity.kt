@@ -363,7 +363,8 @@ class MainActivity : ComponentActivity() {
                                                     onOpenRikishi = { push(AppRoute.Rikishi(it)) },
                                                     onOpenRikishiBasho = { rid, bid -> push(AppRoute.RikishiBasho(rid, bid)) },
                                                     onOpenOpponent = { r1, r2 -> push(AppRoute.RikishiOpponent(r1, r2)) },
-                                                    onOpenBanzuke = { push(AppRoute.Banzuke(it)) }
+                                                    onOpenBanzuke = { push(AppRoute.Banzuke(it)) },
+                                                    onRefreshLive = { app.runFastLiveRefresh() }
                                                 )
                                                 is AppRoute.Rikishi -> RikishiDetailScreen(
                                                     db = database,

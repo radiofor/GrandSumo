@@ -95,8 +95,12 @@ class GrandSumoApp : Application() {
         database.trimMemoryCaches()
     }
 
-    fun notifyDataUpdated(alsoClearImages: Boolean = false) {
-        database.invalidateCaches()
+    fun notifyDataUpdated(alsoClearImages: Boolean = false, liveTorikumiOnly: Boolean = false, alsoInvalidateBashos: Boolean = false) {
+        if (liveTorikumiOnly && !alsoClearImages) {
+            database.invalidateLiveTorikumiCaches(alsoInvalidateBashos = alsoInvalidateBashos)
+        } else {
+            database.invalidateCaches()
+        }
         if (alsoClearImages) {
             clearLocalBitmapCache()
             _imageReloadTick.value += 1
@@ -118,38 +122,105 @@ class GrandSumoApp : Application() {
 
     fun startUnifiedRefresh() {
         if (!syncInFlight.compareAndSet(false, true)) return
+        appScope.launch {
+            runRefreshLocked(
+                forceLiveCheck = true,
+                allowGitHubCooldown = true,
+                showErrors = true
+            )
+        }
+    }
+
+    /**
+     * Fast live refresh intended for Torikumi Pull-to-Refresh:
+     * suspends until completion so PullToRefreshBox stops spinning at the exact finish time.
+     */
+    suspend fun runFastLiveRefresh() {
+        if (!syncInFlight.compareAndSet(false, true)) return
+        runRefreshLocked(
+            forceLiveCheck = true,
+            allowGitHubCooldown = true,
+            showErrors = true
+        )
+    }
+
+    /**
+     * Runs once per cold launch in the background:
+     *  1. Checks & applies GitHub incremental patches (parallel with SumoDB when both due)
+     *  2. Checks SumoDB live match-day results (smart-cooldown gated)
+     *  3. Updates the Home header last-sync timestamp without shifting layout or showing modal popups.
+     */
+    fun startLaunchAutoSyncIfNeeded() {
+        if (!launchSyncTriggered.compareAndSet(false, true)) return
+        appScope.launch {
+            delay(600L)
+            if (!syncInFlight.compareAndSet(false, true)) return@launch
+            runRefreshLocked(
+                forceLiveCheck = false,
+                allowGitHubCooldown = false,
+                showErrors = false
+            )
+        }
+    }
+
+    private suspend fun runRefreshLocked(
+        forceLiveCheck: Boolean,
+        allowGitHubCooldown: Boolean,
+        showErrors: Boolean
+    ) {
         _syncState.value = _syncState.value.copy(
             progress = SyncProgress(true, "最新データを確認中..."),
-            statusToast = null
+            statusToast = if (showErrors) null else _syncState.value.statusToast
         )
-        appScope.launch {
-            try {
-                val res = syncEngine.syncAllLatest(forceLiveCheck = true) { p ->
+        var interimNotified = false
+        try {
+            val res = syncEngine.syncAllLatest(
+                forceLiveCheck = forceLiveCheck,
+                allowGitHubCooldown = allowGitHubCooldown,
+                onProgress = { p ->
                     _syncState.value = _syncState.value.copy(progress = p)
-                }
-                res.onSuccess { live ->
-                    val syncedAt = syncEngine.getLastSyncCompletedEpochMs()
-                    val jump = live.bashoId.takeIf { it.isNotBlank() }?.let { it to live.dayParam }
-                    if (live.changed) {
-                        notifyDataUpdated(alsoClearImages = live.patchAppliedCount > 0)
-                        _syncState.value = SyncUiState(
-                            progress = SyncProgress(),
-                            lastSyncEpochMs = syncedAt,
-                            statusToast = SyncStatusToastData(
-                                id = System.currentTimeMillis(),
-                                message = live.message,
-                                isError = false,
-                                jumpTarget = jump
-                            )
-                        )
-                    } else {
-                        _syncState.value = SyncUiState(
-                            progress = SyncProgress(),
-                            lastSyncEpochMs = syncedAt,
-                            statusToast = null
+                },
+                onInterimLiveUpdated = { insertedNewBasho ->
+                    interimNotified = true
+                    appScope.launch {
+                        notifyDataUpdated(
+                            alsoClearImages = false,
+                            liveTorikumiOnly = true,
+                            alsoInvalidateBashos = insertedNewBasho
                         )
                     }
-                }.onFailure { err ->
+                }
+            )
+            res.onSuccess { live ->
+                val syncedAt = syncEngine.getLastSyncCompletedEpochMs()
+                val jump = live.bashoId.takeIf { it.isNotBlank() }?.let { it to live.dayParam }
+                if (live.changed) {
+                    val hasPatches = live.patchAppliedCount > 0
+                    if (hasPatches || !interimNotified || live.upsertedCount > 0) {
+                        notifyDataUpdated(
+                            alsoClearImages = hasPatches,
+                            liveTorikumiOnly = !hasPatches,
+                            alsoInvalidateBashos = live.insertedNewBasho
+                        )
+                    }
+                    _syncState.value = SyncUiState(
+                        progress = SyncProgress(),
+                        lastSyncEpochMs = syncedAt,
+                        statusToast = SyncStatusToastData(
+                            id = System.currentTimeMillis(),
+                            message = live.message,
+                            isError = false,
+                            jumpTarget = jump
+                        )
+                    )
+                } else {
+                    _syncState.value = _syncState.value.copy(
+                        progress = SyncProgress(),
+                        lastSyncEpochMs = syncedAt
+                    )
+                }
+            }.onFailure { err ->
+                if (showErrors) {
                     _syncState.value = _syncState.value.copy(
                         progress = SyncProgress(),
                         statusToast = SyncStatusToastData(
@@ -159,59 +230,10 @@ class GrandSumoApp : Application() {
                         )
                     )
                 }
-            } finally {
-                _syncState.value = _syncState.value.copy(progress = SyncProgress())
-                syncInFlight.set(false)
             }
-        }
-    }
-
-    /**
-     * Runs once per cold launch in the background:
-     *  1. Checks & applies GitHub incremental patches (or base DB upgrade if far behind)
-     *  2. Checks SumoDB live match-day results (smart-cooldown gated)
-     *  3. Updates the Home header last-sync timestamp without shifting layout or showing modal popups.
-     */
-    fun startLaunchAutoSyncIfNeeded() {
-        if (!launchSyncTriggered.compareAndSet(false, true)) return
-        appScope.launch {
-            delay(600L)
-            if (!syncInFlight.compareAndSet(false, true)) return@launch
-            _syncState.value = _syncState.value.copy(
-                progress = SyncProgress(true, "最新データを確認中...")
-            )
-            try {
-                val res = syncEngine.syncAllLatest(forceLiveCheck = false) { p ->
-                    _syncState.value = _syncState.value.copy(progress = p)
-                }
-                res.onSuccess { live ->
-                    val syncedAt = syncEngine.getLastSyncCompletedEpochMs()
-                    val jump = live.bashoId.takeIf { it.isNotBlank() }?.let { it to live.dayParam }
-                    if (live.changed) {
-                        notifyDataUpdated(alsoClearImages = live.patchAppliedCount > 0)
-                        _syncState.value = SyncUiState(
-                            progress = SyncProgress(),
-                            lastSyncEpochMs = syncedAt,
-                            statusToast = SyncStatusToastData(
-                                id = System.currentTimeMillis(),
-                                message = live.message,
-                                isError = false,
-                                jumpTarget = jump
-                            )
-                        )
-                    } else {
-                        _syncState.value = _syncState.value.copy(
-                            progress = SyncProgress(),
-                            lastSyncEpochMs = syncedAt
-                        )
-                    }
-                }.onFailure {
-                    // Fail silently during background launch so offline reading is undisturbed
-                }
-            } finally {
-                _syncState.value = _syncState.value.copy(progress = SyncProgress())
-                syncInFlight.set(false)
-            }
+        } finally {
+            _syncState.value = _syncState.value.copy(progress = SyncProgress())
+            syncInFlight.set(false)
         }
     }
 }
