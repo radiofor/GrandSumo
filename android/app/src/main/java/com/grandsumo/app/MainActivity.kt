@@ -418,7 +418,6 @@ class MainActivity : ComponentActivity() {
                                                 is AppRoute.DataSync -> DataSyncScreen(
                                                     app = app,
                                                     db = database,
-                                                    syncEngine = syncEngine,
                                                     onBack = pop
                                                 )
                                             }

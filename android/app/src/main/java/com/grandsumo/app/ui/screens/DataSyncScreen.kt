@@ -1,10 +1,8 @@
 package com.grandsumo.app.ui.screens
 
-import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -16,14 +14,10 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -37,12 +31,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grandsumo.app.GrandSumoApp
 import com.grandsumo.app.data.SumoDatabase
-import com.grandsumo.app.data.SyncEngine
 import com.grandsumo.app.ui.components.InfoKeyValueRow
 import com.grandsumo.app.ui.components.LocalSumoNavigator
 import com.grandsumo.app.ui.components.SectionBanner
@@ -51,15 +43,48 @@ import com.grandsumo.app.ui.components.formatBashoIdJp
 import com.grandsumo.app.ui.theme.LocalDataRevision
 import com.grandsumo.app.ui.theme.LocalImageReloadTick
 import com.grandsumo.app.ui.theme.SumoColors
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-private val VALID_BASHO_INPUT_REGEX = Regex("^\\d{4}(0[1-9]|1[0-2])$")
+private val LIVE_SYNC_REGEX = Regex("^(\\d{6})_d(\\d+)\\s*\\(([^)]+)\\)$")
+private val LOCAL_TIME_FORMATTER: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("yyyy/MM/dd HH:mm", Locale.JAPAN)
+
+private data class FormattedSyncInfo(
+    val updatedAtText: String,
+    val detailText: String
+)
+
+private fun parseReadableSyncInfo(lastLiveSyncAt: String?, lastPatchId: String?): FormattedSyncInfo {
+    val rawLive = lastLiveSyncAt?.trim().orEmpty()
+    val match = LIVE_SYNC_REGEX.matchEntire(rawLive)
+    if (match != null) {
+        val bashoId = match.groupValues[1]
+        val day = match.groupValues[2].toIntOrNull()
+        val iso = match.groupValues[3]
+        val timeText = runCatching {
+            Instant.parse(iso).atZone(ZoneId.systemDefault()).format(LOCAL_TIME_FORMATTER)
+        }.getOrElse { iso }
+        val dayLabel = when {
+            day == 16 -> "優勝決定戦"
+            day != null && day in 1..15 -> "${day}日目"
+            else -> ""
+        }
+        val detail = listOf(formatBashoIdJp(bashoId), dayLabel).filter { it.isNotBlank() }.joinToString(" ")
+        return FormattedSyncInfo(updatedAtText = timeText, detailText = detail)
+    }
+    if (!lastPatchId.isNullOrBlank()) {
+        return FormattedSyncInfo(updatedAtText = "適用済み", detailText = lastPatchId)
+    }
+    return FormattedSyncInfo(updatedAtText = "未更新", detailText = "初期収録データ")
+}
 
 @Composable
 fun DataSyncScreen(
     app: GrandSumoApp,
     db: SumoDatabase,
-    syncEngine: SyncEngine,
     onBack: () -> Unit
 ) {
     val nav = LocalSumoNavigator.current
@@ -69,41 +94,21 @@ fun DataSyncScreen(
     val progress = syncState.progress
 
     var stats by remember { mutableStateOf(db.peekOverviewStats()) }
-    var urlInput by remember { mutableStateOf(syncEngine.baseUrl) }
-    var autoCheck by remember { mutableStateOf(syncEngine.autoCheckOnLaunch) }
-    var liveBashoInput by remember { mutableStateOf(stats?.latestBashoId ?: "") }
-    var liveDayInput by remember { mutableStateOf("15") }
 
     LaunchedEffect(dataRevision, imageReloadTick) {
-        val st = db.getOverviewStats(forceRefresh = true)
-        stats = st
-        if (liveBashoInput.isBlank() && !st.latestBashoId.isNullOrBlank()) {
-            liveBashoInput = st.latestBashoId
-        }
+        stats = db.getOverviewStats(forceRefresh = true)
     }
 
-    val dbPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-        if (uri != null && !progress.busy) {
-            app.startLocalDbImport(uri)
-        }
+    val syncInfo = remember(stats?.lastLiveSyncAt, stats?.lastPatchId) {
+        parseReadableSyncInfo(stats?.lastLiveSyncAt, stats?.lastPatchId)
     }
-
-    val zipPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-        if (uri != null && !progress.busy) {
-            app.startLocalImagesImport(uri)
-        }
-    }
-
-    val isBashoValid = VALID_BASHO_INPUT_REGEX.matches(liveBashoInput.trim())
-    val dayInt = liveDayInput.trim().toIntOrNull()
-    val isDayValid = dayInt != null && dayInt in 1..16
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(SumoColors.Page)
     ) {
-        SumoTopBar(title = "データ同期・更新管理", onBack = onBack)
+        SumoTopBar(title = "データ更新・収録状況", onBack = onBack)
 
         Column(
             modifier = Modifier
@@ -112,56 +117,116 @@ fun DataSyncScreen(
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            if (progress.busy) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(SumoColors.IndigoSoft)
-                        .border(1.dp, SumoColors.Indigo.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        progress.message.ifBlank { "同期処理を実行中..." },
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = SumoColors.Indigo
-                    )
-                    val f = progress.fraction
-                    if (f != null) {
-                        LinearProgressIndicator(
-                            progress = { f.coerceIn(0f, 1f) },
-                            color = SumoColors.Indigo,
-                            trackColor = SumoColors.CardBg,
-                            modifier = Modifier.fillMaxWidth()
+            SectionBanner("最新データ取得")
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(SumoColors.CardBg)
+                    .border(0.8.dp, SumoColors.TableBorder, RoundedCornerShape(12.dp))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    "番付・取組・力士データを最新状態に更新します。",
+                    fontSize = 13.sp,
+                    color = SumoColors.MutedText
+                )
+
+                if (progress.busy) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(SumoColors.IndigoSoft)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            progress.message.ifBlank { "最新データを確認中..." },
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = SumoColors.Indigo
                         )
-                    } else {
-                        LinearProgressIndicator(
-                            color = SumoColors.Indigo,
-                            trackColor = SumoColors.CardBg,
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                        val f = progress.fraction
+                        if (f != null) {
+                            LinearProgressIndicator(
+                                progress = { f.coerceIn(0f, 1f) },
+                                color = SumoColors.Indigo,
+                                trackColor = SumoColors.CardBg,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                color = SumoColors.Indigo,
+                                trackColor = SumoColors.CardBg,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
                     }
                 }
-            }
-            if (!syncState.bannerMessage.isNullOrBlank()) {
-                val isErr = syncState.bannerError
-                Text(
-                    text = syncState.bannerMessage!!,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = if (isErr) SumoColors.RankDown else SumoColors.RefreshGreen,
+
+                val bannerMsg = syncState.bannerMessage
+                if (!bannerMsg.isNullOrBlank()) {
+                    val isErr = syncState.bannerError
+                    val jumpTarget = syncState.latestJumpTarget
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (isErr) SumoColors.CrimsonSoft else SumoColors.RankUpSoft)
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = bannerMsg,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isErr) SumoColors.RankDown else SumoColors.RefreshGreen,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (!isErr && jumpTarget != null) {
+                            Text(
+                                text = "取組を見る",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = SumoColors.Indigo,
+                                modifier = Modifier
+                                    .padding(start = 8.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(SumoColors.CardBg)
+                                    .border(0.8.dp, SumoColors.Indigo.copy(alpha = 0.25f), RoundedCornerShape(6.dp))
+                                    .clickable {
+                                        app.dismissBanner()
+                                        nav.openTorikumi(jumpTarget.first, 1, jumpTarget.second)
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+
+                Button(
+                    enabled = !progress.busy,
+                    onClick = { app.startUnifiedRefresh() },
+                    colors = ButtonDefaults.buttonColors(containerColor = SumoColors.Indigo),
+                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (isErr) SumoColors.CrimsonSoft else SumoColors.RankUpSoft)
-                        .padding(horizontal = 12.dp, vertical = 8.dp)
-                )
+                        .heightIn(min = 46.dp)
+                ) {
+                    Text(
+                        text = if (progress.busy) "更新中..." else "最新データを取得",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                }
             }
 
             stats?.let { st ->
-                SectionBanner("ローカルデータベース状況")
+                SectionBanner("収録データ状況")
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -180,155 +245,18 @@ fun DataSyncScreen(
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         InfoKeyValueRow(
                             key = "最新収録場所",
-                            value = st.latestBashoId?.let { "${formatBashoIdJp(it)}（$it）" },
+                            value = st.latestBashoId?.let { formatBashoIdJp(it) },
                             onClick = st.latestBashoId?.let { bid -> { nav.openBanzuke(bid) } }
                         )
+                        InfoKeyValueRow("最終更新日時", syncInfo.updatedAtText)
+                        InfoKeyValueRow("最終反映内容", syncInfo.detailText)
                         InfoKeyValueRow("データ容量", String.format(Locale.US, "%.2f MB", st.dbSizeMb))
-                        InfoKeyValueRow("ローカル画像", "${String.format(Locale.US, "%,d", st.imageFileCount)} ファイル")
-                        InfoKeyValueRow("最終増分パッチ", st.lastPatchId ?: "未適用（初期データ）")
-                        InfoKeyValueRow("最終取組同期", st.lastLiveSyncAt ?: "なし")
+                        InfoKeyValueRow("収録画像", "${String.format(Locale.US, "%,d", st.imageFileCount)} 枚")
                     }
                 }
             }
 
-            // Layer A Controls
-            SectionBanner("方式A：クラウド増分パッチ（起動時自動確認）")
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(SumoColors.CardBg, RoundedCornerShape(10.dp))
-                    .border(1.dp, SumoColors.TableBorder, RoundedCornerShape(10.dp))
-                    .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        "アプリ起動時に増分パッチを自動確認",
-                        fontSize = 13.sp,
-                        color = SumoColors.Text,
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(end = 8.dp)
-                    )
-                    Switch(
-                        checked = autoCheck,
-                        onCheckedChange = {
-                            autoCheck = it
-                            syncEngine.autoCheckOnLaunch = it
-                        }
-                    )
-                }
-                OutlinedTextField(
-                    value = urlInput,
-                    onValueChange = { urlInput = it },
-                    label = { Text("配信ベースURL（自動更新用）") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    Button(
-                        enabled = !progress.busy,
-                        onClick = {
-                            syncEngine.baseUrl = urlInput
-                            app.startCloudPatchCheck(silentIfNoChange = false)
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = SumoColors.Indigo),
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 42.dp)
-                    ) {
-                        Text("今すぐ増分パッチ確認", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1)
-                    }
-                    OutlinedButton(
-                        enabled = !progress.busy && urlInput.isNotBlank(),
-                        onClick = {
-                            syncEngine.baseUrl = urlInput
-                            app.startBaseDownload(includeImages = false)
-                        },
-                        modifier = Modifier
-                            .weight(0.75f)
-                            .heightIn(min = 42.dp)
-                    ) {
-                        Text("全量再取得", fontSize = 12.sp, maxLines = 1)
-                    }
-                }
-            }
-
-            // Layer B Controls
-            SectionBanner("方式B：指定場所・日別の即時取組同期")
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(SumoColors.CardBg, RoundedCornerShape(10.dp))
-                    .border(1.dp, SumoColors.TableBorder, RoundedCornerShape(10.dp))
-                    .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    "本場所の取組終了直後に指定日の全6段取組を取得し、ローカルへ即時反映します（優勝争いも自動再計算されます）。",
-                    fontSize = 12.sp,
-                    color = SumoColors.MutedText
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedTextField(
-                        value = liveBashoInput,
-                        onValueChange = { s -> liveBashoInput = s.filter { it.isDigit() }.take(6) },
-                        label = { Text("場所（例: 202611）") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        isError = liveBashoInput.isNotEmpty() && !isBashoValid,
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedTextField(
-                        value = liveDayInput,
-                        onValueChange = { s -> liveDayInput = s.filter { it.isDigit() }.take(2) },
-                        label = { Text("日目（1〜15・16=決）") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        isError = liveDayInput.isNotEmpty() && !isDayValid,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                Button(
-                    enabled = !progress.busy && isBashoValid && isDayValid,
-                    onClick = {
-                        app.startDayLiveRefresh(liveBashoInput.trim(), dayInt ?: 15)
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = SumoColors.RefreshGreen),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 42.dp)
-                ) {
-                    Text("指定日の最新取組を同期", fontWeight = FontWeight.Bold, color = Color.White)
-                }
-            }
-
-            SectionBanner("ローカル手動取込")
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                OutlinedButton(
-                    enabled = !progress.busy,
-                    onClick = { dbPicker.launch(arrayOf("*/*")) },
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 42.dp)
-                ) {
-                    Text("データベース取込", fontSize = 12.sp, maxLines = 1)
-                }
-                OutlinedButton(
-                    enabled = !progress.busy,
-                    onClick = { zipPicker.launch(arrayOf("application/zip", "*/*")) },
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 42.dp)
-                ) {
-                    Text("画像パック取込", fontSize = 12.sp, maxLines = 1)
-                }
-            }
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(20.dp))
         }
     }
 }
