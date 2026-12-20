@@ -457,7 +457,7 @@ fun SumoSearchField(
         onValueChange = onValueChange,
         singleLine = true,
         shape = RoundedCornerShape(12.dp),
-        placeholder = { Text(placeholder, fontSize = 13.sp, color = SumoColors.MutedText) },
+        placeholder = { Text(placeholder, fontSize = 13.sp, color = SumoColors.MutedText, maxLines = 1) },
         trailingIcon = {
             if (value.isNotEmpty()) {
                 Box(

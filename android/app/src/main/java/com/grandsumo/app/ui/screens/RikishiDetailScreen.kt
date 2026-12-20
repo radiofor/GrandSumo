@@ -928,7 +928,7 @@ private fun ProfileH2HTab(
 ) {
     val nav = LocalSumoNavigator.current
     var query by rememberSaveable(rikishiId) { mutableStateOf("") }
-    var sortMode by rememberSaveable(rikishiId) { mutableIntStateOf(0) } // 0=対戦数順, 1=最新順, 2=勝ち数順
+    var sortMode by rememberSaveable(rikishiId) { mutableIntStateOf(0) } // 0=対戦回数順, 1=最近対戦順, 2=勝ち数順, 3=名前順
 
     val (winOpps, loseOpps, evenOpps) = remember(list) {
         var w = 0; var l = 0; var e = 0
@@ -947,6 +947,7 @@ private fun ProfileH2HTab(
         val qNoSuffix = q.removeSuffix("部屋")
         val base = if (q.isEmpty()) list else list.filter {
             it.opponentShikona.contains(q, ignoreCase = true) ||
+                (it.opponentKana?.contains(q, ignoreCase = true) == true) ||
                 (it.opponentHighestRank?.contains(q, ignoreCase = true) == true) ||
                 (it.opponentHeyaName?.contains(qNoSuffix, ignoreCase = true) == true) ||
                 (formatHeyaName(it.opponentHeyaName)?.contains(q, ignoreCase = true) == true)
@@ -954,6 +955,17 @@ private fun ProfileH2HTab(
         when (sortMode) {
             1 -> base.sortedByDescending { it.lastBashoId }
             2 -> base.sortedWith(compareByDescending<H2HOpponentSummary> { it.wins }.thenByDescending { it.totalBouts })
+            3 -> {
+                val collator = java.text.Collator.getInstance(Locale.JAPAN)
+                base.sortedWith(
+                    Comparator<H2HOpponentSummary> { a, b ->
+                        val keyA = a.opponentKana?.takeIf { it.isNotBlank() } ?: a.opponentShikona
+                        val keyB = b.opponentKana?.takeIf { it.isNotBlank() } ?: b.opponentShikona
+                        val c = collator.compare(keyA, keyB)
+                        if (c != 0) c else collator.compare(a.opponentShikona, b.opponentShikona)
+                    }
+                )
+            }
             else -> base
         }
     }
@@ -969,15 +981,15 @@ private fun ProfileH2HTab(
                 SumoSearchField(
                     value = query,
                     onValueChange = { query = it },
-                    placeholder = "相手四股名・部屋で絞り込み（例: 豊昇龍 / 伊勢ヶ濱）",
+                    placeholder = "相手名・部屋で絞り込み",
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 4.dp)
                 )
                 SegmentedTabGrid(
-                    items = listOf(0 to "対戦数順", 1 to "最新対戦順", 2 to "勝ち数順"),
+                    items = listOf(0 to "対戦回数順", 1 to "最近対戦順", 2 to "勝ち数順", 3 to "名前順"),
                     selected = sortMode,
-                    columnsPerRow = 3,
+                    columnsPerRow = 4,
                     useGoldActive = true,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                     onSelect = { sortMode = it }

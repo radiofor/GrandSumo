@@ -220,7 +220,7 @@ fun SearchScreen(
             SumoSearchField(
                 value = query,
                 onValueChange = { query = it },
-                placeholder = "例：大の里 / 白鵬 / はくほう / 秋田市 / 日大",
+                placeholder = "四股名・かな・出身地・大学で検索",
                 modifier = Modifier.fillMaxWidth()
             )
 

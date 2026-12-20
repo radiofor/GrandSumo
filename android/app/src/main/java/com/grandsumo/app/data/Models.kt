@@ -266,6 +266,7 @@ data class RelatedRikishiItem(
 data class H2HOpponentSummary(
     val opponentId: Int,
     val opponentShikona: String,
+    val opponentKana: String? = null,
     val opponentHighestRank: String?,
     val opponentHeyaName: String? = null,
     val opponentThumbPath: String? = null,

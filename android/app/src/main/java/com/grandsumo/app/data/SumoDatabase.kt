@@ -1417,6 +1417,7 @@ class SumoDatabase(private val context: Context) {
             """
             SELECT opp_id,
                    COALESCE(r.shikona, '不明') AS opp_name,
+                   r.shikona_kana AS opp_kana,
                    COALESCE(r.highest_rank_sumodb, r.highest_rank) AS hr,
                    r.heya_name,
                    COALESCE(r.thumb_local_path, r.photo_local_path, r.sumodb_photo_local_path) AS img,
@@ -1446,13 +1447,14 @@ class SumoDatabase(private val context: Context) {
                     H2HOpponentSummary(
                         opponentId = c.getInt(0),
                         opponentShikona = c.getString(1) ?: "",
+                        opponentKana = c.str("opp_kana"),
                         opponentHighestRank = c.str("hr"),
                         opponentHeyaName = c.str("heya_name"),
                         opponentThumbPath = c.str("img"),
-                        wins = c.getInt(5),
-                        losses = c.getInt(6),
-                        totalBouts = c.getInt(7),
-                        lastBashoId = c.getString(8) ?: ""
+                        wins = c.getInt(6),
+                        losses = c.getInt(7),
+                        totalBouts = c.getInt(8),
+                        lastBashoId = c.getString(9) ?: ""
                     )
                 )
             }

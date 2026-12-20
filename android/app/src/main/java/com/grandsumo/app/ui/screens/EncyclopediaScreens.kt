@@ -118,7 +118,7 @@ fun KimariteListScreen(
         SumoSearchField(
             value = query,
             onValueChange = { query = it },
-            placeholder = "技名・かなで検索（例: 寄り切り / うっちゃり）",
+            placeholder = "技名・かなで検索",
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 6.dp)
@@ -1083,7 +1083,7 @@ fun YushoSanshoScreen(
         SumoSearchField(
             value = searchQuery,
             onValueChange = { searchQuery = it },
-            placeholder = "力士名・場所名で絞り込み（例: 白鵬 / 令和8）",
+            placeholder = "力士名・場所名で絞り込み",
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 6.dp)
