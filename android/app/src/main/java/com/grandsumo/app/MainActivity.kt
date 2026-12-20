@@ -416,7 +416,6 @@ class MainActivity : ComponentActivity() {
                                                     onOpenRikishi = { push(AppRoute.Rikishi(it)) }
                                                 )
                                                 is AppRoute.DataSync -> DataSyncScreen(
-                                                    app = app,
                                                     db = database,
                                                     onBack = pop
                                                 )

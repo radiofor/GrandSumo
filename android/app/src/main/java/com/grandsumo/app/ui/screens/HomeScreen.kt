@@ -444,7 +444,7 @@ fun HomeScreen(
                     }
                     Row(modifier = rowModifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         ModernMenuCard("技", "決まり手", "公式図鑑・解説", Color(0xFF6B46C1), Modifier.weight(1f).then(cardFill), onOpenKimariteList)
-                        ModernMenuCard("更", "データ同期", "自動更新・管理", SumoColors.RefreshGreen, Modifier.weight(1f).then(cardFill), onOpenDataSync)
+                        ModernMenuCard("庫", "収録データ", "件数・更新履歴", SumoColors.RefreshGreen, Modifier.weight(1f).then(cardFill), onOpenDataSync)
                     }
                 }
             }
