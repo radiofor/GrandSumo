@@ -788,9 +788,10 @@ fun TorikumiBoutRow(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = if (h2h.total > 0) "対戦 ${h2h.winsFirst}-${h2h.winsSecond}" else "対戦 0-0",
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
+                        text = if (h2h.total > 0) "${h2h.winsFirst}-${h2h.winsSecond}" else "0-0",
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 0.5.sp,
                         color = SumoColors.Link,
                         maxLines = 1,
                         softWrap = false
