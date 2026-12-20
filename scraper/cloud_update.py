@@ -974,10 +974,19 @@ def main() -> None:
         mf_path = release_dir / "manifest.json"
         mf = json.loads(mf_path.read_text(encoding="utf-8")) if mf_path.exists() else {}
         baked_patch_id = mf.get("latest_patch_id")
-        if baked_patch_id:
-            # Stamp all manifest patches up to baked_patch_id inside the base DB so fresh downloads don't re-apply them!
-            conn_stamp = sqlite3.connect(str(release_db))
-            with conn_stamp:
+        conn_stamp = sqlite3.connect(str(release_db))
+        with conn_stamp:
+            conn_stamp.execute(
+                "CREATE INDEX IF NOT EXISTS idx_torikumi_kimarite_rec ON torikumi(kimarite_name, basho_id DESC, is_playoff DESC, day DESC)"
+            )
+            conn_stamp.execute(
+                "CREATE INDEX IF NOT EXISTS idx_torikumi_basho_playoff_day ON torikumi(basho_id, is_playoff, day, division_code)"
+            )
+            conn_stamp.execute(
+                "CREATE INDEX IF NOT EXISTS idx_all_time_yusho_div_basho ON all_time_yusho(division_code, basho_id DESC)"
+            )
+            if baked_patch_id:
+                # Stamp all manifest patches up to baked_patch_id inside the base DB so fresh downloads don't re-apply them!
                 now_ts = now_iso()
                 for pe in (mf.get("patches") or []):
                     pid = pe.get("patch_id")
@@ -990,7 +999,7 @@ def main() -> None:
                     )
                     if pid == baked_patch_id:
                         break
-            conn_stamp.close()
+        conn_stamp.close()
 
         gz_out = release_dir / "sumo_release.db.gz"
         compress_db_gz(release_db, gz_out)

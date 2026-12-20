@@ -83,87 +83,225 @@ class SyncEngine(
     val autoCheckOnLaunch: Boolean = true
 
     // =========================================================================
-    // 0. Zero-Config First-Launch Auto-Unpack from APK assets/
+    // 0. Zero-Config First-Launch Bootstrap (Cloud Download or Bundled Assets)
     // =========================================================================
 
     /**
-     * Unpacks bundled sumo_release.db.bin (gzipped SQLite) into filesDir/data/sumo_release.db
-     * on first launch (~1.5s) so the user enters the app immediately with zero setup UI.
+     * Prepares the local SQLite database on first launch:
+     *  - If bundled assets exist, unpacks them locally.
+     *  - Otherwise (Lightweight APK), downloads sumo_release.db.gz from GitHub Release
+     *    (`data-latest`) with SHA-256 verification and live MB progress.
      */
-    suspend fun unpackBundledDatabase(onProgress: (SyncProgress) -> Unit): Result<Unit> =
+    suspend fun initializeDatabase(onProgress: (SyncProgress) -> Unit): Result<Unit> =
         withContext(Dispatchers.IO) {
             writeMutex.withLock {
                 runCatching {
                     if (database.isReady()) return@runCatching
-                    onProgress(SyncProgress(true, "データを準備しています...", 0.15f))
                     database.dataRootDir.mkdirs()
                     val tmpFile = File(database.dataRootDir, "sumo_release.db.tmp")
+                    val gzFile = File(database.dataRootDir, "sumo_release.db.gz.dl")
                     try {
                         if (tmpFile.exists()) tmpFile.delete()
+                        if (gzFile.exists()) gzFile.delete()
 
                         val assetList = context.assets.list("") ?: emptyArray()
-                        val assetName = when {
+                        val bundledName = when {
                             "sumo_release.db.bin" in assetList -> "sumo_release.db.bin"
                             "sumo_release.db" in assetList -> "sumo_release.db"
-                            else -> error("同梱データが見つかりません")
+                            else -> null
                         }
 
-                        context.assets.open(assetName).use { raw ->
-                            BufferedInputStream(raw, 128 * 1024).use { bis ->
-                                bis.mark(4)
-                                val b0 = bis.read()
-                                val b1 = bis.read()
-                                bis.reset()
-                                val isGzip = (b0 == 0x1F && b1 == 0x8B)
-                                val src: InputStream = if (isGzip) GZIPInputStream(bis, 128 * 1024) else bis
-                                src.use { stream ->
-                                    BufferedOutputStream(FileOutputStream(tmpFile), 128 * 1024).use { out ->
-                                        val buf = ByteArray(128 * 1024)
-                                        var written = 0L
-                                        val estTotal = 319L * 1024 * 1024
-                                        while (true) {
-                                            val n = stream.read(buf)
-                                            if (n <= 0) break
-                                            out.write(buf, 0, n)
-                                            written += n
-                                            if (written % (16L * 1024 * 1024) < buf.size) {
-                                                val frac = (0.15f + 0.80f * (written.toFloat() / estTotal)).coerceAtMost(0.95f)
-                                                onProgress(SyncProgress(true, "データを準備しています...", frac))
-                                            }
-                                        }
-                                    }
-                                }
+                        if (bundledName != null) {
+                            onProgress(SyncProgress(true, "データを準備しています...", 0.15f))
+                            context.assets.open(bundledName).use { raw ->
+                                unpackStreamToTempDb(raw, tmpFile, 0.15f, 0.95f, 320L * 1024 * 1024, onProgress)
                             }
+                            swapDatabaseFile(tmpFile)
+                            onProgress(SyncProgress(false, "", 1f))
+                            return@runCatching
+                        }
+
+                        // Lightweight APK: download base DB from GitHub Release data-latest
+                        onProgress(SyncProgress(true, "データベース情報を確認中...", 0.03f))
+                        val mf = JSONObject(fetchText("$baseUrl/manifest.json"))
+                        val artifacts = mf.optJSONObject("artifacts")
+                        val gzMeta = artifacts?.optJSONObject("sumo_release.db.gz")
+                        val dbMeta = artifacts?.optJSONObject("sumo_release.db")
+                        val expectedGzSha = gzMeta?.optString("sha256", "")?.ifBlank { null }
+                        val manifestGzBytes = gzMeta?.optLong("size_bytes", 0L) ?: 0L
+                        val estUncompressedBytes = (dbMeta?.optLong("size_bytes", 0L) ?: 0L)
+                            .takeIf { it > 0L } ?: (320L * 1024 * 1024)
+
+                        val actualGzSha = downloadFile("$baseUrl/sumo_release.db.gz", gzFile) { done, tot ->
+                            val totalBytes = if (tot > 0L) tot else manifestGzBytes
+                            val frac = if (totalBytes > 0L) {
+                                (0.05f + 0.72f * (done.toFloat() / totalBytes.toFloat())).coerceIn(0.05f, 0.77f)
+                            } else {
+                                null
+                            }
+                            val label = if (totalBytes > 0L) {
+                                String.format(
+                                    Locale.US,
+                                    "初回データベースを取得中... %.1f / %.1f MB",
+                                    done / 1048576.0,
+                                    totalBytes / 1048576.0
+                                )
+                            } else {
+                                String.format(Locale.US, "初回データベースを取得中... %.1f MB", done / 1048576.0)
+                            }
+                            onProgress(SyncProgress(true, label, frac))
+                        }
+                        if (expectedGzSha != null && !actualGzSha.equals(expectedGzSha, ignoreCase = true)) {
+                            error("データベースの整合性検証に失敗しました")
+                        }
+
+                        onProgress(SyncProgress(true, "データベースを展開中...", 0.78f))
+                        FileInputStream(gzFile).use { fis ->
+                            unpackStreamToTempDb(fis, tmpFile, 0.78f, 0.96f, estUncompressedBytes, onProgress)
+                        }
+
+                        onProgress(SyncProgress(true, "データベースを検証中...", 0.97f))
+                        val testDb = SQLiteDatabase.openDatabase(
+                            tmpFile.absolutePath,
+                            null,
+                            SQLiteDatabase.OPEN_READONLY
+                        )
+                        val bashoCount = try {
+                            testDb.rawQuery("SELECT COUNT(*) FROM basho", null).use {
+                                if (it.moveToFirst()) it.getInt(0) else 0
+                            }
+                        } finally {
+                            testDb.close()
+                        }
+                        if (bashoCount <= 0) {
+                            error("有効な大相撲データベースではありません")
                         }
 
                         swapDatabaseFile(tmpFile)
+                        markBakedPatchesApplied(mf)
                         onProgress(SyncProgress(false, "", 1f))
                     } finally {
+                        if (gzFile.exists()) gzFile.delete()
                         if (tmpFile.exists()) tmpFile.delete()
                     }
                 }
             }
         }
 
-    /** Silently unpacks bundled images_pack.zip in the background without blocking app browsing. */
-    suspend fun unpackBundledImagesInBackground(): Boolean = withContext(Dispatchers.IO) {
+    private fun unpackStreamToTempDb(
+        raw: InputStream,
+        tmpFile: File,
+        startFrac: Float,
+        endFrac: Float,
+        estTotalBytes: Long,
+        onProgress: (SyncProgress) -> Unit
+    ) {
+        BufferedInputStream(raw, 128 * 1024).use { bis ->
+            bis.mark(4)
+            val b0 = bis.read()
+            val b1 = bis.read()
+            bis.reset()
+            val isGzip = (b0 == 0x1F && b1 == 0x8B)
+            val src: InputStream = if (isGzip) GZIPInputStream(bis, 128 * 1024) else bis
+            src.use { stream ->
+                BufferedOutputStream(FileOutputStream(tmpFile), 128 * 1024).use { out ->
+                    val buf = ByteArray(128 * 1024)
+                    var written = 0L
+                    var lastEmit = 0L
+                    while (true) {
+                        val n = stream.read(buf)
+                        if (n <= 0) break
+                        out.write(buf, 0, n)
+                        written += n
+                        if (written - lastEmit >= 16L * 1024 * 1024) {
+                            lastEmit = written
+                            val span = (endFrac - startFrac).coerceAtLeast(0.01f)
+                            val frac = (startFrac + span * (written.toFloat() / estTotalBytes.toFloat()))
+                                .coerceIn(startFrac, endFrac)
+                            onProgress(SyncProgress(true, "データベースを展開中...", frac))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun markBakedPatchesApplied(mf: JSONObject) {
+        val baseDbPatchId = mf.optString("base_db_patch_id", "").ifBlank { null } ?: return
+        val patches = mf.optJSONArray("patches") ?: JSONArray()
+        val d = database.open()
+        val nowIso = Instant.now().toString()
+        d.beginTransactionNonExclusive()
+        try {
+            for (i in 0 until patches.length()) {
+                val p = patches.getJSONObject(i)
+                val pid = p.optString("patch_id", "")
+                if (pid.isBlank()) continue
+                val cv = ContentValues().apply {
+                    put("key", "patch_applied:$pid")
+                    put("value", p.optString("basho_id", ""))
+                    put("updated_at", nowIso)
+                }
+                d.insertWithOnConflict("scrape_meta", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+                if (pid == baseDbPatchId) break
+            }
+            val baseCv = ContentValues().apply {
+                put("key", "patch_applied:$baseDbPatchId")
+                put("value", mf.optString("latest_basho_id", ""))
+                put("updated_at", nowIso)
+            }
+            d.insertWithOnConflict("scrape_meta", null, baseCv, SQLiteDatabase.CONFLICT_REPLACE)
+            d.setTransactionSuccessful()
+        } finally {
+            d.endTransaction()
+        }
+    }
+
+    /**
+     * Silently prepares images_pack.zip in the background without blocking app browsing:
+     * unpacks from APK assets if bundled, or downloads & verifies from GitHub Release (`data-latest`).
+     */
+    suspend fun initializeImagesInBackground(): Boolean = withContext(Dispatchers.IO) {
         imageUnpackMutex.withLock {
             val marker = File(database.imagesDir, ".unpacked_v2")
             if (marker.exists()) return@withLock false
+            val zipFile = File(database.dataRootDir, "images_pack.zip.dl")
             try {
+                database.dataRootDir.mkdirs()
                 val list = context.assets.list("") ?: emptyArray()
-                if ("images_pack.zip" !in list) return@withLock false
+                if ("images_pack.zip" in list) {
+                    if (database.imagesDir.exists()) {
+                        database.imagesDir.deleteRecursively()
+                    }
+                    database.imagesDir.mkdirs()
+                    context.assets.open("images_pack.zip").use { raw ->
+                        unzipIntoImages(raw)
+                    }
+                    marker.writeText("ok")
+                    return@withLock true
+                }
+
+                val mf = JSONObject(fetchText("$baseUrl/manifest.json"))
+                val zipMeta = mf.optJSONObject("artifacts")?.optJSONObject("images_pack.zip")
+                val expectedSha = zipMeta?.optString("sha256", "")?.ifBlank { null }
+                val actualSha = downloadFile("$baseUrl/images_pack.zip", zipFile) { _, _ -> }
+                if (expectedSha != null && !actualSha.equals(expectedSha, ignoreCase = true)) {
+                    return@withLock false
+                }
+
                 if (database.imagesDir.exists()) {
                     database.imagesDir.deleteRecursively()
                 }
                 database.imagesDir.mkdirs()
-                context.assets.open("images_pack.zip").use { raw ->
-                    unzipIntoImages(raw)
+                FileInputStream(zipFile).use { fis ->
+                    unzipIntoImages(fis)
                 }
                 marker.writeText("ok")
                 true
             } catch (_: Exception) {
                 false
+            } finally {
+                if (zipFile.exists()) zipFile.delete()
             }
         }
     }
@@ -867,6 +1005,7 @@ class SyncEngine(
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             connectTimeout = 15_000
             readTimeout = 20_000
+            instanceFollowRedirects = true
             setRequestProperty("User-Agent", "GrandSumoAndroid/1.0")
         }
         try {
@@ -885,7 +1024,7 @@ class SyncEngine(
         val md = MessageDigest.getInstance("SHA-256")
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             connectTimeout = 20_000
-            readTimeout = 45_000
+            readTimeout = 60_000
             instanceFollowRedirects = true
             setRequestProperty("User-Agent", "GrandSumoAndroid/1.0")
         }

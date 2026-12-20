@@ -150,13 +150,16 @@ class MainActivity : ComponentActivity() {
                 }
 
                 LaunchedEffect(dbReady) {
+                    if (dbReady && syncEngine.autoCheckOnLaunch && syncEngine.baseUrl.isNotBlank()) {
+                        app.startCloudPatchCheck(silentIfNoChange = true)
+                    }
+                }
+
+                LaunchedEffect(dbReady) {
                     if (dbReady) {
-                        val unpacked = syncEngine.unpackBundledImagesInBackground()
+                        val unpacked = syncEngine.initializeImagesInBackground()
                         if (unpacked) {
                             app.notifyImagesUpdated()
-                        }
-                        if (syncEngine.autoCheckOnLaunch && syncEngine.baseUrl.isNotBlank()) {
-                            app.startCloudPatchCheck(silentIfNoChange = true)
                         }
                     }
                 }

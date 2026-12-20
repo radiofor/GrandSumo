@@ -42,8 +42,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * Clean zero-config launch splash. Automatically unpacks bundled offline DB (~1.5s)
- * and enters the app with a retry path if initialization fails.
+ * Clean zero-config launch splash. Automatically downloads & unpacks the base offline DB
+ * from GitHub Release on first launch (or unpacks local assets if bundled), with retry support.
  */
 private val SPLASH_BG_BRUSH = Brush.verticalGradient(listOf(SumoColors.Indigo, Color(0xFF0E172B)))
 
@@ -52,14 +52,14 @@ fun LaunchSplashScreen(
     syncEngine: SyncEngine,
     onReady: () -> Boolean
 ) {
-    var progress by remember { mutableStateOf(SyncProgress(true, "データを準備しています...", 0.1f)) }
+    var progress by remember { mutableStateOf(SyncProgress(true, "データを準備しています...", 0.05f)) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var retryTick by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(retryTick) {
         errorMsg = null
-        progress = SyncProgress(true, "データを準備しています...", 0.1f)
-        val res = syncEngine.unpackBundledDatabase { p ->
+        progress = SyncProgress(true, "データを準備しています...", 0.05f)
+        val res = syncEngine.initializeDatabase { p ->
             progress = p
         }
         res.onSuccess {
@@ -161,8 +161,15 @@ fun LaunchSplashScreen(
                 }
                 Text(
                     text = progress.message.ifBlank { "読み込み中..." },
-                    color = Color.White.copy(alpha = 0.72f),
-                    fontSize = 12.sp
+                    color = Color.White.copy(alpha = 0.80f),
+                    fontSize = 12.sp,
+                    textAlign = TextAlign.Center
+                )
+                Text(
+                    text = "初回起動時のみデータベース（約70MB）を取得します",
+                    color = Color.White.copy(alpha = 0.48f),
+                    fontSize = 11.sp,
+                    textAlign = TextAlign.Center
                 )
             }
         }
