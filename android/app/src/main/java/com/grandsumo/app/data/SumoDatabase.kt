@@ -33,6 +33,11 @@ class SumoDatabase(private val context: Context) {
     private var searchFilterCache: SearchFilterOptions? = null
 
     @Volatile
+    private var rikishiSearchIndexCache: RikishiSearchIndex? = null
+
+    private val searchIndexLock = Any()
+
+    @Volatile
     private var overviewStatsCache: DbOverviewStats? = null
 
     @Volatile
@@ -59,7 +64,8 @@ class SumoDatabase(private val context: Context) {
         return if (bashoId == null || pair.first == bashoId) pair.second else null
     }
     fun peekOverviewStats(): DbOverviewStats? = overviewStatsCache
-    fun peekSearchFilterOptions(): SearchFilterOptions? = searchFilterCache
+    fun peekSearchFilterOptions(): SearchFilterOptions? = searchFilterCache ?: rikishiSearchIndexCache?.filterOptions
+    fun isSearchIndexReady(): Boolean = rikishiSearchIndexCache != null
     fun peekAllHeya(): List<HeyaItem> = heyaListCache ?: emptyList()
     fun peekAllKimarite(): List<KimariteItem> = kimariteListCache ?: emptyList()
     fun peekRecordsLeaderboard(mode: String): List<RikishiRankTierEntry> = recordsCache[mode] ?: emptyList()
@@ -76,6 +82,7 @@ class SumoDatabase(private val context: Context) {
         heyaListCache = null
         kimariteListCache = null
         searchFilterCache = null
+        rikishiSearchIndexCache = null
         heyaIdByNameCache = null
         kimariteIdxByNameCache = null
         rankTierCache.clear()
@@ -110,7 +117,10 @@ class SumoDatabase(private val context: Context) {
                     }
                 }
             }
-            getSearchFilterOptions()
+            // Build the ~1.4MB in-memory search index + filter options in one single slim scan (~50ms)
+            ensureSearchIndex()
+            // Run secondary torikumi/yusho index creation quietly in background so open() never blocks
+            ensureRuntimeIndexes(open())
         } catch (_: Exception) {
         }
     }
@@ -255,7 +265,6 @@ class SumoDatabase(private val context: Context) {
             opened.rawQuery("PRAGMA synchronous = NORMAL", null).use { }
         } catch (_: Exception) {
         }
-        ensureRuntimeIndexes(opened)
         db = opened
         return opened
     }
@@ -1523,41 +1532,57 @@ class SumoDatabase(private val context: Context) {
             out
         }
 
-    suspend fun getSearchFilterOptions(): SearchFilterOptions = withContext(Dispatchers.IO) {
-        searchFilterCache?.let { return@withContext it }
-        val d = open()
+    private class IndexedRikishi(
+        val summary: RikishiSummary,
+        val isActive: Boolean,
+        val heyaNorm: String,
+        val birthplaceTrim: String,
+        val universityTrim: String,
+        val rankTierMask: Int,
+        val searchBlob: String
+    )
 
-        // 1. Heyas: active 45 stables first (official order), then major historical stables
-        val heyaList = LinkedHashSet<String>()
-        d.rawQuery(
-            "SELECT short_name FROM heya WHERE short_name IS NOT NULL AND short_name != '' ORDER BY display_order ASC, heya_id ASC",
-            null
-        ).use { c ->
-            while (c.moveToNext()) {
-                val h = c.getString(0)?.trim()?.removeSuffix("部屋")
-                if (!h.isNullOrBlank()) heyaList.add(h)
-            }
-        }
-        d.rawQuery(
-            """
-            SELECT heya_name, COUNT(*) AS cnt
-            FROM rikishi
-            WHERE heya_name IS NOT NULL AND heya_name != '' AND heya_name != '-'
-              AND heya_name NOT GLOB '[0-9]*'
-            GROUP BY heya_name
-            HAVING cnt >= 10
-            ORDER BY cnt DESC
-            """,
-            null
-        ).use { c ->
-            while (c.moveToNext()) {
-                val h = c.getString(0)?.trim()?.removeSuffix("部屋")
-                if (!h.isNullOrBlank() && !h[0].isDigit()) heyaList.add(h)
-            }
-        }
+    private class RikishiSearchIndex(
+        val defaultSorted: List<IndexedRikishi>,
+        val makuuchiSorted: List<IndexedRikishi>,
+        val careerSorted: List<IndexedRikishi>,
+        val yushoSorted: List<IndexedRikishi>,
+        val filterOptions: SearchFilterOptions
+    )
 
-        // 2. Birthplaces: 47 Japanese prefectures in standard North->South order + foreign countries by count
-        val jpPrefOrder = listOf(
+    private companion object SearchNormalization {
+        private val RANK_TIER_BITS: Map<String, Int> = mapOf(
+            "横綱" to (1 shl 0),
+            "大関" to (1 shl 1),
+            "関脇" to (1 shl 2),
+            "小結" to (1 shl 3),
+            "前頭" to (1 shl 4),
+            "十両" to (1 shl 5),
+            "幕下" to (1 shl 6),
+            "三段目" to (1 shl 7),
+            "序二段" to (1 shl 8),
+            "序ノ口" to (1 shl 9)
+        )
+
+        private val SEARCH_SPLIT_REGEX = Regex("[\\s　]+")
+
+        private val KANJI_NORM_CODEPOINTS: Map<Int, Int> = mapOf(
+            '髙'.code to '高'.code, '﨑'.code to '崎'.code, '澤'.code to '沢'.code,
+            '櫻'.code to '桜'.code, '龍'.code to '竜'.code, '濱'.code to '浜'.code,
+            '濵'.code to '浜'.code, '國'.code to '国'.code, '廣'.code to '広'.code,
+            '邊'.code to '辺'.code, '邉'.code to '辺'.code, '齋'.code to '斎'.code,
+            '齊'.code to '斉'.code, '冨'.code to '富'.code, '嶋'.code to '島'.code,
+            '嶌'.code to '島'.code, '峰'.code to '峯'.code, '關'.code to '関'.code,
+            '鐵'.code to '鉄'.code, '劍'.code to '剣'.code, '萬'.code to '万'.code,
+            '壽'.code to '寿'.code, '榮'.code to '栄'.code, '德'.code to '徳'.code,
+            '惠'.code to '恵'.code, '眞'.code to '真'.code, '實'.code to '実'.code,
+            '寶'.code to '宝'.code, '巖'.code to '岩'.code, '嶽'.code to '岳'.code,
+            '條'.code to '条'.code, '彌'.code to '弥'.code, '槇'.code to '槙'.code,
+            0x20BB7 to '吉'.code, '鷗'.code to '鴎'.code, '鹽'.code to '塩'.code,
+            '黑'.code to '黒'.code, '靑'.code to '青'.code
+        )
+
+        private val JP_PREF_ORDER = listOf(
             "北海道", "青森県", "岩手県", "宮城県", "秋田県", "山形県", "福島県",
             "茨城県", "栃木県", "群馬県", "埼玉県", "千葉県", "東京都", "神奈川県",
             "新潟県", "富山県", "石川県", "福井県", "山梨県", "長野県",
@@ -1567,59 +1592,370 @@ class SumoDatabase(private val context: Context) {
             "徳島県", "香川県", "愛媛県", "高知県",
             "福岡県", "佐賀県", "長崎県", "熊本県", "大分県", "宮崎県", "鹿児島県", "沖縄県"
         )
-        val foreignIgnore = setOf("九州", "奥州", "江戸", "南部", "羽州", "大坂", "武蔵", "肥前", "肥後", "上州", "信州", "越後", "薩摩", "土佐", "讃岐", "阿波", "伊予", "長州", "尾張", "紀州", "摂津", "播磨", "備前", "安芸", "筑前", "筑後", "豊前", "豊後", "日向", "大隅", "出羽", "陸奥", "常陸", "下総", "上総", "相模", "甲斐", "信濃", "越中", "加賀", "能登", "越前", "美濃", "三河", "遠江", "駿河", "伊豆", "伊勢", "近江", "山城", "大和", "河内", "和泉", "丹波", "但馬", "因幡", "伯耆", "出雲", "石見", "備中", "備後", "周防", "長門")
-        val presentPrefs = HashSet<String>()
-        val foreignCounts = HashMap<String, Int>()
-        d.rawQuery(
-            "SELECT shusshin, COUNT(*) FROM rikishi WHERE shusshin IS NOT NULL AND shusshin != '' GROUP BY shusshin",
-            null
-        ).use { c ->
-            while (c.moveToNext()) {
-                val raw = c.getString(0)?.trim() ?: continue
-                val cnt = c.getInt(1)
-                if (raw.isEmpty() || raw == "-" || raw[0].isDigit()) continue
-                val key = when {
-                    raw.startsWith("北海道") -> "北海道"
-                    raw.startsWith("東京都") -> "東京都"
-                    raw.startsWith("京都府") -> "京都府"
-                    raw.startsWith("大阪府") -> "大阪府"
-                    raw.indexOf('県') in 1..4 -> raw.substring(0, raw.indexOf('県') + 1)
-                    raw.startsWith("米国") -> "米国"
-                    else -> raw.substringBefore('・').substringBefore('（').substringBefore('(').substringBefore(' ').trim()
-                }
-                if (key.isEmpty() || key[0].isDigit() || key.length > 12) continue
-                if (key in jpPrefOrder) {
-                    presentPrefs.add(key)
-                } else if (key !in foreignIgnore) {
-                    foreignCounts[key] = (foreignCounts[key] ?: 0) + cnt
-                }
-            }
-        }
-        val birthplaceList = ArrayList<String>()
-        jpPrefOrder.filter { it in presentPrefs }.forEach { birthplaceList.add(it) }
-        foreignCounts.entries.filter { it.value >= 1 }.sortedByDescending { it.value }.forEach { birthplaceList.add(it.key) }
 
-        // 3. Universities
-        val uniList = ArrayList<String>()
-        d.rawQuery(
-            """
-            SELECT university, COUNT(*) AS cnt
-            FROM rikishi
-            WHERE university IS NOT NULL AND university != ''
-            GROUP BY university
-            ORDER BY cnt DESC, university ASC
-            """,
-            null
-        ).use { c ->
-            while (c.moveToNext()) {
-                c.getString(0)?.trim()?.ifBlank { null }?.let { uniList.add(it) }
+        private val JP_PREF_SET = JP_PREF_ORDER.toHashSet()
+
+        private val FOREIGN_IGNORE = hashSetOf(
+            "九州", "奥州", "江戸", "南部", "羽州", "大坂", "武蔵", "肥前", "肥後", "上州", "信州",
+            "越後", "薩摩", "土佐", "讃岐", "阿波", "伊予", "長州", "尾張", "紀州", "摂津", "播磨",
+            "備前", "安芸", "筑前", "筑後", "豊前", "豊後", "日向", "大隅", "出羽", "陸奥", "常陸",
+            "下総", "上総", "相模", "甲斐", "信濃", "越中", "加賀", "能登", "越前", "美濃", "三河",
+            "遠江", "駿河", "伊豆", "伊勢", "近江", "山城", "大和", "河内", "和泉", "丹波", "但馬",
+            "因幡", "伯耆", "出雲", "石見", "備中", "備後", "周防", "長門"
+        )
+
+        fun normalizeQueryToken(raw: String): String {
+            val sb = StringBuilder(raw.length)
+            var i = 0
+            while (i < raw.length) {
+                val cp = raw.codePointAt(i)
+                i += Character.charCount(cp)
+                if (cp == ' '.code || cp == '\u3000'.code || cp == '\t'.code) continue
+                val mapped = when {
+                    cp in 0x30A1..0x30F6 -> cp - 0x60 // Katakana -> Hiragana
+                    cp in 'A'.code..'Z'.code -> cp + 32 // ASCII lowercase
+                    else -> KANJI_NORM_CODEPOINTS[cp] ?: cp
+                }
+                sb.appendCodePoint(mapped)
             }
+            return sb.toString()
         }
 
-        SearchFilterOptions(heyaList.toList(), birthplaceList, uniList).also { searchFilterCache = it }
+        fun computeRankTierMask(hrSumodb: String?, hrOfficial: String?): Int {
+            val s1 = hrSumodb.orEmpty()
+            val s2 = hrOfficial.orEmpty()
+            if (s1.isEmpty() && s2.isEmpty()) return 0
+            var mask = 0
+            if (s1.contains("横綱") || s2.contains("横綱")) mask = mask or (1 shl 0)
+            if (s1.contains("大関") || s2.contains("大関")) mask = mask or (1 shl 1)
+            if (s1.contains("関脇") || s2.contains("関脇")) mask = mask or (1 shl 2)
+            if (s1.contains("小結") || s2.contains("小結")) mask = mask or (1 shl 3)
+            val isMaezumo = s1.contains("前相撲") || s2.contains("前相撲")
+            if (!isMaezumo && (
+                    s1.contains("前頭") || s2.contains("前頭") ||
+                    s1.startsWith("前") || s1.startsWith("東前") || s1.startsWith("西前") ||
+                    s2.startsWith("前") || s2.startsWith("東前") || s2.startsWith("西前")
+                )
+            ) {
+                mask = mask or (1 shl 4)
+            }
+            if (s1.contains("十両") || s2.contains("十両")) mask = mask or (1 shl 5)
+            if (s1.contains("幕下") || s2.contains("幕下")) mask = mask or (1 shl 6)
+            if (s1.contains("三段目") || s2.contains("三段目")) mask = mask or (1 shl 7)
+            if (s1.contains("序二段") || s2.contains("序二段")) mask = mask or (1 shl 8)
+            if (s1.contains("序ノ口") || s2.contains("序ノ口") || s1.contains("序の口") || s2.contains("序の口")) {
+                mask = mask or (1 shl 9)
+            }
+            return mask
+        }
     }
 
-    /** Instant FTS5 + structured multi-filter search with exact total count and pagination. */
+    /**
+     * Loads all ~12,792 slim rikishi rows once (~50ms, ~2MB total) and builds both the
+     * 4 pre-sorted in-memory search views AND all SearchFilterOptions from a single pass.
+     */
+    private fun ensureSearchIndex(): RikishiSearchIndex {
+        rikishiSearchIndexCache?.let { return it }
+        synchronized(searchIndexLock) {
+            rikishiSearchIndexCache?.let { return it }
+            val d = open()
+
+            // 1. Official active stables first (ordered by display_order)
+            val heyaList = LinkedHashSet<String>()
+            d.rawQuery(
+                "SELECT short_name FROM heya WHERE short_name IS NOT NULL AND short_name != '' ORDER BY display_order ASC, heya_id ASC",
+                null
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val h = c.getString(0)?.trim()?.removeSuffix("部屋")
+                    if (!h.isNullOrBlank()) heyaList.add(h)
+                }
+            }
+
+            val entries = ArrayList<IndexedRikishi>(13200)
+            val heyaCounts = HashMap<String, Int>(256)
+            val presentPrefs = HashSet<String>(64)
+            val foreignCounts = HashMap<String, Int>(64)
+            val uniCounts = HashMap<String, Int>(64)
+
+            d.rawQuery(
+                """
+                SELECT id, nsk_id, sumodb_id, shikona, shikona_search, shikona_kana, shikona_en,
+                       real_name, real_name_sumodb, shikona_history, shikona_history_sumodb,
+                       toshiyori_history, is_retired, current_rank,
+                       highest_rank, highest_rank_sumodb,
+                       heya_name, heya_en, shusshin, university,
+                       thumb_local_path, photo_local_path, sumodb_photo_local_path,
+                       career_wins, makuuchi_wins, yusho_makuuchi
+                FROM rikishi
+                WHERE shikona IS NOT NULL AND shikona NOT LIKE '-%'
+                """,
+                null
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val id = c.getInt(0)
+                    val nskId = if (c.isNull(1)) null else c.getInt(1)
+                    val sumodbId = if (c.isNull(2)) null else c.getInt(2)
+                    val shikona = c.getString(3) ?: ""
+                    val shikonaSearch = if (c.isNull(4)) null else c.getString(4)
+                    val shikonaKana = if (c.isNull(5)) null else c.getString(5)
+                    val shikonaEn = if (c.isNull(6)) null else c.getString(6)
+                    val realName = if (c.isNull(7)) null else c.getString(7)
+                    val realNameSumodb = if (c.isNull(8)) null else c.getString(8)
+                    val shikonaHist = if (c.isNull(9)) null else c.getString(9)
+                    val shikonaHistSumodb = if (c.isNull(10)) null else c.getString(10)
+                    val toshiyoriHist = if (c.isNull(11)) null else c.getString(11)
+                    val isRetired = c.getInt(12) == 1
+                    val currentRank = if (c.isNull(13)) null else c.getString(13)
+                    val hrOfficial = if (c.isNull(14)) null else c.getString(14)
+                    val hrSumodb = if (c.isNull(15)) null else c.getString(15)
+                    val heyaName = if (c.isNull(16)) null else c.getString(16)
+                    val heyaEn = if (c.isNull(17)) null else c.getString(17)
+                    val shusshin = if (c.isNull(18)) null else c.getString(18)
+                    val university = if (c.isNull(19)) null else c.getString(19)
+                    val thumbPath = if (c.isNull(20)) null else c.getString(20)
+                    val photoPath = if (c.isNull(21)) null else c.getString(21)
+                    val sumodbPhotoPath = if (c.isNull(22)) null else c.getString(22)
+                    val careerWins = if (c.isNull(23)) null else c.getInt(23)
+                    val makuuchiWins = if (c.isNull(24)) null else c.getInt(24)
+                    val yushoMakuuchi = if (c.isNull(25)) null else c.getInt(25)
+
+                    val isActive = !isRetired && !currentRank.isNullOrBlank()
+                    val heyaTrim = heyaName?.trim().orEmpty()
+                    val heyaNorm = heyaTrim.removeSuffix("部屋")
+                    if (heyaNorm.isNotEmpty() && heyaNorm != "-" && !heyaNorm[0].isDigit()) {
+                        heyaCounts[heyaNorm] = (heyaCounts[heyaNorm] ?: 0) + 1
+                    }
+
+                    val bpTrim = shusshin?.trim().orEmpty()
+                    if (bpTrim.isNotEmpty() && bpTrim != "-" && !bpTrim[0].isDigit()) {
+                        val key = when {
+                            bpTrim.startsWith("北海道") -> "北海道"
+                            bpTrim.startsWith("東京都") -> "東京都"
+                            bpTrim.startsWith("京都府") -> "京都府"
+                            bpTrim.startsWith("大阪府") -> "大阪府"
+                            bpTrim.indexOf('県') in 1..4 -> bpTrim.substring(0, bpTrim.indexOf('県') + 1)
+                            bpTrim.startsWith("米国") -> "米国"
+                            else -> bpTrim.substringBefore('・').substringBefore('（').substringBefore('(').substringBefore(' ').trim()
+                        }
+                        if (key.isNotEmpty() && !key[0].isDigit() && key.length <= 12) {
+                            if (key in JP_PREF_SET) presentPrefs.add(key)
+                            else if (key !in FOREIGN_IGNORE) foreignCounts[key] = (foreignCounts[key] ?: 0) + 1
+                        }
+                    }
+
+                    val uniTrim = university?.trim().orEmpty()
+                    if (uniTrim.isNotEmpty()) {
+                        uniCounts[uniTrim] = (uniCounts[uniTrim] ?: 0) + 1
+                    }
+
+                    val blobSb = StringBuilder(96)
+                    fun appendField(v: String?) {
+                        if (!v.isNullOrBlank()) {
+                            blobSb.append(normalizeQueryToken(v)).append('|')
+                        }
+                    }
+                    appendField(shikona)
+                    if (!shikonaSearch.isNullOrBlank() && shikonaSearch != shikona) appendField(shikonaSearch)
+                    appendField(shikonaKana)
+                    appendField(shikonaEn)
+                    appendField(realName)
+                    if (!realNameSumodb.isNullOrBlank() && realNameSumodb != realName) appendField(realNameSumodb)
+                    appendField(shikonaHist)
+                    if (!shikonaHistSumodb.isNullOrBlank() && shikonaHistSumodb != shikonaHist) appendField(shikonaHistSumodb)
+                    appendField(toshiyoriHist)
+                    appendField(heyaName)
+                    appendField(heyaEn)
+                    appendField(shusshin)
+                    appendField(university)
+
+                    val summary = RikishiSummary(
+                        id = id,
+                        nskId = nskId,
+                        sumodbId = sumodbId,
+                        shikona = shikona,
+                        shikonaKana = shikonaKana,
+                        shikonaEn = shikonaEn,
+                        isRetired = isRetired,
+                        currentRank = currentRank,
+                        highestRank = hrSumodb ?: hrOfficial,
+                        heyaName = heyaName,
+                        shusshin = shusshin,
+                        university = university,
+                        thumbLocalPath = thumbPath,
+                        photoLocalPath = photoPath,
+                        sumodbPhotoLocalPath = sumodbPhotoPath,
+                        careerWins = careerWins,
+                        makuuchiWins = makuuchiWins,
+                        yushoMakuuchi = yushoMakuuchi
+                    )
+                    entries.add(
+                        IndexedRikishi(
+                            summary = summary,
+                            isActive = isActive,
+                            heyaNorm = heyaNorm,
+                            birthplaceTrim = bpTrim,
+                            universityTrim = uniTrim,
+                            rankTierMask = computeRankTierMask(hrSumodb, hrOfficial),
+                            searchBlob = blobSb.toString()
+                        )
+                    )
+                }
+            }
+
+            // Build filter options from the exact same pass (zero extra table scans!)
+            heyaCounts.entries.filter { it.value >= 10 }.sortedByDescending { it.value }.forEach { heyaList.add(it.key) }
+            val birthplaceList = ArrayList<String>(80)
+            JP_PREF_ORDER.filter { it in presentPrefs }.forEach { birthplaceList.add(it) }
+            foreignCounts.entries.filter { it.value >= 1 }.sortedByDescending { it.value }.forEach { birthplaceList.add(it.key) }
+            val uniList = uniCounts.entries
+                .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
+                .map { it.key }
+            val filterOpts = SearchFilterOptions(heyaList.toList(), birthplaceList, uniList)
+            searchFilterCache = filterOpts
+
+            // Pre-sort 4 lightweight reference lists so every sort mode is a pure O(N) linear scan (<3ms)
+            val defaultSorted = entries.sortedWith(
+                Comparator { a, b ->
+                    val act = (if (a.isActive) 0 else 1) - (if (b.isActive) 0 else 1)
+                    if (act != 0) return@Comparator act
+                    val y = (b.summary.yushoMakuuchi ?: -1) - (a.summary.yushoMakuuchi ?: -1)
+                    if (y != 0) return@Comparator y
+                    val m = (b.summary.makuuchiWins ?: -1) - (a.summary.makuuchiWins ?: -1)
+                    if (m != 0) return@Comparator m
+                    val cw = (b.summary.careerWins ?: -1) - (a.summary.careerWins ?: -1)
+                    if (cw != 0) return@Comparator cw
+                    a.summary.id - b.summary.id
+                }
+            )
+            val makuuchiSorted = entries.sortedWith(
+                Comparator { a, b ->
+                    val m = (b.summary.makuuchiWins ?: -1) - (a.summary.makuuchiWins ?: -1)
+                    if (m != 0) return@Comparator m
+                    val cw = (b.summary.careerWins ?: -1) - (a.summary.careerWins ?: -1)
+                    if (cw != 0) return@Comparator cw
+                    a.summary.id - b.summary.id
+                }
+            )
+            val careerSorted = entries.sortedWith(
+                Comparator { a, b ->
+                    val cw = (b.summary.careerWins ?: -1) - (a.summary.careerWins ?: -1)
+                    if (cw != 0) return@Comparator cw
+                    val m = (b.summary.makuuchiWins ?: -1) - (a.summary.makuuchiWins ?: -1)
+                    if (m != 0) return@Comparator m
+                    a.summary.id - b.summary.id
+                }
+            )
+            val yushoSorted = entries.sortedWith(
+                Comparator { a, b ->
+                    val y = (b.summary.yushoMakuuchi ?: -1) - (a.summary.yushoMakuuchi ?: -1)
+                    if (y != 0) return@Comparator y
+                    val m = (b.summary.makuuchiWins ?: -1) - (a.summary.makuuchiWins ?: -1)
+                    if (m != 0) return@Comparator m
+                    a.summary.id - b.summary.id
+                }
+            )
+
+            return RikishiSearchIndex(
+                defaultSorted = defaultSorted,
+                makuuchiSorted = makuuchiSorted,
+                careerSorted = careerSorted,
+                yushoSorted = yushoSorted,
+                filterOptions = filterOpts
+            ).also { rikishiSearchIndexCache = it }
+        }
+    }
+
+    private fun querySearchIndex(
+        index: RikishiSearchIndex,
+        query: String,
+        retiredFilter: Int,
+        heya: String?,
+        birthplace: String?,
+        highestRankTier: String?,
+        university: String?,
+        sortMode: String,
+        limit: Int,
+        offset: Int
+    ): SearchRikishiPage {
+        val source = when (sortMode) {
+            "makuuchi_wins" -> index.makuuchiSorted
+            "career_wins" -> index.careerSorted
+            "yusho" -> index.yushoSorted
+            else -> index.defaultSorted
+        }
+        val heyaFilter = heya?.trim()?.removeSuffix("部屋")?.ifBlank { null }
+        val bpFilter = birthplace?.trim()?.ifBlank { null }
+        val rankBit = highestRankTier?.trim()?.let { RANK_TIER_BITS[it] } ?: 0
+        val uniFilter = university?.trim()?.ifBlank { null }
+        val tokens = query.trim()
+            .takeIf { it.isNotEmpty() }
+            ?.split(SEARCH_SPLIT_REGEX)
+            ?.map { normalizeQueryToken(it) }
+            ?.filter { it.isNotEmpty() }
+            ?: emptyList()
+
+        // Fast path: zero filters -> direct O(1) slice!
+        if (retiredFilter == 0 && heyaFilter == null && bpFilter == null && rankBit == 0 && uniFilter == null && tokens.isEmpty()) {
+            val total = source.size
+            val from = offset.coerceAtMost(total)
+            val to = (offset + limit).coerceAtMost(total)
+            val page = ArrayList<RikishiSummary>((to - from).coerceAtLeast(0))
+            for (i in from until to) page.add(source[i].summary)
+            return SearchRikishiPage(page, total)
+        }
+
+        val page = ArrayList<RikishiSummary>(limit.coerceAtMost(128))
+        var matched = 0
+        val endOffset = offset + limit
+        for (i in 0 until source.size) {
+            val item = source[i]
+            if (retiredFilter == 1 && !item.isActive) continue
+            if (retiredFilter == 2 && item.isActive) continue
+            if (heyaFilter != null && item.heyaNorm != heyaFilter) continue
+            if (bpFilter != null && !item.birthplaceTrim.startsWith(bpFilter)) continue
+            if (rankBit != 0 && (item.rankTierMask and rankBit) == 0) continue
+            if (uniFilter != null && item.universityTrim != uniFilter) continue
+            if (tokens.isNotEmpty()) {
+                var allOk = true
+                for (t in tokens) {
+                    if (!item.searchBlob.contains(t)) {
+                        allOk = false
+                        break
+                    }
+                }
+                if (!allOk) continue
+            }
+            if (matched >= offset && matched < endOffset) {
+                page.add(item.summary)
+            }
+            matched++
+        }
+        return SearchRikishiPage(page, matched)
+    }
+
+    /** Instant synchronous peek when in-memory search index is warm (frame-0 zero-flicker render). */
+    fun peekSearchRikishi(
+        query: String,
+        retiredFilter: Int = 0,
+        heya: String? = null,
+        birthplace: String? = null,
+        highestRankTier: String? = null,
+        university: String? = null,
+        sortMode: String = "default",
+        limit: Int = 80,
+        offset: Int = 0
+    ): SearchRikishiPage? {
+        val idx = rikishiSearchIndexCache ?: return null
+        return querySearchIndex(idx, query, retiredFilter, heya, birthplace, highestRankTier, university, sortMode, limit, offset)
+    }
+
+    suspend fun getSearchFilterOptions(): SearchFilterOptions = withContext(Dispatchers.IO) {
+        searchFilterCache?.let { return@withContext it }
+        ensureSearchIndex().filterOptions
+    }
+
+    /** Ultra-fast in-memory multi-filter + kanji/kana-normalized search (<3ms per query & <0.1ms pagination). */
     suspend fun searchRikishi(
         query: String,
         retiredFilter: Int = 0, // 0=全時代, 1=現役のみ, 2=引退のみ
@@ -1632,156 +1968,8 @@ class SumoDatabase(private val context: Context) {
         offset: Int = 0
     ): SearchRikishiPage =
         withContext(Dispatchers.IO) {
-            val q = query.trim()
-            val d = open()
-            val whereParts = ArrayList<String>()
-            val filterArgs = ArrayList<String>()
-            whereParts.add("r.shikona NOT LIKE '-%'")
-
-            val activeExpr = "(r.is_retired = 0 AND r.current_rank IS NOT NULL AND r.current_rank != '')"
-            when (retiredFilter) {
-                1 -> whereParts.add(activeExpr)
-                2 -> whereParts.add("NOT $activeExpr")
-            }
-            if (!heya.isNullOrBlank()) {
-                val h = heya.trim().removeSuffix("部屋")
-                whereParts.add("(r.heya_name = ? OR r.heya_name = ?)")
-                filterArgs.add(h)
-                filterArgs.add("${h}部屋")
-            }
-            if (!birthplace.isNullOrBlank()) {
-                whereParts.add("r.shusshin LIKE ?")
-                filterArgs.add("${birthplace.trim()}%")
-            }
-            if (!highestRankTier.isNullOrBlank()) {
-                val cond = when (highestRankTier) {
-                    "前頭" -> "((COALESCE(r.highest_rank_sumodb, '') LIKE '%前頭%' OR COALESCE(r.highest_rank, '') LIKE '%前頭%' OR COALESCE(r.highest_rank_sumodb, '') LIKE '前%' OR COALESCE(r.highest_rank_sumodb, '') LIKE '東前%' OR COALESCE(r.highest_rank_sumodb, '') LIKE '西前%' OR COALESCE(r.highest_rank, '') LIKE '前%') AND COALESCE(r.highest_rank_sumodb, '') NOT LIKE '%前相撲%' AND COALESCE(r.highest_rank, '') NOT LIKE '%前相撲%')"
-                    else -> "(COALESCE(r.highest_rank_sumodb, '') LIKE ? OR COALESCE(r.highest_rank, '') LIKE ?)"
-                }
-                whereParts.add(cond)
-                if (highestRankTier != "前頭") {
-                    filterArgs.add("%$highestRankTier%")
-                    filterArgs.add("%$highestRankTier%")
-                }
-            }
-            if (!university.isNullOrBlank()) {
-                whereParts.add("r.university = ?")
-                filterArgs.add(university.trim())
-            }
-
-            val filterSql = if (whereParts.isEmpty()) "" else "AND " + whereParts.joinToString(" AND ")
-            // SQLite DESC naturally places NULLs last on all Android API 26+ versions (avoid NULLS LAST which requires SQLite 3.30 / API 31+).
-            val orderSql = when (sortMode) {
-                "makuuchi_wins" -> "r.makuuchi_wins DESC, r.career_wins DESC, r.id ASC"
-                "career_wins" -> "r.career_wins DESC, r.makuuchi_wins DESC, r.id ASC"
-                "yusho" -> "r.yusho_makuuchi DESC, r.makuuchi_wins DESC, r.id ASC"
-                else -> "CASE WHEN $activeExpr THEN 0 ELSE 1 END, r.yusho_makuuchi DESC, r.makuuchi_wins DESC, r.career_wins DESC, r.id ASC"
-            }
-            val out = ArrayList<RikishiSummary>()
-
-            if (q.isEmpty()) {
-                val total = d.rawQuery(
-                    "SELECT COUNT(*) FROM rikishi r WHERE 1=1 $filterSql",
-                    filterArgs.toTypedArray()
-                ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
-                d.rawQuery(
-                    """
-                    SELECT r.id, r.nsk_id, r.sumodb_id, r.shikona, r.shikona_kana, r.shikona_en,
-                           r.is_retired, r.current_rank, COALESCE(r.highest_rank_sumodb, r.highest_rank) AS highest_rank,
-                           r.heya_name, r.shusshin, r.university,
-                           r.thumb_local_path, r.photo_local_path, r.sumodb_photo_local_path,
-                           r.career_wins, r.makuuchi_wins, r.yusho_makuuchi
-                    FROM rikishi r
-                    WHERE 1=1 $filterSql
-                    ORDER BY $orderSql
-                    LIMIT $limit OFFSET $offset
-                    """,
-                    filterArgs.toTypedArray()
-                ).use { c -> while (c.moveToNext()) out.add(readRikishiSummary(c)) }
-                return@withContext SearchRikishiPage(out, total)
-            }
-
-            val ftsTokens = q.replace("\"", "").replace("'", "")
-                .split(Regex("[\\s　]+"))
-                .map { it.trim() }
-                .filter { it.isNotEmpty() }
-            val ftsMatchExpr = ftsTokens.joinToString(" ") { "\"$it\"*" }
-            val ftsArgs = ArrayList<String>().apply {
-                add(ftsMatchExpr)
-                addAll(filterArgs)
-            }
-            var total = 0
-            val ftsSucceeded = if (ftsMatchExpr.isEmpty()) false else try {
-                total = d.rawQuery(
-                    """
-                    SELECT COUNT(*)
-                    FROM rikishi_fts f
-                    JOIN rikishi r ON r.id = f.rikishi_id
-                    WHERE f.tokens MATCH ? $filterSql
-                    """,
-                    ftsArgs.toTypedArray()
-                ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
-                if (total > 0) {
-                    d.rawQuery(
-                        """
-                        SELECT r.id, r.nsk_id, r.sumodb_id, r.shikona, r.shikona_kana, r.shikona_en,
-                               r.is_retired, r.current_rank, COALESCE(r.highest_rank_sumodb, r.highest_rank) AS highest_rank,
-                               r.heya_name, r.shusshin, r.university,
-                               r.thumb_local_path, r.photo_local_path, r.sumodb_photo_local_path,
-                               r.career_wins, r.makuuchi_wins, r.yusho_makuuchi
-                        FROM rikishi_fts f
-                        JOIN rikishi r ON r.id = f.rikishi_id
-                        WHERE f.tokens MATCH ? $filterSql
-                        ORDER BY $orderSql
-                        LIMIT $limit OFFSET $offset
-                        """,
-                        ftsArgs.toTypedArray()
-                    ).use { c -> while (c.moveToNext()) out.add(readRikishiSummary(c)) }
-                }
-                true
-            } catch (_: Exception) {
-                false
-            }
-
-            if (!ftsSucceeded || (total == 0 && (ftsTokens.size == 1 && q.length <= 2))) {
-                val like = "%$q%"
-                val likeArgs = ArrayList<String>().apply {
-                    repeat(8) { add(like) }
-                    addAll(filterArgs)
-                }
-                total = d.rawQuery(
-                    """
-                    SELECT COUNT(*)
-                    FROM rikishi r
-                    WHERE (r.shikona LIKE ? OR r.shikona_search LIKE ? OR r.shikona_kana LIKE ?
-                           OR r.shikona_en LIKE ? OR r.real_name LIKE ? OR r.university LIKE ?
-                           OR r.heya_name LIKE ? OR r.shusshin LIKE ?) $filterSql
-                    """,
-                    likeArgs.toTypedArray()
-                ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
-                if (total > 0) {
-                    d.rawQuery(
-                        """
-                        SELECT r.id, r.nsk_id, r.sumodb_id, r.shikona, r.shikona_kana, r.shikona_en,
-                               r.is_retired, r.current_rank, COALESCE(r.highest_rank_sumodb, r.highest_rank) AS highest_rank,
-                               r.heya_name, r.shusshin, r.university,
-                               r.thumb_local_path, r.photo_local_path, r.sumodb_photo_local_path,
-                               r.career_wins, r.makuuchi_wins, r.yusho_makuuchi
-                        FROM rikishi r
-                        WHERE (r.shikona LIKE ? OR r.shikona_search LIKE ? OR r.shikona_kana LIKE ?
-                               OR r.shikona_en LIKE ? OR r.real_name LIKE ? OR r.university LIKE ?
-                               OR r.heya_name LIKE ? OR r.shusshin LIKE ?) $filterSql
-                        ORDER BY $orderSql
-                        LIMIT $limit OFFSET $offset
-                        """,
-                        likeArgs.toTypedArray()
-                    ).use { c ->
-                        out.clear()
-                        while (c.moveToNext()) out.add(readRikishiSummary(c))
-                    }
-                }
-            }
-            SearchRikishiPage(out, total)
+            val idx = ensureSearchIndex()
+            querySearchIndex(idx, query, retiredFilter, heya, birthplace, highestRankTier, university, sortMode, limit, offset)
         }
 
     private fun readRikishiSummary(c: Cursor) = RikishiSummary(

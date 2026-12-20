@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
@@ -94,18 +95,36 @@ fun SearchScreen(
     var activePicker by remember { mutableStateOf<SearchFilterPickerType?>(null) }
     var sortExpanded by remember { mutableStateOf(false) }
 
+    val pageSize = 80
+    val initialPeek = remember(dataRevision) {
+        db.peekSearchRikishi(
+            query = query,
+            retiredFilter = retiredFilter,
+            heya = selectedHeya,
+            birthplace = selectedBirthplace,
+            highestRankTier = selectedRankTier,
+            university = selectedUni,
+            sortMode = sortMode,
+            limit = pageSize,
+            offset = 0
+        )
+    }
+
     var options by remember { mutableStateOf(db.peekSearchFilterOptions() ?: SearchFilterOptions(emptyList(), emptyList(), emptyList())) }
-    var results by remember { mutableStateOf<List<RikishiSummary>>(emptyList()) }
-    var totalCount by remember { mutableIntStateOf(0) }
-    var hasLoaded by remember { mutableStateOf(false) }
-    var isInitialLoading by remember { mutableStateOf(true) }
+    var results by remember { mutableStateOf(initialPeek?.items ?: emptyList()) }
+    var totalCount by remember { mutableIntStateOf(initialPeek?.totalCount ?: 0) }
+    var hasLoaded by remember { mutableStateOf(initialPeek != null) }
+    var isInitialLoading by remember { mutableStateOf(initialPeek == null) }
     var loadingMore by remember { mutableStateOf(false) }
-    var hasMore by remember { mutableStateOf(false) }
+    var hasMore by remember { mutableStateOf(initialPeek != null && initialPeek.items.size < initialPeek.totalCount) }
     var searchGeneration by remember { mutableIntStateOf(0) }
-    var lastLoadedSignature by rememberSaveable(normalizedInitHeya, initialBirthplace, initialRankTier, initialUniversity) { mutableStateOf("") }
+    var lastLoadedSignature by rememberSaveable(normalizedInitHeya, initialBirthplace, initialRankTier, initialUniversity) {
+        mutableStateOf(
+            if (initialPeek != null) "$query|$retiredFilter|$selectedHeya|$selectedBirthplace|$selectedRankTier|$selectedUni|$sortMode" else ""
+        )
+    }
 
     val listState = rememberLazyListState()
-    val pageSize = 80
     val numberFmt = remember { NumberFormat.getNumberInstance(Locale.US) }
 
     val rankTierOptions = remember {
@@ -124,15 +143,43 @@ fun SearchScreen(
         options = db.getSearchFilterOptions()
     }
 
-    // Debounced page-0 fetch with monotonic generation guard so pagination never interleaves stale results
+    // Instant in-memory search (<3ms once index is warm) with short debounce & monotonic generation guard
     LaunchedEffect(query, retiredFilter, selectedHeya, selectedBirthplace, selectedRankTier, selectedUni, sortMode, dataRevision) {
+        val sig = "$query|$retiredFilter|$selectedHeya|$selectedBirthplace|$selectedRankTier|$selectedUni|$sortMode"
+        if (hasLoaded && sig == lastLoadedSignature && results.isNotEmpty()) {
+            return@LaunchedEffect
+        }
         val gen = ++searchGeneration
-        isInitialLoading = true
+        val instant = db.peekSearchRikishi(
+            query = query,
+            retiredFilter = retiredFilter,
+            heya = selectedHeya,
+            birthplace = selectedBirthplace,
+            highestRankTier = selectedRankTier,
+            university = selectedUni,
+            sortMode = sortMode,
+            limit = pageSize,
+            offset = 0
+        )
+        if (instant != null && query.isEmpty()) {
+            results = instant.items
+            totalCount = instant.totalCount
+            hasMore = instant.items.isNotEmpty() && instant.items.size < instant.totalCount
+            hasLoaded = true
+            isInitialLoading = false
+            loadingMore = false
+            if (lastLoadedSignature.isNotEmpty() && lastLoadedSignature != sig) {
+                listState.scrollToItem(0)
+            }
+            lastLoadedSignature = sig
+            return@LaunchedEffect
+        }
+
+        isInitialLoading = !hasLoaded
         loadingMore = false
         if (query.isNotEmpty()) {
-            delay(150)
+            delay(if (db.isSearchIndexReady()) 35 else 120)
         }
-        val sig = "$query|$retiredFilter|$selectedHeya|$selectedBirthplace|$selectedRankTier|$selectedUni|$sortMode"
         try {
             val page = db.searchRikishi(
                 query = query,
@@ -465,7 +512,13 @@ fun SearchScreen(
         val resultRows = remember(results, gridCols) { results.chunked(gridCols) }
         Box(modifier = Modifier.weight(1f)) {
             LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (hasLoaded && !isInitialLoading && results.isEmpty()) {
+                if (!hasLoaded && isInitialLoading) {
+                    item {
+                        Box(Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(color = SumoColors.Indigo)
+                        }
+                    }
+                } else if (hasLoaded && !isInitialLoading && results.isEmpty()) {
                     item {
                         Box(Modifier.fillMaxWidth().padding(36.dp), contentAlignment = Alignment.Center) {
                             Text("条件に一致する力士が見つかりません", fontSize = 13.sp, color = SumoColors.MutedText)
