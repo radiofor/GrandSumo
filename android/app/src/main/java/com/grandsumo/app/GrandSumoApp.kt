@@ -54,6 +54,13 @@ class GrandSumoApp : Application() {
         super.onCreate()
         database = SumoDatabase(applicationContext)
         syncEngine = SyncEngine(applicationContext, database)
+        if (database.hasImagesReadyQuick()) {
+            appScope.launch(Dispatchers.IO) {
+                if (database.refreshImageInventory() > 0) {
+                    _imageReloadTick.value += 1
+                }
+            }
+        }
     }
 
     override fun onTrimMemory(level: Int) {

@@ -59,9 +59,9 @@ import kotlinx.coroutines.withContext
 import java.util.Locale
 
 /**
- * Mandatory first-launch database setup screen with HTTP Range resumable download,
+ * Mandatory first-launch setup screen covering BOTH the SQLite database (~72 MB) and
+ * the 3,759-image portrait/kimarite pack (~72 MB), with HTTP Range resumable downloads,
  * SHA-256 verification, SQLite integrity validation, and Pause/Resume support.
- * Prevents entering the main app until the full database is verified complete.
  */
 private val SPLASH_BG_BRUSH = Brush.verticalGradient(listOf(SumoColors.Indigo, Color(0xFF0B1222)))
 private val CARD_BG = Color(0xFF1A2947)
@@ -94,13 +94,13 @@ fun LaunchSplashScreen(
     onReady: () -> Boolean
 ) {
     val context = LocalContext.current
-    val initialPartial = remember { syncEngine.peekPartialDbDownloadBytes() }
+    val initialPartial = remember { syncEngine.peekPartialBootstrapState() }
 
     var progress by remember {
         mutableStateOf(
             BootstrapProgress(
                 stage = BootstrapStage.Checking,
-                message = "最新のデータベース情報を確認中...",
+                message = if (initialPartial.third) "画像パック情報を確認中..." else "最新のデータ情報を確認中...",
                 fraction = if (initialPartial.first > 0L && initialPartial.second > 0L) {
                     (initialPartial.first.toFloat() / initialPartial.second.toFloat()).coerceIn(0f, 0.99f)
                 } else {
@@ -116,6 +116,7 @@ fun LaunchSplashScreen(
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var runTick by remember { mutableIntStateOf(0) }
 
+    val isDownloadingStage = progress.stage == BootstrapStage.DownloadingDb || progress.stage == BootstrapStage.DownloadingImages
     val isActiveWork = !isPaused && errorMsg == null && progress.stage != BootstrapStage.Ready
 
     // Keep screen awake while actively downloading/extracting so the OS does not kill the socket mid-download
@@ -133,7 +134,7 @@ fun LaunchSplashScreen(
 
     LaunchedEffect(runTick, isPaused) {
         if (isPaused) {
-            val (saved, total) = withContext(Dispatchers.IO) { syncEngine.peekPartialDbDownloadBytes() }
+            val (saved, total, _) = withContext(Dispatchers.IO) { syncEngine.peekPartialBootstrapState() }
             val frac = if (total > 0L && saved > 0L) (saved.toFloat() / total.toFloat()).coerceIn(0f, 1f) else progress.fraction
             progress = progress.copy(
                 stage = BootstrapStage.Paused,
@@ -148,17 +149,17 @@ fun LaunchSplashScreen(
 
         errorMsg = null
         try {
-            val res = syncEngine.initializeDatabase { p ->
+            val res = syncEngine.initializeAllInitialData { p ->
                 progress = p
             }
             res.onSuccess {
                 val ready = withContext(Dispatchers.Main) { onReady() }
                 if (!ready) {
-                    errorMsg = "データベースの完全性検証に失敗しました。再試行してください。"
+                    errorMsg = "データの完全性検証に失敗しました。再試行してください。"
                 }
             }.onFailure { err ->
                 if (err is CancellationException) throw err
-                val (saved, total) = withContext(Dispatchers.IO) { syncEngine.peekPartialDbDownloadBytes() }
+                val (saved, total, _) = withContext(Dispatchers.IO) { syncEngine.peekPartialBootstrapState() }
                 progress = progress.copy(
                     downloadedBytes = saved,
                     totalBytes = total.coerceAtLeast(progress.totalBytes),
@@ -174,15 +175,18 @@ fun LaunchSplashScreen(
     val targetFraction = progress.fraction?.coerceIn(0f, 1f)
     val animatedFraction by animateFloatAsState(
         targetValue = targetFraction ?: 0f,
-        animationSpec = tween(durationMillis = 220),
+        animationSpec = tween(durationMillis = 200),
         label = "bootstrap_progress"
     )
 
     val activeStepIndex = when (progress.stage) {
-        BootstrapStage.Checking, BootstrapStage.Downloading, BootstrapStage.Paused -> 0
-        BootstrapStage.Verifying -> 1
-        BootstrapStage.Extracting, BootstrapStage.Validating -> 2
-        BootstrapStage.Ready -> 3
+        BootstrapStage.Checking -> if (initialPartial.third) 2 else 0
+        BootstrapStage.DownloadingDb, BootstrapStage.VerifyingDb -> 0
+        BootstrapStage.ExtractingDb, BootstrapStage.ValidatingDb -> 1
+        BootstrapStage.DownloadingImages, BootstrapStage.VerifyingImages -> 2
+        BootstrapStage.ExtractingImages -> 3
+        BootstrapStage.Paused -> if (syncEngine.peekPartialBootstrapState().third) 2 else 0
+        BootstrapStage.Ready -> 4
     }
 
     Box(
@@ -230,7 +234,7 @@ fun LaunchSplashScreen(
                     letterSpacing = 4.sp
                 )
                 Text(
-                    text = "初回データベース準備",
+                    text = "初回データ・画像準備",
                     color = SumoColors.Gold.copy(alpha = 0.90f),
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
@@ -245,20 +249,22 @@ fun LaunchSplashScreen(
                     .clip(CARD_SHAPE)
                     .background(CARD_BG)
                     .border(1.dp, CARD_BORDER, CARD_SHAPE)
-                    .padding(horizontal = 18.dp, vertical = 18.dp),
+                    .padding(horizontal = 16.dp, vertical = 18.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // 3-Step indicator row
+                // 4-Step indicator row: DB取得 -> DB展開 -> 画像取得 -> 画像展開
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    StepBadge(index = 1, label = "取得", state = stepState(0, activeStepIndex))
+                    StepBadge(index = 1, label = "DB取得", state = stepState(0, activeStepIndex))
                     StepConnector(completed = activeStepIndex > 0, modifier = Modifier.weight(1f))
-                    StepBadge(index = 2, label = "検証", state = stepState(1, activeStepIndex))
+                    StepBadge(index = 2, label = "DB展開", state = stepState(1, activeStepIndex))
                     StepConnector(completed = activeStepIndex > 1, modifier = Modifier.weight(1f))
-                    StepBadge(index = 3, label = "展開", state = stepState(2, activeStepIndex))
+                    StepBadge(index = 3, label = "画像取得", state = stepState(2, activeStepIndex))
+                    StepConnector(completed = activeStepIndex > 2, modifier = Modifier.weight(1f))
+                    StepBadge(index = 4, label = "画像展開", state = stepState(3, activeStepIndex))
                 }
 
                 // Current status title + percentage
@@ -306,15 +312,19 @@ fun LaunchSplashScreen(
                     )
                 }
 
-                // Telemetry row (MB / Total MB + live speed)
+                // Telemetry row (MB / Total MB or Image Count + live speed)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     val volumeText = when {
-                        progress.totalBytes > 0L -> "${formatMb(progress.downloadedBytes)} / ${formatMb(progress.totalBytes)}"
-                        progress.downloadedBytes > 0L -> formatMb(progress.downloadedBytes)
+                        progress.stage == BootstrapStage.ExtractingImages && progress.detailTotal > 0 ->
+                            "${String.format(Locale.US, "%,d", progress.detailCount)} / ${String.format(Locale.US, "%,d", progress.detailTotal)} 枚"
+                        progress.totalBytes > 0L ->
+                            "${formatMb(progress.downloadedBytes)} / ${formatMb(progress.totalBytes)}"
+                        progress.downloadedBytes > 0L ->
+                            formatMb(progress.downloadedBytes)
                         else -> "接続中..."
                     }
                     Text(
@@ -323,7 +333,7 @@ fun LaunchSplashScreen(
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium
                     )
-                    val speedText = if (isActiveWork && progress.stage == BootstrapStage.Downloading) {
+                    val speedText = if (isActiveWork && isDownloadingStage) {
                         formatSpeed(progress.speedBytesPerSec)
                     } else {
                         ""
@@ -338,8 +348,8 @@ fun LaunchSplashScreen(
                     }
                 }
 
-                // Resumable badge (shown when resuming or holding saved progress)
-                if (progress.resumedFromBytes > 0L && progress.stage == BootstrapStage.Downloading && errorMsg == null) {
+                // Resumable badge
+                if (progress.resumedFromBytes > 0L && isDownloadingStage && errorMsg == null) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -426,7 +436,7 @@ fun LaunchSplashScreen(
                             fontSize = 14.sp
                         )
                     }
-                } else if (progress.stage == BootstrapStage.Downloading) {
+                } else if (isDownloadingStage) {
                     OutlinedButton(
                         onClick = { isPaused = true },
                         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
@@ -443,7 +453,7 @@ fun LaunchSplashScreen(
 
             // Reassuring footer note
             Text(
-                text = "全場所の番付・取組データベース（約72MB）の取得と整合性検証が完了すると自動的に開始します。\n通信が途切れても次回起動時に続きから再開されます。",
+                text = "初回のみデータベース（約72MB）と力士・決まり手画像（約72MB）を取得・検証します。\n完了後は全データを高速にオフライン閲覧できます（途中中断しても続きから再開可能）。",
                 color = Color.White.copy(alpha = 0.56f),
                 fontSize = 11.sp,
                 lineHeight = 17.sp,
@@ -463,9 +473,9 @@ private fun stepState(stepIndex: Int, activeStepIndex: Int): StepState = when {
 
 @Composable
 private fun StepBadge(index: Int, label: String, state: StepState) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         val circleBg = when (state) {
             StepState.Done -> SumoColors.Gold
@@ -502,7 +512,7 @@ private fun StepBadge(index: Int, label: String, state: StepState) {
                 StepState.Active -> Color.White
                 StepState.Pending -> Color.White.copy(alpha = 0.50f)
             },
-            fontSize = 12.sp,
+            fontSize = 10.5.sp,
             fontWeight = if (state == StepState.Active) FontWeight.Bold else FontWeight.Medium
         )
     }
@@ -512,7 +522,7 @@ private fun StepBadge(index: Int, label: String, state: StepState) {
 private fun StepConnector(completed: Boolean, modifier: Modifier = Modifier) {
     Box(
         modifier = modifier
-            .padding(horizontal = 8.dp)
+            .padding(start = 4.dp, end = 4.dp, bottom = 16.dp)
             .height(1.5.dp)
             .clip(PILL_SHAPE)
             .background(if (completed) SumoColors.Gold else Color.White.copy(alpha = 0.16f))
@@ -527,6 +537,6 @@ private fun friendlyErrorMessage(err: Throwable): String {
         err is java.net.SocketTimeoutException || raw.contains("timed out", ignoreCase = true) ->
             "通信がタイムアウトしました。電波状況の良い場所で再試行してください。"
         raw.isNotBlank() -> raw
-        else -> "データベースの初期化に失敗しました。再試行してください。"
+        else -> "データの初期化に失敗しました。再試行してください。"
     }
 }

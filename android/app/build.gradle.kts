@@ -25,7 +25,7 @@ val hasReleaseSigning = !releaseStoreFile.isNullOrBlank() &&
     !releaseKeyPassword.isNullOrBlank() &&
     rootProject.file(releaseStoreFile).exists()
 
-val appVersionName = "1.0.0"
+val appVersionName = "1.0.1"
 
 base {
     archivesName.set("grandsumo-v$appVersionName")
@@ -39,7 +39,7 @@ android {
         applicationId = "com.grandsumo.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
+        versionCode = 2
         versionName = appVersionName
     }
 

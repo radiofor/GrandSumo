@@ -133,15 +133,17 @@ class MainActivity : ComponentActivity() {
                 val dataRevision by app.dataRevision.collectAsState()
                 val imageReloadTick by app.imageReloadTick.collectAsState()
 
-                var dbReady by remember { mutableStateOf(database.hasDbFileQuick()) }
+                var dataReady by remember { mutableStateOf(database.hasAllInitialDataQuick()) }
                 var latestBashoId by remember { mutableStateOf(database.peekAllBashos().firstOrNull()?.bashoId ?: "") }
 
                 // Verify DB & warm caches off Main Thread so Frame 0 never stalls on SQLite open/WAL switch
-                LaunchedEffect(dbReady, dataRevision) {
-                    if (dbReady) {
-                        val valid = withContext(Dispatchers.IO) { database.isReady() }
+                LaunchedEffect(dataReady, dataRevision) {
+                    if (dataReady) {
+                        val valid = withContext(Dispatchers.IO) {
+                            database.isReady() && database.hasImagesReadyQuick()
+                        }
                         if (!valid) {
-                            dbReady = false
+                            dataReady = false
                             return@LaunchedEffect
                         }
                         runCatching { database.getLatestBashoId() }.getOrNull()?.let { latestBashoId = it }
@@ -149,27 +151,21 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                LaunchedEffect(dbReady) {
-                    if (dbReady && syncEngine.autoCheckOnLaunch && syncEngine.baseUrl.isNotBlank()) {
+                LaunchedEffect(dataReady) {
+                    if (dataReady && syncEngine.autoCheckOnLaunch && syncEngine.baseUrl.isNotBlank()) {
                         app.startCloudPatchCheck(silentIfNoChange = true)
                     }
                 }
 
-                LaunchedEffect(dbReady) {
-                    if (dbReady) {
-                        val unpacked = syncEngine.initializeImagesInBackground()
-                        if (unpacked) {
-                            app.notifyImagesUpdated()
-                        }
-                    }
-                }
-
-                if (!dbReady) {
+                if (!dataReady) {
                     LaunchSplashScreen(
                         syncEngine = syncEngine,
                         onReady = {
-                            val ok = database.isReady()
-                            dbReady = ok
+                            val ok = database.isReady() && database.hasImagesReadyQuick()
+                            if (ok) {
+                                app.notifyImagesUpdated()
+                            }
+                            dataReady = ok
                             ok
                         }
                     )

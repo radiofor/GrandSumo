@@ -549,10 +549,13 @@ data class SyncProgress(
 
 enum class BootstrapStage {
     Checking,
-    Downloading,
-    Verifying,
-    Extracting,
-    Validating,
+    DownloadingDb,
+    VerifyingDb,
+    ExtractingDb,
+    ValidatingDb,
+    DownloadingImages,
+    VerifyingImages,
+    ExtractingImages,
     Paused,
     Ready
 }
@@ -560,12 +563,14 @@ enum class BootstrapStage {
 @Immutable
 data class BootstrapProgress(
     val stage: BootstrapStage = BootstrapStage.Checking,
-    val message: String = "データベース情報を確認中...",
+    val message: String = "データ情報を確認中...",
     val fraction: Float? = null,
     val downloadedBytes: Long = 0L,
     val totalBytes: Long = 0L,
     val speedBytesPerSec: Long = 0L,
-    val resumedFromBytes: Long = 0L
+    val resumedFromBytes: Long = 0L,
+    val detailCount: Int = 0,
+    val detailTotal: Int = 0
 )
 
 @Immutable

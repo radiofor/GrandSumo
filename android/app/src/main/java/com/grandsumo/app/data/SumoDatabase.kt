@@ -229,6 +229,10 @@ class SumoDatabase(private val context: Context) {
     suspend fun warmUpCoreCaches() = withContext(Dispatchers.IO) {
         warmUpMutex.withLock {
             try {
+                // Build O(1) image inventory FIRST (~15ms) so portraits render instantly even if user taps Banzuke right away
+                if (existingImagesSet == null && imagesCompleteMarker.exists()) {
+                    refreshImageInventory()
+                }
                 val bashos = getAllBashos()
                 bashos.firstOrNull()?.bashoId?.let { latest ->
                     getHomeBashoDigest(latest)
@@ -252,10 +256,6 @@ class SumoDatabase(private val context: Context) {
                             if (n.isNotEmpty()) put(n, k.sekitorikunIdx)
                         }
                     }
-                }
-                // Build O(1) image inventory if images are already unpacked
-                if (existingImagesSet == null && File(imagesDir, ".unpacked_v2").exists()) {
-                    refreshImageInventory()
                 }
                 // Build the ~1.9MB in-memory search + records index + filter options in one single slim scan (~45ms)
                 ensureSearchIndex()
@@ -403,9 +403,17 @@ class SumoDatabase(private val context: Context) {
     val dbCompleteMarker: File
         get() = File(dataRootDir, ".db_complete_v1")
 
+    /** Written only after images_pack.zip SHA-256 verification and full unzip succeed. */
+    val imagesCompleteMarker: File
+        get() = File(imagesDir, ".unpacked_v2")
+
     /** Fast non-SQLite file check safe on main thread for Frame-0 startup routing. */
     fun hasDbFileQuick(): Boolean =
         dbCompleteMarker.exists() && dbFile.exists() && dbFile.length() >= 10L * 1024 * 1024L
+
+    fun hasImagesReadyQuick(): Boolean = imagesCompleteMarker.exists()
+
+    fun hasAllInitialDataQuick(): Boolean = hasDbFileQuick() && hasImagesReadyQuick()
 
     fun deleteDbCompanionFiles() {
         listOf("-wal", "-shm", "-journal").forEach { suffix ->

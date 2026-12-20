@@ -30,6 +30,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -207,42 +208,84 @@ fun RikishiDetailScreen(
             }
             val heroHeya = formatHeyaName(loadedProfile.heyaName)
             val heroBpKey = extractBirthplaceFilterKey(loadedProfile.shusshin)
-            val statsLine = buildList {
-                loadedProfile.careerWins?.let { add("通算${it}勝") }
-                loadedProfile.makuuchiWins?.let { if (it > 0) add("幕内${it}勝") }
-                loadedProfile.yushoMakuuchi?.let { if (it > 0) add("優勝${it}回") }
-                loadedProfile.junYushoMakuuchi?.let { if (it > 0) add("準優勝${it}回") }
-            }.joinToString("・")
+            val heroStats = buildList {
+                loadedProfile.careerWins?.let { add(Triple("通算", "${it}勝", false)) }
+                loadedProfile.makuuchiWins?.let { if (it > 0) add(Triple("幕内", "${it}勝", false)) }
+                loadedProfile.yushoMakuuchi?.let { if (it > 0) add(Triple("幕内優勝", "${it}回", true)) }
+                loadedProfile.junYushoMakuuchi?.let { if (it > 0) add(Triple("準優勝", "${it}回", false)) }
+            }
 
-            val heroMetaChips: @Composable () -> Unit = {
+            val heroRankAndTegata: @Composable (Boolean) -> Unit = { centered ->
                 FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, if (centered) Alignment.CenterHorizontally else Alignment.Start),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(SumoColors.Gold)
+                            .padding(horizontal = 9.dp, vertical = 3.5.dp)
+                    ) {
+                        Text(rankLine, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = SumoColors.Indigo)
+                    }
+                    if (!loadedProfile.tegataLocalPath.isNullOrBlank()) {
+                        val isYoko = (loadedProfile.highestRank ?: loadedProfile.highestRankSumodb ?: "").contains("横綱")
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(SumoColors.Gold.copy(alpha = 0.16f))
+                                .border(0.9.dp, SumoColors.Gold.copy(alpha = 0.65f), RoundedCornerShape(6.dp))
+                                .clickable {
+                                    fullscreenPhoto = loadedProfile.tegataLocalPath to "${loadedProfile.shikona} 手形"
+                                }
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = if (isYoko) "横綱手形" else "手形",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = SumoColors.Gold
+                            )
+                        }
+                    }
+                }
+            }
+
+            val heroMetaChips: @Composable (Boolean) -> Unit = { centered ->
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, if (centered) Alignment.CenterHorizontally else Alignment.Start),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
                     itemVerticalAlignment = Alignment.CenterVertically
                 ) {
                     if (!heroHeya.isNullOrBlank() && !loadedProfile.heyaName.isNullOrBlank()) {
-                        Box(
+                        Row(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(5.dp))
-                                .background(Color.White.copy(alpha = 0.14f))
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(Color.White.copy(alpha = 0.13f))
+                                .border(0.8.dp, SumoColors.Gold.copy(alpha = 0.45f), RoundedCornerShape(7.dp))
                                 .clickable {
                                     if (loadedProfile.heyaId != null) onOpenHeya(loadedProfile.heyaId)
                                     else nav.openHeyaByName(loadedProfile.heyaName)
                                 }
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
                             Text(heroHeya, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = SumoColors.Gold)
+                            ChevronGlyph(color = SumoColors.Gold.copy(alpha = 0.85f), size = 10.dp)
                         }
                     }
                     if (!loadedProfile.shusshin.isNullOrBlank()) {
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(5.dp))
-                                .background(Color.White.copy(alpha = 0.10f))
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(Color.White.copy(alpha = 0.09f))
+                                .border(0.6.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(7.dp))
                                 .let { m ->
                                     if (heroBpKey != null) m.clickable { nav.openSearchFiltered(null, heroBpKey, null, null) } else m
                                 }
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
                         ) {
                             Text(loadedProfile.shusshin, fontSize = 11.5.sp, color = Color.White.copy(alpha = 0.94f))
                         }
@@ -250,28 +293,13 @@ fun RikishiDetailScreen(
                     if (!loadedProfile.university.isNullOrBlank()) {
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(5.dp))
-                                .background(Color.White.copy(alpha = 0.10f))
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(Color.White.copy(alpha = 0.09f))
+                                .border(0.6.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(7.dp))
                                 .clickable { nav.openSearchFiltered(null, null, null, loadedProfile.university) }
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
                         ) {
-                            Text(loadedProfile.university, fontSize = 11.5.sp, color = SumoColors.Gold.copy(alpha = 0.92f))
-                        }
-                    }
-                }
-            }
-
-            val heroActionButtons: @Composable () -> Unit = {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (loadedProfile.heyaId != null) {
-                        SmallTagButton("部屋詳細", Color.White.copy(alpha = 0.18f), Color.White) { onOpenHeya(loadedProfile.heyaId) }
-                    } else if (!loadedProfile.heyaName.isNullOrBlank()) {
-                        SmallTagButton("同部屋力士", Color.White.copy(alpha = 0.18f), Color.White) { nav.openHeyaByName(loadedProfile.heyaName) }
-                    }
-                    if (!loadedProfile.tegataLocalPath.isNullOrBlank()) {
-                        val isYoko = (loadedProfile.highestRank ?: loadedProfile.highestRankSumodb ?: "").contains("横綱")
-                        SmallTagButton(if (isYoko) "横綱手形" else "手形", SumoColors.Gold, SumoColors.Indigo) {
-                            fullscreenPhoto = loadedProfile.tegataLocalPath to "${loadedProfile.shikona} 手形"
+                            Text(loadedProfile.university, fontSize = 11.5.sp, color = Color.White.copy(alpha = 0.94f))
                         }
                     }
                 }
@@ -361,19 +389,11 @@ fun RikishiDetailScreen(
                             placeholderText = loadedProfile.shikona,
                             maxDecodePx = 960
                         )
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(5.dp))
-                                .background(SumoColors.Gold)
-                                .padding(horizontal = 9.dp, vertical = 3.dp)
-                        ) {
-                            Text(rankLine, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = SumoColors.Indigo)
+                        heroRankAndTegata(true)
+                        heroMetaChips(true)
+                        if (heroStats.isNotEmpty()) {
+                            HeroStatsBar(stats = heroStats, maxColumns = 2)
                         }
-                        heroMetaChips()
-                        if (statsLine.isNotEmpty()) {
-                            Text(statsLine, fontSize = 11.5.sp, color = Color.White.copy(alpha = 0.85f), fontWeight = FontWeight.SemiBold)
-                        }
-                        heroActionButtons()
                     }
                     Box(
                         modifier = Modifier
@@ -390,51 +410,52 @@ fun RikishiDetailScreen(
                 }
             } else {
                 Column(modifier = Modifier.fillMaxSize()) {
-                    // Sleek Deep-Indigo Hero Card (centered cleanly on portrait tablets)
+                    // Sleek Deep-Indigo Hero Card (balanced portrait + meta row + full-width KPI strip)
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(SumoColors.Indigo),
                         contentAlignment = Alignment.Center
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .widthIn(max = 820.dp)
-                                .padding(start = 14.dp, end = 14.dp, bottom = 14.dp, top = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                                .padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            LocalSumoImage(
-                                db = db,
-                                localPath = mainPhoto,
-                                contentDescription = loadedProfile.shikona,
-                                modifier = Modifier
-                                    .width(if (layout.isTabletOrWide) 88.dp else 80.dp)
-                                    .height(if (layout.isTabletOrWide) 110.dp else 100.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .border(1.5.dp, SumoColors.Gold.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
-                                    .let { m -> if (!mainPhoto.isNullOrBlank()) m.clickable { fullscreenPhoto = mainPhoto to loadedProfile.shikona } else m },
-                                contentScale = ContentScale.Crop,
-                                alignment = Alignment.TopCenter,
-                                placeholderText = loadedProfile.shikona,
-                                maxDecodePx = 640
-                            )
-
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                Box(
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                LocalSumoImage(
+                                    db = db,
+                                    localPath = mainPhoto,
+                                    contentDescription = loadedProfile.shikona,
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(4.dp))
-                                        .background(SumoColors.Gold)
-                                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                                        .width(if (layout.isTabletOrWide) 92.dp else 80.dp)
+                                        .height(if (layout.isTabletOrWide) 115.dp else 100.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .border(1.5.dp, SumoColors.Gold.copy(alpha = 0.72f), RoundedCornerShape(10.dp))
+                                        .let { m -> if (!mainPhoto.isNullOrBlank()) m.clickable { fullscreenPhoto = mainPhoto to loadedProfile.shikona } else m },
+                                    contentScale = ContentScale.Crop,
+                                    alignment = Alignment.TopCenter,
+                                    placeholderText = loadedProfile.shikona,
+                                    maxDecodePx = 640
+                                )
+
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(7.dp)
                                 ) {
-                                    Text(rankLine, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = SumoColors.Indigo)
+                                    heroRankAndTegata(false)
+                                    heroMetaChips(false)
                                 }
-                                heroMetaChips()
-                                if (statsLine.isNotEmpty()) {
-                                    Text(statsLine, fontSize = 11.sp, color = Color.White.copy(alpha = 0.80f), fontWeight = FontWeight.SemiBold)
-                                }
-                                heroActionButtons()
+                            }
+
+                            if (heroStats.isNotEmpty()) {
+                                HeroStatsBar(stats = heroStats, maxColumns = 4)
                             }
                         }
                     }
@@ -464,22 +485,58 @@ fun RikishiDetailScreen(
 }
 
 @Composable
-private fun SmallTagButton(
-    label: String,
-    bg: Color,
-    fg: Color = Color.White,
-    onClick: () -> Unit
+private fun HeroStatsBar(
+    stats: List<Triple<String, String, Boolean>>,
+    maxColumns: Int
 ) {
-    Box(
+    val rows = stats.chunked(maxColumns.coerceAtLeast(1))
+    Column(
         modifier = Modifier
-            .heightIn(min = 28.dp)
-            .clip(RoundedCornerShape(6.dp))
-            .background(bg)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 9.dp, vertical = 4.dp),
-        contentAlignment = Alignment.Center
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color.White.copy(alpha = 0.07f))
+            .border(0.7.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(10.dp))
     ) {
-        Text(label, fontSize = 10.5.sp, color = fg, fontWeight = FontWeight.Bold)
+        rows.forEachIndexed { rowIdx, rowItems ->
+            if (rowIdx > 0) {
+                HorizontalDivider(color = Color.White.copy(alpha = 0.12f), thickness = 0.6.dp)
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                rowItems.forEachIndexed { idx, (label, value, highlightGold) ->
+                    if (idx > 0) {
+                        Box(
+                            modifier = Modifier
+                                .width(0.6.dp)
+                                .height(24.dp)
+                                .background(Color.White.copy(alpha = 0.15f))
+                        )
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(1.dp)
+                    ) {
+                        Text(
+                            text = label,
+                            fontSize = 10.sp,
+                            color = Color.White.copy(alpha = 0.66f),
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = value,
+                            fontSize = 14.sp,
+                            color = if (highlightGold) SumoColors.Gold else Color.White,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
