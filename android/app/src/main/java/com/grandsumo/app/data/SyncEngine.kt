@@ -3,7 +3,10 @@ package com.grandsumo.app.data
 import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -83,26 +86,57 @@ class SyncEngine(
     val autoCheckOnLaunch: Boolean = true
 
     // =========================================================================
-    // 0. Zero-Config First-Launch Bootstrap (Cloud Download or Bundled Assets)
+    // 0. Zero-Config First-Launch Bootstrap (Resumable Cloud Download + Strict Verification)
     // =========================================================================
 
+    private val dbPartFile: File
+        get() = File(database.dataRootDir, "sumo_release.db.gz.part")
+
+    private val dbPartMetaFile: File
+        get() = File(database.dataRootDir, "sumo_release.db.gz.part.meta")
+
+    private val imagesPartFile: File
+        get() = File(database.dataRootDir, "images_pack.zip.part")
+
     /**
-     * Prepares the local SQLite database on first launch:
-     *  - If bundled assets exist, unpacks them locally.
-     *  - Otherwise (Lightweight APK), downloads sumo_release.db.gz from GitHub Release
-     *    (`data-latest`) with SHA-256 verification and live MB progress.
+     * Reads any previously saved partial DB download progress from disk (safe to call before starting).
+     * Returns (savedBytes, expectedTotalBytes).
      */
-    suspend fun initializeDatabase(onProgress: (SyncProgress) -> Unit): Result<Unit> =
+    fun peekPartialDbDownloadBytes(): Pair<Long, Long> {
+        val part = dbPartFile
+        if (!part.exists()) return 0L to 0L
+        val saved = part.length().coerceAtLeast(0L)
+        if (saved <= 0L) return 0L to 0L
+        val total = runCatching {
+            val parts = dbPartMetaFile.takeIf { it.exists() }?.readText()?.trim()?.split("|")
+            parts?.getOrNull(1)?.toLongOrNull() ?: 0L
+        }.getOrDefault(0L)
+        return saved to total
+    }
+
+    /**
+     * Prepares the local SQLite database on first launch with strict completeness guarantees:
+     *  - Supports HTTP Range (206 Partial Content) resumable download after network drop / pause / app kill.
+     *  - Enforces full SHA-256 verification before extraction.
+     *  - Enforces SQLite PRAGMA quick_check + core table row verification before atomic swap.
+     *  - Writes `.db_complete_v1` marker ONLY after everything succeeds (zero partial-DB loopholes).
+     */
+    suspend fun initializeDatabase(onProgress: (BootstrapProgress) -> Unit): Result<Unit> =
         withContext(Dispatchers.IO) {
             writeMutex.withLock {
-                runCatching {
-                    if (database.isReady()) return@runCatching
+                try {
+                    if (database.isReady()) {
+                        onProgress(BootstrapProgress(BootstrapStage.Ready, "準備完了", 1f))
+                        return@withLock Result.success(Unit)
+                    }
                     database.dataRootDir.mkdirs()
+                    // Remove any stale completion marker until the new DB passes full verification
+                    if (database.dbCompleteMarker.exists()) {
+                        database.dbCompleteMarker.delete()
+                    }
                     val tmpFile = File(database.dataRootDir, "sumo_release.db.tmp")
-                    val gzFile = File(database.dataRootDir, "sumo_release.db.gz.dl")
                     try {
                         if (tmpFile.exists()) tmpFile.delete()
-                        if (gzFile.exists()) gzFile.delete()
 
                         val assetList = context.assets.list("") ?: emptyArray()
                         val bundledName = when {
@@ -112,18 +146,39 @@ class SyncEngine(
                         }
 
                         if (bundledName != null) {
-                            onProgress(SyncProgress(true, "データを準備しています...", 0.15f))
+                            onProgress(BootstrapProgress(BootstrapStage.Extracting, "同梱データベースを展開中...", 0.10f))
                             context.assets.open(bundledName).use { raw ->
-                                unpackStreamToTempDb(raw, tmpFile, 0.15f, 0.95f, 320L * 1024 * 1024, onProgress)
+                                unpackStreamToTempDb(raw, tmpFile, 320L * 1024 * 1024) { done, est ->
+                                    val frac = (0.10f + 0.80f * (done.toFloat() / est.toFloat())).coerceIn(0.10f, 0.90f)
+                                    onProgress(BootstrapProgress(BootstrapStage.Extracting, "同梱データベースを展開中...", frac, done, est))
+                                }
                             }
-                            swapDatabaseFile(tmpFile)
-                            onProgress(SyncProgress(false, "", 1f))
-                            return@runCatching
+                            validateTempDatabase(tmpFile, onProgress)
+                            swapDatabaseFileAndMarkComplete(tmpFile, sha256 = "bundled")
+                            onProgress(BootstrapProgress(BootstrapStage.Ready, "準備完了", 1f))
+                            return@withLock Result.success(Unit)
                         }
 
-                        // Lightweight APK: download base DB from GitHub Release data-latest
-                        onProgress(SyncProgress(true, "データベース情報を確認中...", 0.03f))
+                        // Lightweight APK: resumable download from GitHub Release `data-latest`
+                        val (savedBefore, savedTotalBefore) = peekPartialDbDownloadBytes()
+                        onProgress(
+                            BootstrapProgress(
+                                stage = BootstrapStage.Checking,
+                                message = "最新のデータベース情報を確認中...",
+                                fraction = if (savedBefore > 0L && savedTotalBefore > 0L) {
+                                    (savedBefore.toFloat() / savedTotalBefore.toFloat()).coerceIn(0f, 0.99f)
+                                } else {
+                                    null
+                                },
+                                downloadedBytes = savedBefore,
+                                totalBytes = savedTotalBefore,
+                                resumedFromBytes = savedBefore
+                            )
+                        )
+
                         val mf = JSONObject(fetchText("$baseUrl/manifest.json"))
+                        currentCoroutineContext().ensureActive()
+
                         val artifacts = mf.optJSONObject("artifacts")
                         val gzMeta = artifacts?.optJSONObject("sumo_release.db.gz")
                         val dbMeta = artifacts?.optJSONObject("sumo_release.db")
@@ -132,69 +187,134 @@ class SyncEngine(
                         val estUncompressedBytes = (dbMeta?.optLong("size_bytes", 0L) ?: 0L)
                             .takeIf { it > 0L } ?: (320L * 1024 * 1024)
 
-                        val actualGzSha = downloadFile("$baseUrl/sumo_release.db.gz", gzFile) { done, tot ->
-                            val totalBytes = if (tot > 0L) tot else manifestGzBytes
-                            val frac = if (totalBytes > 0L) {
-                                (0.05f + 0.72f * (done.toFloat() / totalBytes.toFloat())).coerceIn(0.05f, 0.77f)
-                            } else {
-                                null
-                            }
-                            val label = if (totalBytes > 0L) {
-                                String.format(
-                                    Locale.US,
-                                    "初回データベースを取得中... %.1f / %.1f MB",
-                                    done / 1048576.0,
-                                    totalBytes / 1048576.0
+                        val partFile = dbPartFile
+                        val actualGzSha = downloadFileResumable(
+                            urlStr = "$baseUrl/sumo_release.db.gz",
+                            partFile = partFile,
+                            expectedSha = expectedGzSha,
+                            expectedTotalBytes = manifestGzBytes,
+                            onDownloading = { done, total, speed, resumedFrom ->
+                                val frac = if (total > 0L) (done.toFloat() / total.toFloat()).coerceIn(0f, 1f) else null
+                                val msg = if (resumedFrom > 0L) {
+                                    "前回の続きからダウンロード中..."
+                                } else {
+                                    "初回データベースをダウンロード中..."
+                                }
+                                onProgress(
+                                    BootstrapProgress(
+                                        stage = BootstrapStage.Downloading,
+                                        message = msg,
+                                        fraction = frac,
+                                        downloadedBytes = done,
+                                        totalBytes = total,
+                                        speedBytesPerSec = speed,
+                                        resumedFromBytes = resumedFrom
+                                    )
                                 )
-                            } else {
-                                String.format(Locale.US, "初回データベースを取得中... %.1f MB", done / 1048576.0)
+                            },
+                            onVerifying = { total ->
+                                onProgress(
+                                    BootstrapProgress(
+                                        stage = BootstrapStage.Verifying,
+                                        message = "ファイルの整合性（SHA-256）を検証中...",
+                                        fraction = 1f,
+                                        downloadedBytes = total,
+                                        totalBytes = total
+                                    )
+                                )
                             }
-                            onProgress(SyncProgress(true, label, frac))
-                        }
-                        if (expectedGzSha != null && !actualGzSha.equals(expectedGzSha, ignoreCase = true)) {
-                            error("データベースの整合性検証に失敗しました")
-                        }
-
-                        onProgress(SyncProgress(true, "データベースを展開中...", 0.78f))
-                        FileInputStream(gzFile).use { fis ->
-                            unpackStreamToTempDb(fis, tmpFile, 0.78f, 0.96f, estUncompressedBytes, onProgress)
-                        }
-
-                        onProgress(SyncProgress(true, "データベースを検証中...", 0.97f))
-                        val testDb = SQLiteDatabase.openDatabase(
-                            tmpFile.absolutePath,
-                            null,
-                            SQLiteDatabase.OPEN_READONLY
                         )
-                        val bashoCount = try {
-                            testDb.rawQuery("SELECT COUNT(*) FROM basho", null).use {
-                                if (it.moveToFirst()) it.getInt(0) else 0
-                            }
-                        } finally {
-                            testDb.close()
-                        }
-                        if (bashoCount <= 0) {
-                            error("有効な大相撲データベースではありません")
+
+                        if (expectedGzSha != null && !actualGzSha.equals(expectedGzSha, ignoreCase = true)) {
+                            // Corrupted complete file: discard so next retry starts cleanly
+                            clearResumablePart(partFile)
+                            error("データベースの整合性検証（SHA-256）に失敗しました。再試行してください。")
                         }
 
-                        swapDatabaseFile(tmpFile)
+                        currentCoroutineContext().ensureActive()
+                        onProgress(
+                            BootstrapProgress(
+                                stage = BootstrapStage.Extracting,
+                                message = "データベースを展開中...",
+                                fraction = 0f,
+                                downloadedBytes = 0L,
+                                totalBytes = estUncompressedBytes
+                            )
+                        )
+                        FileInputStream(partFile).use { fis ->
+                            unpackStreamToTempDb(fis, tmpFile, estUncompressedBytes) { written, est ->
+                                val frac = (written.toFloat() / est.toFloat()).coerceIn(0f, 0.99f)
+                                onProgress(
+                                    BootstrapProgress(
+                                        stage = BootstrapStage.Extracting,
+                                        message = "データベースを展開中...",
+                                        fraction = frac,
+                                        downloadedBytes = written,
+                                        totalBytes = est
+                                    )
+                                )
+                            }
+                        }
+
+                        validateTempDatabase(tmpFile, onProgress)
+                        swapDatabaseFileAndMarkComplete(tmpFile, sha256 = actualGzSha)
                         markBakedPatchesApplied(mf)
-                        onProgress(SyncProgress(false, "", 1f))
+                        // Only delete the verified .gz.part AFTER the final SQLite DB is safely swapped & marked complete
+                        clearResumablePart(partFile)
+                        onProgress(BootstrapProgress(BootstrapStage.Ready, "準備完了", 1f))
+                        Result.success(Unit)
                     } finally {
-                        if (gzFile.exists()) gzFile.delete()
                         if (tmpFile.exists()) tmpFile.delete()
                     }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    Result.failure(e)
                 }
             }
         }
 
-    private fun unpackStreamToTempDb(
+    private suspend fun validateTempDatabase(
+        tmpFile: File,
+        onProgress: (BootstrapProgress) -> Unit
+    ) {
+        currentCoroutineContext().ensureActive()
+        onProgress(
+            BootstrapProgress(
+                stage = BootstrapStage.Validating,
+                message = "データベースの完全性を検証中...",
+                fraction = 0.96f
+            )
+        )
+        val testDb = SQLiteDatabase.openDatabase(
+            tmpFile.absolutePath,
+            null,
+            SQLiteDatabase.OPEN_READONLY
+        )
+        try {
+            val integrity = testDb.rawQuery("PRAGMA quick_check", null).use {
+                if (it.moveToFirst()) it.getString(0) else null
+            }
+            if (!integrity.equals("ok", ignoreCase = true)) {
+                error("データベースの整合性チェックに失敗しました（$integrity）")
+            }
+            val requiredTables = arrayOf("basho", "rikishi", "banzuke", "torikumi")
+            for (tbl in requiredTables) {
+                val hasRow = testDb.rawQuery("SELECT 1 FROM $tbl LIMIT 1", null).use { it.moveToFirst() }
+                if (!hasRow) {
+                    error("データベースが不完全です（$tbl テーブルが空です）")
+                }
+            }
+        } finally {
+            testDb.close()
+        }
+    }
+
+    private suspend fun unpackStreamToTempDb(
         raw: InputStream,
         tmpFile: File,
-        startFrac: Float,
-        endFrac: Float,
         estTotalBytes: Long,
-        onProgress: (SyncProgress) -> Unit
+        onBytes: (Long, Long) -> Unit
     ) {
         BufferedInputStream(raw, 128 * 1024).use { bis ->
             bis.mark(4)
@@ -209,18 +329,17 @@ class SyncEngine(
                     var written = 0L
                     var lastEmit = 0L
                     while (true) {
+                        currentCoroutineContext().ensureActive()
                         val n = stream.read(buf)
                         if (n <= 0) break
                         out.write(buf, 0, n)
                         written += n
-                        if (written - lastEmit >= 16L * 1024 * 1024) {
+                        if (written - lastEmit >= 8L * 1024 * 1024) {
                             lastEmit = written
-                            val span = (endFrac - startFrac).coerceAtLeast(0.01f)
-                            val frac = (startFrac + span * (written.toFloat() / estTotalBytes.toFloat()))
-                                .coerceIn(startFrac, endFrac)
-                            onProgress(SyncProgress(true, "データベースを展開中...", frac))
+                            onBytes(written, estTotalBytes)
                         }
                     }
+                    onBytes(written, estTotalBytes.coerceAtLeast(written))
                 }
             }
         }
@@ -259,13 +378,13 @@ class SyncEngine(
 
     /**
      * Silently prepares images_pack.zip in the background without blocking app browsing:
-     * unpacks from APK assets if bundled, or downloads & verifies from GitHub Release (`data-latest`).
+     * supports HTTP Range resumable download so interrupted image downloads pick up cleanly on next launch.
      */
     suspend fun initializeImagesInBackground(): Boolean = withContext(Dispatchers.IO) {
         imageUnpackMutex.withLock {
             val marker = File(database.imagesDir, ".unpacked_v2")
             if (marker.exists()) return@withLock false
-            val zipFile = File(database.dataRootDir, "images_pack.zip.dl")
+            val partFile = imagesPartFile
             try {
                 database.dataRootDir.mkdirs()
                 val list = context.assets.list("") ?: emptyArray()
@@ -284,8 +403,17 @@ class SyncEngine(
                 val mf = JSONObject(fetchText("$baseUrl/manifest.json"))
                 val zipMeta = mf.optJSONObject("artifacts")?.optJSONObject("images_pack.zip")
                 val expectedSha = zipMeta?.optString("sha256", "")?.ifBlank { null }
-                val actualSha = downloadFile("$baseUrl/images_pack.zip", zipFile) { _, _ -> }
+                val expectedBytes = zipMeta?.optLong("size_bytes", 0L) ?: 0L
+                val actualSha = downloadFileResumable(
+                    urlStr = "$baseUrl/images_pack.zip",
+                    partFile = partFile,
+                    expectedSha = expectedSha,
+                    expectedTotalBytes = expectedBytes,
+                    onDownloading = { _, _, _, _ -> },
+                    onVerifying = { _ -> }
+                )
                 if (expectedSha != null && !actualSha.equals(expectedSha, ignoreCase = true)) {
+                    clearResumablePart(partFile)
                     return@withLock false
                 }
 
@@ -293,20 +421,23 @@ class SyncEngine(
                     database.imagesDir.deleteRecursively()
                 }
                 database.imagesDir.mkdirs()
-                FileInputStream(zipFile).use { fis ->
+                FileInputStream(partFile).use { fis ->
                     unzipIntoImages(fis)
                 }
                 marker.writeText("ok")
+                clearResumablePart(partFile)
                 true
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (_: Exception) {
+                // Preserve partFile on disk so next app launch resumes from exact byte
                 false
-            } finally {
-                if (zipFile.exists()) zipFile.delete()
             }
         }
     }
 
-    private fun swapDatabaseFile(tmpFile: File) {
+    private fun swapDatabaseFileAndMarkComplete(tmpFile: File, sha256: String) {
+        if (database.dbCompleteMarker.exists()) database.dbCompleteMarker.delete()
         database.close()
         database.deleteDbCompanionFiles()
         if (database.dbFile.exists()) database.dbFile.delete()
@@ -315,6 +446,7 @@ class SyncEngine(
             tmpFile.delete()
         }
         database.open()
+        database.dbCompleteMarker.writeText("ok|$sha256|${Instant.now()}")
     }
 
     private fun unzipIntoImages(input: InputStream): Int {
@@ -1018,7 +1150,151 @@ class SyncEngine(
         }
     }
 
-    /** Streams remote file to disk while computing SHA-256 on the fly (eliminates a second full-file disk read). */
+    private fun clearResumablePart(partFile: File) {
+        val meta = File(partFile.parentFile, "${partFile.name}.meta")
+        if (partFile.exists()) partFile.delete()
+        if (meta.exists()) meta.delete()
+    }
+
+    private suspend fun sha256File(file: File): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        BufferedInputStream(FileInputStream(file), 128 * 1024).use { input ->
+            val buf = ByteArray(128 * 1024)
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val n = input.read(buf)
+                if (n <= 0) break
+                md.update(buf, 0, n)
+            }
+        }
+        return md.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    /**
+     * HTTP Range (206 Partial Content) resumable downloader with version-matched sidecar metadata.
+     * Preserves `.part` on network drop / cancellation so the next attempt continues from exact byte.
+     */
+    private suspend fun downloadFileResumable(
+        urlStr: String,
+        partFile: File,
+        expectedSha: String?,
+        expectedTotalBytes: Long,
+        onDownloading: (done: Long, total: Long, speedBps: Long, resumedFrom: Long) -> Unit,
+        onVerifying: (total: Long) -> Unit
+    ): String {
+        partFile.parentFile?.mkdirs()
+        val metaFile = File(partFile.parentFile, "${partFile.name}.meta")
+        val targetMeta = "${expectedSha.orEmpty()}|$expectedTotalBytes"
+
+        var existingBytes = 0L
+        if (partFile.exists()) {
+            val savedMeta = runCatching { metaFile.takeIf { it.exists() }?.readText()?.trim() }.getOrNull()
+            val len = partFile.length()
+            val metaMatches = expectedSha == null || savedMeta == targetMeta
+            val sizeValid = len > 0L && (expectedTotalBytes <= 0L || len <= expectedTotalBytes)
+            if (metaMatches && sizeValid) {
+                existingBytes = len
+            } else {
+                clearResumablePart(partFile)
+            }
+        }
+
+        // Already 100% downloaded in a previous attempt -> skip network & verify SHA-256 directly!
+        if (expectedTotalBytes > 0L && existingBytes == expectedTotalBytes) {
+            onVerifying(expectedTotalBytes)
+            return sha256File(partFile)
+        }
+
+        metaFile.writeText(targetMeta)
+
+        var attempt = 0
+        while (attempt < 2) {
+            attempt++
+            currentCoroutineContext().ensureActive()
+            val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 20_000
+                readTimeout = 60_000
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "GrandSumoAndroid/1.0")
+                if (existingBytes > 0L) {
+                    setRequestProperty("Range", "bytes=$existingBytes-")
+                }
+            }
+            try {
+                val code = conn.responseCode
+                if (code == 416 && existingBytes > 0L && attempt == 1) {
+                    // Range out of bounds (file changed remotely) -> restart cleanly from 0
+                    clearResumablePart(partFile)
+                    existingBytes = 0L
+                    metaFile.writeText(targetMeta)
+                    continue
+                }
+                if (code != 200 && code != 206) {
+                    error("HTTP $code: $urlStr")
+                }
+
+                val isResuming = (code == 206 && existingBytes > 0L)
+                val startOffset = if (isResuming) existingBytes else 0L
+                val contentLen = conn.contentLengthLong
+                val totalBytes = when {
+                    isResuming && contentLen > 0L -> startOffset + contentLen
+                    !isResuming && contentLen > 0L -> contentLen
+                    else -> expectedTotalBytes
+                }
+
+                // Compute streaming SHA-256 directly when starting at byte 0; otherwise hash full file after finish
+                val streamMd = if (!isResuming) MessageDigest.getInstance("SHA-256") else null
+                var done = startOffset
+                onDownloading(done, totalBytes, 0L, startOffset)
+
+                var lastEmitTimeNs = System.nanoTime()
+                var lastEmitBytes = done
+                var smoothSpeed = 0.0
+
+                BufferedInputStream(conn.inputStream, 64 * 1024).use { input ->
+                    BufferedOutputStream(FileOutputStream(partFile, isResuming), 64 * 1024).use { out ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            out.write(buf, 0, n)
+                            streamMd?.update(buf, 0, n)
+                            done += n
+
+                            val nowNs = System.nanoTime()
+                            val dtNs = nowNs - lastEmitTimeNs
+                            if (dtNs >= 300_000_000L || (totalBytes > 0L && done >= totalBytes)) {
+                                val deltaBytes = (done - lastEmitBytes).coerceAtLeast(0L)
+                                val instBps = if (dtNs > 0L) deltaBytes * 1_000_000_000.0 / dtNs else 0.0
+                                smoothSpeed = if (smoothSpeed <= 0.0) instBps else smoothSpeed * 0.65 + instBps * 0.35
+                                onDownloading(done, totalBytes, smoothSpeed.toLong(), startOffset)
+                                lastEmitTimeNs = nowNs
+                                lastEmitBytes = done
+                            }
+                        }
+                        out.flush()
+                    }
+                }
+
+                if (expectedTotalBytes > 0L && done != expectedTotalBytes) {
+                    error("ダウンロードが途中で中断されました（${String.format(Locale.US, "%.1f", done / 1048576.0)} / ${String.format(Locale.US, "%.1f", expectedTotalBytes / 1048576.0)} MB）。続きから再試行できます。")
+                }
+
+                onVerifying(if (totalBytes > 0L) totalBytes else done)
+                return if (streamMd != null) {
+                    streamMd.digest().joinToString("") { "%02x".format(it) }
+                } else {
+                    sha256File(partFile)
+                }
+            } finally {
+                conn.disconnect()
+            }
+        }
+        error("ダウンロードに失敗しました")
+    }
+
+    /** Streams remote file to disk while computing SHA-256 on the fly (used for small incremental patches). */
     private fun downloadFile(urlStr: String, dest: File, onBytes: (Long, Long) -> Unit): String {
         val tmp = File(dest.parentFile, "${dest.name}.part")
         val md = MessageDigest.getInstance("SHA-256")

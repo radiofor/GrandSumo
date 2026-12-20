@@ -547,6 +547,27 @@ data class SyncProgress(
     val fraction: Float? = null
 )
 
+enum class BootstrapStage {
+    Checking,
+    Downloading,
+    Verifying,
+    Extracting,
+    Validating,
+    Paused,
+    Ready
+}
+
+@Immutable
+data class BootstrapProgress(
+    val stage: BootstrapStage = BootstrapStage.Checking,
+    val message: String = "データベース情報を確認中...",
+    val fraction: Float? = null,
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = 0L,
+    val speedBytesPerSec: Long = 0L,
+    val resumedFromBytes: Long = 0L
+)
+
 @Immutable
 data class CloudPatchResult(
     val appliedCount: Int,

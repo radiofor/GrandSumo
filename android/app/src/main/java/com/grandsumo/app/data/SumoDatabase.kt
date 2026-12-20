@@ -399,8 +399,13 @@ class SumoDatabase(private val context: Context) {
         }
     }
 
+    /** Written only after SHA-256 verification, GZIP extraction, and SQLite integrity check succeed. */
+    val dbCompleteMarker: File
+        get() = File(dataRootDir, ".db_complete_v1")
+
     /** Fast non-SQLite file check safe on main thread for Frame-0 startup routing. */
-    fun hasDbFileQuick(): Boolean = dbFile.exists() && dbFile.length() >= 1024 * 1024L
+    fun hasDbFileQuick(): Boolean =
+        dbCompleteMarker.exists() && dbFile.exists() && dbFile.length() >= 10L * 1024 * 1024L
 
     fun deleteDbCompanionFiles() {
         listOf("-wal", "-shm", "-journal").forEach { suffix ->
@@ -413,8 +418,17 @@ class SumoDatabase(private val context: Context) {
         if (!hasDbFileQuick()) return false
         return try {
             val d = open()
-            d.rawQuery("SELECT 1 FROM basho LIMIT 1", null).use { it.moveToFirst() }
+            val tables = arrayOf("basho", "rikishi", "banzuke", "torikumi")
+            for (tbl in tables) {
+                val hasRow = d.rawQuery("SELECT 1 FROM $tbl LIMIT 1", null).use { it.moveToFirst() }
+                if (!hasRow) {
+                    dbCompleteMarker.delete()
+                    return false
+                }
+            }
+            true
         } catch (_: Exception) {
+            dbCompleteMarker.delete()
             false
         }
     }
