@@ -28,7 +28,7 @@ val hasReleaseSigning = !releaseStoreFile.isNullOrBlank() &&
 val appVersionName = "1.0.0"
 
 base {
-    archivesName.set("GrandSumo-v$appVersionName")
+    archivesName.set("grandsumo-v$appVersionName")
 }
 
 android {
