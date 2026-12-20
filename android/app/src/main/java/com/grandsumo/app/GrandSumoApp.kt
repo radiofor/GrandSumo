@@ -20,27 +20,17 @@ import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 
 @Immutable
-data class SyncCompletionDialogData(
-    val title: String,
-    val subtitle: String,
-    val detail: String,
-    val updated: Boolean,
-    val jumpTarget: Pair<String, Int>? = null
-)
-
-@Immutable
 data class SyncStatusToastData(
     val id: Long,
-    val message: String
+    val message: String,
+    val isError: Boolean = false,
+    val jumpTarget: Pair<String, Int>? = null
 )
 
 @Immutable
 data class SyncUiState(
     val progress: SyncProgress = SyncProgress(),
-    val bannerMessage: String? = null,
-    val bannerError: Boolean = false,
-    val latestJumpTarget: Pair<String, Int>? = null,
-    val completionDialog: SyncCompletionDialogData? = null,
+    val lastSyncEpochMs: Long = 0L,
     val statusToast: SyncStatusToastData? = null
 )
 
@@ -73,10 +63,19 @@ class GrandSumoApp : Application() {
         super.onCreate()
         database = SumoDatabase(applicationContext)
         syncEngine = SyncEngine(applicationContext, database)
+        _syncState.value = SyncUiState(lastSyncEpochMs = syncEngine.getLastSyncCompletedEpochMs())
         if (database.hasImagesReadyQuick()) {
             appScope.launch(Dispatchers.IO) {
                 if (database.refreshImageInventory() > 0) {
                     _imageReloadTick.value += 1
+                }
+                if (database.hasAllInitialDataQuick()) {
+                    runCatching {
+                        val latest = database.getLatestBashoId()
+                        if (!latest.isNullOrBlank()) {
+                            database.getHomeBashoDigest(latest)
+                        }
+                    }
                 }
             }
         }
@@ -113,22 +112,14 @@ class GrandSumoApp : Application() {
         }
     }
 
-    fun dismissCompletionDialog() {
-        _syncState.value = _syncState.value.copy(completionDialog = null)
-    }
-
     fun dismissStatusToast() {
         _syncState.value = _syncState.value.copy(statusToast = null)
     }
 
     fun startUnifiedRefresh() {
         if (!syncInFlight.compareAndSet(false, true)) return
-        _syncState.value = SyncUiState(
+        _syncState.value = _syncState.value.copy(
             progress = SyncProgress(true, "最新データを確認中..."),
-            bannerMessage = null,
-            bannerError = false,
-            latestJumpTarget = null,
-            completionDialog = null,
             statusToast = null
         )
         appScope.launch {
@@ -137,40 +128,35 @@ class GrandSumoApp : Application() {
                     _syncState.value = _syncState.value.copy(progress = p)
                 }
                 res.onSuccess { live ->
+                    val syncedAt = syncEngine.getLastSyncCompletedEpochMs()
+                    val jump = live.bashoId.takeIf { it.isNotBlank() }?.let { it to live.dayParam }
                     if (live.changed) {
                         notifyDataUpdated(alsoClearImages = live.patchAppliedCount > 0)
-                    }
-                    val jump = live.bashoId.takeIf { it.isNotBlank() }?.let { it to live.dayParam }
-                    val dialog = if (live.changed) {
-                        SyncCompletionDialogData(
-                            title = "データ更新完了",
-                            subtitle = "データベースを最新状態に更新しました。",
-                            detail = live.message,
-                            updated = true,
-                            jumpTarget = jump
+                        _syncState.value = SyncUiState(
+                            progress = SyncProgress(),
+                            lastSyncEpochMs = syncedAt,
+                            statusToast = SyncStatusToastData(
+                                id = System.currentTimeMillis(),
+                                message = live.message,
+                                isError = false,
+                                jumpTarget = jump
+                            )
                         )
                     } else {
-                        SyncCompletionDialogData(
-                            title = "最新データ確認完了",
-                            subtitle = "データはすでに最新状態です。",
-                            detail = live.message,
-                            updated = false,
-                            jumpTarget = jump
+                        _syncState.value = SyncUiState(
+                            progress = SyncProgress(),
+                            lastSyncEpochMs = syncedAt,
+                            statusToast = null
                         )
                     }
-                    _syncState.value = SyncUiState(
-                        progress = SyncProgress(),
-                        bannerMessage = live.message,
-                        bannerError = false,
-                        latestJumpTarget = jump,
-                        completionDialog = dialog
-                    )
                 }.onFailure { err ->
-                    _syncState.value = SyncUiState(
+                    _syncState.value = _syncState.value.copy(
                         progress = SyncProgress(),
-                        bannerMessage = "更新失敗: ${err.message ?: "通信エラー"}",
-                        bannerError = true,
-                        latestJumpTarget = null
+                        statusToast = SyncStatusToastData(
+                            id = System.currentTimeMillis(),
+                            message = "更新失敗: ${err.message ?: "通信エラー"}",
+                            isError = true
+                        )
                     )
                 }
             } finally {
@@ -184,46 +170,39 @@ class GrandSumoApp : Application() {
      * Runs once per cold launch in the background:
      *  1. Checks & applies GitHub incremental patches (or base DB upgrade if far behind)
      *  2. Checks SumoDB live match-day results (smart-cooldown gated)
-     *  3. Shows a completion dialog if data actually updated, or a brief floating confirmation pill
-     *     when verified already up-to-date. Fails silently when offline.
+     *  3. Updates the Home header last-sync timestamp without shifting layout or showing modal popups.
      */
     fun startLaunchAutoSyncIfNeeded() {
         if (!launchSyncTriggered.compareAndSet(false, true)) return
         appScope.launch {
-            delay(900L)
+            delay(600L)
             if (!syncInFlight.compareAndSet(false, true)) return@launch
             _syncState.value = _syncState.value.copy(
-                progress = SyncProgress(true, "最新データを確認中..."),
-                bannerError = false
+                progress = SyncProgress(true, "最新データを確認中...")
             )
             try {
                 val res = syncEngine.syncAllLatest(forceLiveCheck = false) { p ->
                     _syncState.value = _syncState.value.copy(progress = p)
                 }
                 res.onSuccess { live ->
+                    val syncedAt = syncEngine.getLastSyncCompletedEpochMs()
                     val jump = live.bashoId.takeIf { it.isNotBlank() }?.let { it to live.dayParam }
                     if (live.changed) {
                         notifyDataUpdated(alsoClearImages = live.patchAppliedCount > 0)
                         _syncState.value = SyncUiState(
                             progress = SyncProgress(),
-                            bannerMessage = live.message,
-                            bannerError = false,
-                            latestJumpTarget = jump,
-                            completionDialog = SyncCompletionDialogData(
-                                title = "データ更新完了",
-                                subtitle = "データベースを最新状態に更新しました。",
-                                detail = live.message,
-                                updated = true,
+                            lastSyncEpochMs = syncedAt,
+                            statusToast = SyncStatusToastData(
+                                id = System.currentTimeMillis(),
+                                message = live.message,
+                                isError = false,
                                 jumpTarget = jump
                             )
                         )
                     } else {
                         _syncState.value = _syncState.value.copy(
                             progress = SyncProgress(),
-                            statusToast = SyncStatusToastData(
-                                id = System.currentTimeMillis(),
-                                message = "最新データ確認済み（すでに最新です）"
-                            )
+                            lastSyncEpochMs = syncedAt
                         )
                     }
                 }.onFailure {

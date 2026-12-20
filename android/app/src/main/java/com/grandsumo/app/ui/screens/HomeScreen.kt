@@ -49,7 +49,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grandsumo.app.GrandSumoApp
 import com.grandsumo.app.data.SumoDatabase
-import com.grandsumo.app.ui.components.ChevronGlyph
 import com.grandsumo.app.ui.components.LocalSumoNavigator
 import com.grandsumo.app.ui.theme.LocalDataRevision
 import com.grandsumo.app.ui.theme.LocalSumoImage
@@ -58,16 +57,21 @@ import com.grandsumo.app.ui.theme.RankOrnamentOverlay
 import com.grandsumo.app.ui.theme.SumoColors
 import com.grandsumo.app.ui.theme.resolveSumoRankTier
 import com.grandsumo.app.ui.theme.styleForRankTier
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 private val HOME_HERO_BRUSH = Brush.verticalGradient(listOf(SumoColors.Indigo, Color(0xFF1F335C)))
 private val AWARD_STRIP_REGEX = Regex("[優同準技殊敢\\s]+")
+private val HOME_SYNC_TIME_FMT: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("MM/dd HH:mm", Locale.JAPAN)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HomeScreen(
     app: GrandSumoApp,
     db: SumoDatabase,
-    onOpenLatestTorikumi: (String, Int) -> Unit,
     onOpenRikishi: (Int) -> Unit,
     onOpenRikishiBasho: (Int, String) -> Unit,
     onOpenHeyaList: () -> Unit,
@@ -92,14 +96,25 @@ fun HomeScreen(
     val useTwoPaneDashboard = layout.contentWidthDp >= 740.dp
     val hPad = layout.horizontalPadding
 
-    // Scoped sync banner: collects syncState locally so sync ticks never recompose the dashboard
-    val syncBannerContent: @Composable () -> Unit = {
-        HomeSyncBanner(app = app, onOpenLatestTorikumi = onOpenLatestTorikumi)
-    }
-
-    // Reusable Latest Basho Live Digest Card
+    // Reusable Latest Basho Live Digest Card (reserves steady height while loading on cold Frame 0)
     val bashoDigestCard: @Composable (Boolean) -> Unit = { darkSurface ->
-        digest?.let { d ->
+        val d = digest
+        if (d == null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(172.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .then(
+                        if (darkSurface) {
+                            Modifier.background(HOME_HERO_BRUSH)
+                        } else {
+                            Modifier.background(Color.White.copy(alpha = 0.09f))
+                        }
+                    )
+                    .border(1.dp, SumoColors.Gold.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+            )
+        } else {
             val lb = d.basho
             Column(
                 modifier = Modifier
@@ -250,10 +265,19 @@ fun HomeScreen(
         }
     }
 
-    // Reusable Sanyaku Strip
+    // Reusable Sanyaku Strip (reserves steady height while loading on cold Frame 0)
     val sanyakuSection: @Composable () -> Unit = {
-        digest?.sanyakuList?.takeIf { it.isNotEmpty() }?.let { sanyaku ->
-            val bashoId = digest!!.basho.bashoId
+        val d = digest
+        val sanyaku = d?.sanyakuList
+        if (d == null) {
+            HomeSectionTitle("今場所の三役")
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(if (layout.isTabletOrWide) 134.dp else 128.dp)
+            )
+        } else if (!sanyaku.isNullOrEmpty()) {
+            val bashoId = d.basho.bashoId
             HomeSectionTitle("今場所の三役", "${sanyaku.size}名")
             Row(
                 modifier = Modifier
@@ -411,7 +435,7 @@ fun HomeScreen(
                         fontWeight = FontWeight.Bold,
                         letterSpacing = 1.2.sp
                     )
-                    HomeSyncActionButton(app = app)
+                    HomeSyncControls(app = app)
                 }
                 if (!useTwoPaneDashboard) {
                     bashoDigestCard(false)
@@ -442,7 +466,6 @@ fun HomeScreen(
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        syncBannerContent()
                         bashoDigestCard(true)
                         sanyakuSection()
                     }
@@ -478,7 +501,6 @@ fun HomeScreen(
                         .padding(horizontal = hPad, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(if (useThreeColPortrait) 12.dp else 8.dp)
                 ) {
-                    syncBannerContent()
                     sanyakuSection()
                     HomeSectionTitle("図鑑・アーカイブ")
                     Box(modifier = if (needsScroll) Modifier.fillMaxWidth() else Modifier.weight(1f).fillMaxWidth()) {
@@ -496,81 +518,50 @@ private val HOME_CARD_SHAPE_4 = RoundedCornerShape(4.dp)
 private val HOME_PILL_SHAPE_18 = RoundedCornerShape(18.dp)
 
 @Composable
-private fun HomeSyncActionButton(app: GrandSumoApp) {
+private fun HomeSyncControls(app: GrandSumoApp) {
     val syncState by app.syncState.collectAsState()
     val busy = syncState.progress.busy
+    val lastSyncLabel = remember(syncState.lastSyncEpochMs) {
+        if (syncState.lastSyncEpochMs > 0L) {
+            runCatching {
+                "更新 " + Instant.ofEpochMilli(syncState.lastSyncEpochMs)
+                    .atZone(ZoneId.systemDefault())
+                    .format(HOME_SYNC_TIME_FMT)
+            }.getOrNull()
+        } else null
+    }
     Row(
-        modifier = Modifier
-            .clip(HOME_PILL_SHAPE_18)
-            .background(if (busy) Color.White.copy(alpha = 0.16f) else SumoColors.RefreshGreen)
-            .border(0.8.dp, Color.White.copy(alpha = 0.25f), HOME_PILL_SHAPE_18)
-            .clickable(enabled = !busy) { app.startUnifiedRefresh() }
-            .padding(horizontal = 11.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp)
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        if (busy) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(12.dp),
-                strokeWidth = 1.6.dp,
-                color = SumoColors.Gold
+        if (!lastSyncLabel.isNullOrBlank()) {
+            Text(
+                text = lastSyncLabel,
+                color = Color.White.copy(alpha = 0.76f),
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.Medium,
+                softWrap = false
             )
-            Text("更新中...", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-        } else {
-            Text("最新取得", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
         }
-    }
-}
-
-@Composable
-private fun HomeSyncBanner(
-    app: GrandSumoApp,
-    onOpenLatestTorikumi: (String, Int) -> Unit
-) {
-    val syncState by app.syncState.collectAsState()
-    val syncProgress = syncState.progress
-    val activeBanner = when {
-        syncProgress.busy -> syncProgress.message.ifBlank { "最新データを取得中..." }
-        !syncState.bannerMessage.isNullOrBlank() -> syncState.bannerMessage
-        else -> null
-    }
-    if (activeBanner.isNullOrBlank()) return
-    val isErr = syncState.bannerError && !syncProgress.busy
-    val jumpTarget = syncState.latestJumpTarget
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(HOME_CARD_SHAPE_8)
-            .background(if (isErr) SumoColors.CrimsonSoft else SumoColors.RankUpSoft)
-            .border(
-                1.dp,
-                (if (isErr) SumoColors.Crimson else SumoColors.RefreshGreen).copy(alpha = 0.35f),
-                HOME_CARD_SHAPE_8
-            )
-            .let { m ->
-                if (jumpTarget != null && !isErr && !syncProgress.busy) {
-                    m.clickable { onOpenLatestTorikumi(jumpTarget.first, jumpTarget.second) }
-                } else m
-            }
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            activeBanner,
-            fontSize = 11.sp,
-            color = if (isErr) SumoColors.Crimson else SumoColors.RefreshGreen,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.weight(1f)
-        )
-        if (jumpTarget != null && !isErr && !syncProgress.busy) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                modifier = Modifier.padding(start = 6.dp)
-            ) {
-                Text("最新取組へ", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = SumoColors.Indigo, softWrap = false)
-                ChevronGlyph(isLeft = false, color = SumoColors.Indigo, size = 10.dp)
+        Row(
+            modifier = Modifier
+                .clip(HOME_PILL_SHAPE_18)
+                .background(if (busy) Color.White.copy(alpha = 0.16f) else SumoColors.RefreshGreen)
+                .border(0.8.dp, Color.White.copy(alpha = 0.25f), HOME_PILL_SHAPE_18)
+                .clickable(enabled = !busy) { app.startUnifiedRefresh() }
+                .padding(horizontal = 11.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            if (busy) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(12.dp),
+                    strokeWidth = 1.6.dp,
+                    color = SumoColors.Gold
+                )
+                Text("更新中...", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, softWrap = false)
+            } else {
+                Text("最新取得", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, softWrap = false)
             }
         }
     }

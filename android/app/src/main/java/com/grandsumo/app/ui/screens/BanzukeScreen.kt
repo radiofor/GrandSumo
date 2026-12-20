@@ -139,12 +139,13 @@ fun BanzukeScreen(
     LaunchedEffect(selectedBashoId, selectedDiv, dataRevision) {
         if (selectedBashoId.isBlank()) return@LaunchedEffect
         val keyNow = "${selectedBashoId}_$selectedDiv"
+        val isSamePageRefresh = lastScrolledKey == keyNow
         if (selectedDiv <= 8) {
             val cached = db.peekBanzuke(selectedBashoId, selectedDiv)
             val loaded = if (cached != null) {
                 cached
             } else {
-                rowsLoaded = false
+                if (!isSamePageRefresh) rowsLoaded = false
                 db.getBanzuke(selectedBashoId, selectedDiv)
             }
             rows = loaded
@@ -157,7 +158,7 @@ fun BanzukeScreen(
                 filterPref = null
             }
         }
-        if (lastScrolledKey != keyNow) {
+        if (!isSamePageRefresh) {
             lastScrolledKey = keyNow
             listState.scrollToItem(0)
         }
@@ -169,7 +170,7 @@ fun BanzukeScreen(
             events = cachedEv
             eventsLoaded = true
         } else {
-            eventsLoaded = false
+            if (events == null) eventsLoaded = false
             events = db.getBashoEvents(selectedBashoId)
             eventsLoaded = true
         }

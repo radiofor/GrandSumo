@@ -31,7 +31,6 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -39,11 +38,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
@@ -343,9 +338,6 @@ class MainActivity : ComponentActivity() {
                                                 is AppRoute.Home -> HomeScreen(
                                                     app = app,
                                                     db = database,
-                                                    onOpenLatestTorikumi = { bid, day ->
-                                                        push(AppRoute.Torikumi(bid, initialDay = day))
-                                                    },
                                                     onOpenRikishi = { push(AppRoute.Rikishi(it)) },
                                                     onOpenRikishiBasho = { rid, bid -> push(AppRoute.RikishiBasho(rid, bid)) },
                                                     onOpenHeyaList = { push(AppRoute.HeyaList) },
@@ -507,7 +499,12 @@ class MainActivity : ComponentActivity() {
                                         app = app,
                                         useNavigationRail = windowLayout.useNavigationRail,
                                         onOpenLatestTorikumi = { bid, day ->
-                                            push(AppRoute.Torikumi(bid, initialDay = day))
+                                            val target = AppRoute.Torikumi(bid, initialDay = day)
+                                            if (backStack.lastOrNull() is AppRoute.Torikumi) {
+                                                backStack[backStack.lastIndex] = target
+                                            } else {
+                                                push(target)
+                                            }
                                         }
                                     )
                                 }
@@ -527,12 +524,11 @@ private fun SyncFeedbackOverlay(
     onOpenLatestTorikumi: (String, Int) -> Unit
 ) {
     val syncState by app.syncState.collectAsState()
-    val dialog = syncState.completionDialog
     val toast = syncState.statusToast
 
     LaunchedEffect(toast?.id) {
         if (toast != null) {
-            delay(2800L)
+            delay(3200L)
             app.dismissStatusToast()
         }
     }
@@ -545,18 +541,28 @@ private fun SyncFeedbackOverlay(
         contentAlignment = Alignment.BottomCenter
     ) {
         AnimatedVisibility(
-            visible = toast != null && dialog == null,
+            visible = toast != null,
             enter = fadeIn(tween(220)) + slideInVertically(tween(240)) { it / 2 },
             exit = fadeOut(tween(220)) + slideOutVertically(tween(220)) { it / 2 }
         ) {
             toast?.let { t ->
+                val bgColor = if (t.isError) SumoColors.Crimson else SumoColors.Indigo
+                val borderColor = if (t.isError) Color.White.copy(alpha = 0.25f) else SumoColors.Gold.copy(alpha = 0.55f)
+                val badgeBg = if (t.isError) Color.White.copy(alpha = 0.22f) else SumoColors.RefreshGreen
+                val badgeSymbol = if (t.isError) "!" else "✓"
                 Row(
                     modifier = Modifier
                         .shadow(6.dp, RoundedCornerShape(24.dp))
                         .clip(RoundedCornerShape(24.dp))
-                        .background(SumoColors.Indigo)
-                        .border(1.dp, SumoColors.Gold.copy(alpha = 0.55f), RoundedCornerShape(24.dp))
-                        .clickable { app.dismissStatusToast() }
+                        .background(bgColor)
+                        .border(1.dp, borderColor, RoundedCornerShape(24.dp))
+                        .clickable {
+                            app.dismissStatusToast()
+                            val jump = t.jumpTarget
+                            if (!t.isError && jump != null) {
+                                onOpenLatestTorikumi(jump.first, jump.second)
+                            }
+                        }
                         .padding(horizontal = 14.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -565,112 +571,29 @@ private fun SyncFeedbackOverlay(
                         modifier = Modifier
                             .size(18.dp)
                             .clip(CircleShape)
-                            .background(SumoColors.RefreshGreen),
+                            .background(badgeBg),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text("✓", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                        Text(badgeSymbol, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
                     }
                     Text(
                         text = t.message,
                         color = Color.White,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.SemiBold
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
+                    if (!t.isError && t.jumpTarget != null) {
+                        Text(
+                            text = "取組へ ›",
+                            color = SumoColors.Gold,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            softWrap = false
+                        )
+                    }
                 }
             }
         }
-    }
-
-    if (dialog != null) {
-        AlertDialog(
-            onDismissRequest = { app.dismissCompletionDialog() },
-            shape = RoundedCornerShape(18.dp),
-            containerColor = SumoColors.CardBg,
-            title = {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(28.dp)
-                            .clip(CircleShape)
-                            .background(if (dialog.updated) SumoColors.RefreshGreen else SumoColors.Indigo),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text("✓", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
-                    }
-                    Text(
-                        text = dialog.title,
-                        color = SumoColors.Indigo,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = dialog.subtitle,
-                        color = SumoColors.Heading,
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    if (dialog.detail.isNotBlank() && dialog.detail != dialog.subtitle) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(SumoColors.Page)
-                                .border(1.dp, SumoColors.TableBorder, RoundedCornerShape(10.dp))
-                                .padding(horizontal = 12.dp, vertical = 9.dp)
-                        ) {
-                            Text(
-                                text = dialog.detail,
-                                color = SumoColors.Text,
-                                fontSize = 12.5.sp,
-                                lineHeight = 18.sp
-                            )
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                val jump = dialog.jumpTarget
-                if (jump != null) {
-                    Button(
-                        onClick = {
-                            app.dismissCompletionDialog()
-                            onOpenLatestTorikumi(jump.first, jump.second)
-                        },
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = SumoColors.Indigo,
-                            contentColor = Color.White
-                        )
-                    ) {
-                        Text("最新取組を見る", fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                    }
-                } else {
-                    Button(
-                        onClick = { app.dismissCompletionDialog() },
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = SumoColors.Indigo,
-                            contentColor = Color.White
-                        )
-                    ) {
-                        Text("OK", fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-            },
-            dismissButton = {
-                if (dialog.jumpTarget != null) {
-                    TextButton(onClick = { app.dismissCompletionDialog() }) {
-                        Text("閉じる", color = SumoColors.MutedText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-            }
-        )
     }
 }

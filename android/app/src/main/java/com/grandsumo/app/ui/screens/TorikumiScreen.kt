@@ -1,6 +1,7 @@
 package com.grandsumo.app.ui.screens
 
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -152,6 +153,7 @@ fun TorikumiScreen(
     LaunchedEffect(selectedBashoId, selectedDay, selectedDiv, showRaceMode, dayResolved, dataRevision) {
         if (selectedBashoId.isBlank() || !dayResolved) return@LaunchedEffect
         val keyNow = "${selectedBashoId}_${selectedDay}_${selectedDiv}_$showRaceMode"
+        val isSamePageRefresh = lastScrolledKey == keyNow
         val effectiveDay = if (selectedDay == 16) 15 else selectedDay
         if (showRaceMode) {
             val cachedRace = db.peekYushoRace(selectedBashoId, effectiveDay, selectedDiv)
@@ -159,11 +161,11 @@ fun TorikumiScreen(
                 yushoRace = cachedRace
                 raceLoaded = true
             } else {
-                raceLoaded = false
+                if (!isSamePageRefresh) raceLoaded = false
                 yushoRace = db.getYushoRace(selectedBashoId, effectiveDay, selectedDiv)
                 raceLoaded = true
             }
-            if (lastScrolledKey.isNotEmpty() && lastScrolledKey != keyNow) {
+            if (lastScrolledKey.isNotEmpty() && !isSamePageRefresh) {
                 raceListState.scrollToItem(0)
             }
         } else {
@@ -171,7 +173,7 @@ fun TorikumiScreen(
             val page = if (cachedPage != null) {
                 cachedPage
             } else {
-                boutsLoaded = false
+                if (!isSamePageRefresh) boutsLoaded = false
                 db.getTorikumiPage(
                     bashoId = selectedBashoId,
                     day = effectiveDay,
@@ -184,7 +186,7 @@ fun TorikumiScreen(
             h2hMap = page.h2hMap
             hasPlayoffs = page.hasPlayoffs
             boutsLoaded = true
-            if (lastScrolledKey.isNotEmpty() && lastScrolledKey != keyNow) {
+            if (lastScrolledKey.isNotEmpty() && !isSamePageRefresh) {
                 matchListState.scrollToItem(0)
             }
         }
@@ -482,7 +484,10 @@ fun TorikumiScreen(
                         }
                         items(
                             items = boutRows,
-                            key = { row -> row.first().id },
+                            key = { row ->
+                                val f = row.first()
+                                "${f.bashoId}_${f.divisionCode}_${f.day}_${f.isPlayoff}_${f.boutOrder}"
+                            },
                             contentType = { "bout_row_$boutCols" }
                         ) { rowItems ->
                             AdaptiveGridRow(
@@ -643,6 +648,18 @@ fun TorikumiBoutRow(
     val eastRec = remember(bout.eastRecordRaw) { cleanRecordRaw(bout.eastRecordRaw) }
     val westRec = remember(bout.westRecordRaw) { cleanRecordRaw(bout.westRecordRaw) }
 
+    // Smoothly animate winner side tint so live score updates arrive gently without jarring snaps
+    val eastTint by animateColorAsState(
+        targetValue = if (eastWon) TORIKUMI_WIN_TINT else Color.Transparent,
+        animationSpec = tween(280),
+        label = "eastWinTint"
+    )
+    val westTint by animateColorAsState(
+        targetValue = if (westWon) TORIKUMI_WIN_TINT else Color.Transparent,
+        animationSpec = tween(280),
+        label = "westWinTint"
+    )
+
     // Draw the East/Center/West full-height background bands in drawBehind to eliminate IntrinsicSize.Min double-measure!
     Row(
         modifier = modifier
@@ -653,12 +670,12 @@ fun TorikumiBoutRow(
             .drawBehind {
                 val centerW = 80.dp.toPx()
                 val sideW = ((size.width - centerW) / 2f).coerceAtLeast(0f)
-                if (eastWon && sideW > 0f) {
-                    drawRect(TORIKUMI_WIN_TINT, Offset.Zero, Size(sideW, size.height))
+                if (eastTint.alpha > 0f && sideW > 0f) {
+                    drawRect(eastTint, Offset.Zero, Size(sideW, size.height))
                 }
                 drawRect(TORIKUMI_SPINE_BG, Offset(sideW, 0f), Size(centerW, size.height))
-                if (westWon && sideW > 0f) {
-                    drawRect(TORIKUMI_WIN_TINT, Offset(sideW + centerW, 0f), Size(sideW, size.height))
+                if (westTint.alpha > 0f && sideW > 0f) {
+                    drawRect(westTint, Offset(sideW + centerW, 0f), Size(sideW, size.height))
                 }
             }
             .border(

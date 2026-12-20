@@ -104,7 +104,8 @@ fun RikishiBashoScreen(
     var bashoInfo by remember(selectedBashoId) {
         mutableStateOf(db.peekAllBashos().firstOrNull { it.bashoId == selectedBashoId })
     }
-    var boutsCache by remember(rikishiId, dataRevision) { mutableStateOf<Map<String, List<RikishiBashoBoutRow>>>(emptyMap()) }
+    var boutsCache by remember(rikishiId) { mutableStateOf<Map<String, List<RikishiBashoBoutRow>>>(emptyMap()) }
+    var boutsRevCache by remember(rikishiId) { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var showBashoPicker by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
@@ -123,9 +124,10 @@ fun RikishiBashoScreen(
             if (bashoInfo?.bashoId != selectedBashoId) {
                 bashoInfo = db.getBasho(selectedBashoId)
             }
-            if (selectedBashoId !in boutsCache) {
+            if (boutsRevCache[selectedBashoId] != dataRevision) {
                 val loaded = db.getRikishiBashoBouts(rikishiId, selectedBashoId)
                 boutsCache = boutsCache + (selectedBashoId to loaded)
+                boutsRevCache = boutsRevCache + (selectedBashoId to dataRevision)
             }
         }
     }
@@ -1210,22 +1212,22 @@ fun RikishiKimariteBoutsScreen(
     val dataRevision = LocalDataRevision.current
     var profile by remember(rikishiId) { mutableStateOf<RikishiProfile?>(null) }
     var asWinner by rememberSaveable(rikishiId, kimariteName, initialAsWinner) { mutableStateOf(initialAsWinner) }
-    var winBouts by remember(rikishiId, kimariteName, dataRevision) { mutableStateOf<List<RikishiKimariteBoutRow>>(emptyList()) }
-    var loseBouts by remember(rikishiId, kimariteName, dataRevision) { mutableStateOf<List<RikishiKimariteBoutRow>>(emptyList()) }
-    var loadedModes by remember(rikishiId, kimariteName, dataRevision) { mutableStateOf<Set<Boolean>>(emptySet()) }
+    var winBouts by remember(rikishiId, kimariteName) { mutableStateOf<List<RikishiKimariteBoutRow>>(emptyList()) }
+    var loseBouts by remember(rikishiId, kimariteName) { mutableStateOf<List<RikishiKimariteBoutRow>>(emptyList()) }
+    var loadedModeRevs by remember(rikishiId, kimariteName) { mutableStateOf<Map<Boolean, Int>>(emptyMap()) }
     val listState = rememberLazyListState()
 
     LaunchedEffect(rikishiId, dataRevision) { profile = db.getRikishiProfile(rikishiId) }
     LaunchedEffect(rikishiId, kimariteName, asWinner, dataRevision) {
-        if (asWinner !in loadedModes) {
+        if (loadedModeRevs[asWinner] != dataRevision) {
             val loaded = db.getRikishiBoutsByKimarite(rikishiId, kimariteName, asWinner)
             if (asWinner) winBouts = loaded else loseBouts = loaded
-            loadedModes = loadedModes + asWinner
+            loadedModeRevs = loadedModeRevs + (asWinner to dataRevision)
         }
     }
 
     val bouts = if (asWinner) winBouts else loseBouts
-    val curLoaded = asWinner in loadedModes
+    val curLoaded = asWinner in loadedModeRevs
     val name = profile?.shikona?.substringBefore(" ") ?: "力士"
 
     Column(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {

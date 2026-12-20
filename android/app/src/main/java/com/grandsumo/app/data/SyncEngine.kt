@@ -48,6 +48,7 @@ class SyncEngine(
 
         private const val SYNC_PREFS_NAME = "grandsumo_sync_prefs"
         private const val KEY_LAST_LIVE_CHECK_MS = "last_live_check_epoch_ms"
+        private const val KEY_LAST_SYNC_COMPLETED_MS = "last_sync_completed_epoch_ms"
         private const val ACTIVE_WINDOW_COOLDOWN_MS = 20L * 60_000L   // 20 min during honbasho / odd-month window
         private const val OFF_SEASON_COOLDOWN_MS = 6L * 3_600_000L    // 6 hours during off-season
         private const val MAX_GAP_BACKFILL_DAYS = 2
@@ -1053,6 +1054,15 @@ class SyncEngine(
         syncPrefs.edit().putLong(KEY_LAST_LIVE_CHECK_MS, System.currentTimeMillis()).apply()
     }
 
+    fun getLastSyncCompletedEpochMs(): Long =
+        syncPrefs.getLong(KEY_LAST_SYNC_COMPLETED_MS, 0L)
+
+    private fun recordSyncCompletedNow(): Long {
+        val now = System.currentTimeMillis()
+        syncPrefs.edit().putLong(KEY_LAST_SYNC_COMPLETED_MS, now).apply()
+        return now
+    }
+
     private fun getLocalLatestBashoAndDay(d: SQLiteDatabase): Pair<String, Int> {
         val bid = d.rawQuery("SELECT MAX(basho_id) FROM basho", null).use { c ->
             if (c.moveToFirst()) c.getString(0)?.trim().orEmpty() else ""
@@ -1099,6 +1109,7 @@ class SyncEngine(
                     if (patchApplied == 0 && patchFailure != null) {
                         throw patchFailure!!
                     }
+                    recordSyncCompletedNow()
                     return@runCatching LiveRefreshResult(
                         bashoId = localBid,
                         dayParam = localDay,
@@ -1113,6 +1124,7 @@ class SyncEngine(
                 val liveAttempt = runCatching { refreshLatestLiveLocked(onProgress) }
                 if (liveAttempt.isFailure) {
                     if (patchApplied > 0) {
+                        recordSyncCompletedNow()
                         val (localBid, localDay) = getLocalLatestBashoAndDay(database.open())
                         return@runCatching LiveRefreshResult(
                             bashoId = localBid,
@@ -1128,6 +1140,7 @@ class SyncEngine(
                 }
 
                 val liveRes = liveAttempt.getOrThrow()
+                recordSyncCompletedNow()
                 if (liveRes.liveChanged || patchApplied > 0) {
                     database.invalidateCaches()
                 }

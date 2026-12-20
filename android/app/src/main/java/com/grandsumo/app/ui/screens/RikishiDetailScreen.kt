@@ -117,26 +117,27 @@ fun RikishiDetailScreen(
     val initialKimPair = remember(rikishiId, dataRevision) { db.peekRikishiKimariteStatsPair(rikishiId) }
     val initialMeasure = remember(rikishiId, dataRevision) { db.peekRikishiMeasurements(rikishiId) }
 
-    var profile by remember(rikishiId, dataRevision) { mutableStateOf(initialProfile) }
-    var profileLoaded by remember(rikishiId, dataRevision) { mutableStateOf(initialProfile != null) }
+    var profile by remember(rikishiId) { mutableStateOf(initialProfile) }
+    var profileLoaded by remember(rikishiId) { mutableStateOf(initialProfile != null) }
     var selectedTab by rememberSaveable(rikishiId) { mutableIntStateOf(0) }
-    var banzukeHist by remember(rikishiId, dataRevision) { mutableStateOf(initialBanzuke ?: emptyList()) }
-    var measurements by remember(rikishiId, dataRevision) { mutableStateOf(initialMeasure ?: emptyList()) }
-    var h2hList by remember(rikishiId, dataRevision) { mutableStateOf(initialH2H ?: emptyList()) }
-    var winKimarite by remember(rikishiId, dataRevision) { mutableStateOf(initialKimPair?.first ?: emptyList()) }
-    var loseKimarite by remember(rikishiId, dataRevision) { mutableStateOf(initialKimPair?.second ?: emptyList()) }
+    var banzukeHist by remember(rikishiId) { mutableStateOf(initialBanzuke ?: emptyList()) }
+    var measurements by remember(rikishiId) { mutableStateOf(initialMeasure ?: emptyList()) }
+    var h2hList by remember(rikishiId) { mutableStateOf(initialH2H ?: emptyList()) }
+    var winKimarite by remember(rikishiId) { mutableStateOf(initialKimPair?.first ?: emptyList()) }
+    var loseKimarite by remember(rikishiId) { mutableStateOf(initialKimPair?.second ?: emptyList()) }
     var questionnaire by remember(rikishiId) { mutableStateOf<List<QuestionnaireItem>>(emptyList()) }
     var related by remember(rikishiId) { mutableStateOf<List<RelatedRikishiItem>>(emptyList()) }
-    var loadedTabs by remember(rikishiId, dataRevision) {
+    var loadedTabRevs by remember(rikishiId) {
         mutableStateOf(
-            buildSet {
-                if (initialBanzuke != null) add(1)
-                if (initialH2H != null) add(2)
-                if (initialKimPair != null) add(3)
-                if (initialMeasure != null) add(4)
+            buildMap {
+                if (initialBanzuke != null) put(1, dataRevision)
+                if (initialH2H != null) put(2, dataRevision)
+                if (initialKimPair != null) put(3, dataRevision)
+                if (initialMeasure != null) put(4, dataRevision)
             }
         )
     }
+    val loadedTabs = loadedTabRevs.keys
     var fullscreenPhoto by remember(rikishiId) { mutableStateOf<Pair<String, String>?>(null) }
 
     LaunchedEffect(rikishiId, dataRevision) {
@@ -154,7 +155,7 @@ fun RikishiDetailScreen(
     }
 
     LaunchedEffect(rikishiId, selectedTab, dataRevision) {
-        if (selectedTab !in loadedTabs) {
+        if (loadedTabRevs[selectedTab] != dataRevision) {
             when (selectedTab) {
                 1 -> banzukeHist = db.getRikishiBanzukeHistory(rikishiId)
                 2 -> h2hList = db.getRikishiH2HSummary(rikishiId)
@@ -165,7 +166,7 @@ fun RikishiDetailScreen(
                 }
                 4 -> measurements = db.getRikishiMeasurements(rikishiId)
             }
-            loadedTabs = loadedTabs + selectedTab
+            loadedTabRevs = loadedTabRevs + (selectedTab to dataRevision)
         }
     }
 
