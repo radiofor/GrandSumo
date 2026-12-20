@@ -17,8 +17,18 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -31,6 +41,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import com.grandsumo.app.ui.components.GrandSumoBottomBar
+import com.grandsumo.app.ui.components.GrandSumoNavigationRail
 import com.grandsumo.app.ui.components.LocalNavigateHome
 import com.grandsumo.app.ui.components.LocalSumoNavigator
 import com.grandsumo.app.ui.components.SumoNavigator
@@ -54,7 +65,9 @@ import com.grandsumo.app.ui.screens.YushoSanshoScreen
 import com.grandsumo.app.ui.theme.GrandSumoTheme
 import com.grandsumo.app.ui.theme.LocalDataRevision
 import com.grandsumo.app.ui.theme.LocalImageReloadTick
+import com.grandsumo.app.ui.theme.LocalSumoWindowLayout
 import com.grandsumo.app.ui.theme.SumoColors
+import com.grandsumo.app.ui.theme.SumoWindowLayout
 
 private data class NavSnapshot(val depth: Int, val route: AppRoute)
 
@@ -253,12 +266,20 @@ class MainActivity : ComponentActivity() {
 
                         val navigateHome = remember(switchRootTab) { { switchRootTab(0) } }
 
-                        Column(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
-                            Box(modifier = Modifier.weight(1f).background(SumoColors.Page)) {
-                                CompositionLocalProvider(
-                                    LocalNavigateHome provides navigateHome,
-                                    LocalSumoNavigator provides sumoNavigator
-                                ) {
+                        BoxWithConstraints(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(SumoColors.Page)
+                        ) {
+                            val windowLayout = remember(maxWidth, maxHeight) {
+                                SumoWindowLayout(widthDp = maxWidth, heightDp = maxHeight)
+                            }
+                            CompositionLocalProvider(
+                                LocalSumoWindowLayout provides windowLayout,
+                                LocalNavigateHome provides navigateHome,
+                                LocalSumoNavigator provides sumoNavigator
+                            ) {
+                                val screenContent: @Composable () -> Unit = {
                                     AnimatedContent(
                                         targetState = NavSnapshot(backStack.size, cur),
                                         transitionSpec = {
@@ -423,11 +444,36 @@ class MainActivity : ComponentActivity() {
                                         }
                                     }
                                 }
+
+                                if (windowLayout.useNavigationRail) {
+                                    Row(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
+                                        GrandSumoNavigationRail(
+                                            activeTab = activeBottomTab,
+                                            onSelectTab = switchRootTab
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .fillMaxHeight()
+                                                .background(SumoColors.Page)
+                                                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.End))
+                                                .navigationBarsPadding()
+                                        ) {
+                                            screenContent()
+                                        }
+                                    }
+                                } else {
+                                    Column(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
+                                        Box(modifier = Modifier.weight(1f).background(SumoColors.Page)) {
+                                            screenContent()
+                                        }
+                                        GrandSumoBottomBar(
+                                            activeTab = activeBottomTab,
+                                            onSelectTab = switchRootTab
+                                        )
+                                    }
+                                }
                             }
-                            GrandSumoBottomBar(
-                                activeTab = activeBottomTab,
-                                onSelectTab = switchRootTab
-                            )
                         }
                     }
                 }

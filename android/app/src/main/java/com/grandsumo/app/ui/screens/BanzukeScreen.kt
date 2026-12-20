@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -75,6 +76,7 @@ import com.grandsumo.app.ui.theme.HoshiStrip
 import com.grandsumo.app.ui.theme.LocalDataRevision
 import com.grandsumo.app.ui.theme.LocalImageReloadTick
 import com.grandsumo.app.ui.theme.LocalSumoImage
+import com.grandsumo.app.ui.theme.LocalSumoWindowLayout
 import com.grandsumo.app.ui.theme.RankOrnamentOverlay
 import com.grandsumo.app.ui.theme.RankSpineBadge
 import com.grandsumo.app.ui.theme.RankTierStyle
@@ -175,6 +177,7 @@ fun BanzukeScreen(
         }
     }
 
+    val layout = LocalSumoWindowLayout.current
     Column(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
         SumoTopBar(
             title = currentBasho?.nameJp ?: selectedBashoId,
@@ -185,53 +188,72 @@ fun BanzukeScreen(
             }
         )
 
-        // Sleek Basho Stepper
-        Row(
+        // Sleek Basho Stepper (full-bleed surface, inner centered up to 980dp on tablets)
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(SumoColors.CardBg)
-                .border(0.5.dp, SumoColors.TableBorder)
-                .padding(horizontal = 10.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+                .border(0.5.dp, SumoColors.TableBorder),
+            contentAlignment = Alignment.Center
         ) {
-            val canPrev = curIdx >= 0 && curIdx + 1 < allBashos.size
-            val prevColor = if (canPrev) SumoColors.Indigo else SumoColors.MutedText.copy(alpha = 0.4f)
-            TextButton(
-                enabled = canPrev,
-                onClick = { allBashos.getOrNull(curIdx + 1)?.let { selectedBashoId = it.bashoId } }
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                    ChevronGlyph(isLeft = true, color = prevColor, size = 11.dp)
-                    Text("先場所", fontSize = 12.sp, color = prevColor, fontWeight = FontWeight.SemiBold)
-                }
-            }
             Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(SumoColors.IndigoSoft)
-                    .clickable { showPicker = true }
-                    .padding(horizontal = 14.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    .fillMaxWidth()
+                    .widthIn(max = 980.dp)
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(currentBasho?.sumodbLabel ?: selectedBashoId, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = SumoColors.Indigo)
-                DropdownArrowGlyph(expanded = showPicker, color = SumoColors.Indigo, size = 9.5.dp)
-            }
-            val canNext = curIdx > 0
-            val nextColor = if (canNext) SumoColors.Indigo else SumoColors.MutedText.copy(alpha = 0.4f)
-            TextButton(
-                enabled = canNext,
-                onClick = { allBashos.getOrNull(curIdx - 1)?.let { selectedBashoId = it.bashoId } }
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text("翌場所", fontSize = 12.sp, color = nextColor, fontWeight = FontWeight.SemiBold)
-                    ChevronGlyph(isLeft = false, color = nextColor, size = 11.dp)
+                val canPrev = curIdx >= 0 && curIdx + 1 < allBashos.size
+                val prevColor = if (canPrev) SumoColors.Indigo else SumoColors.MutedText.copy(alpha = 0.4f)
+                TextButton(
+                    enabled = canPrev,
+                    onClick = { allBashos.getOrNull(curIdx + 1)?.let { selectedBashoId = it.bashoId } }
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                        ChevronGlyph(isLeft = true, color = prevColor, size = 11.dp)
+                        Text("先場所", fontSize = 12.sp, color = prevColor, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(SumoColors.IndigoSoft)
+                        .clickable { showPicker = true }
+                        .padding(horizontal = 14.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Text(currentBasho?.sumodbLabel ?: selectedBashoId, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = SumoColors.Indigo)
+                    DropdownArrowGlyph(expanded = showPicker, color = SumoColors.Indigo, size = 9.5.dp)
+                }
+                val canNext = curIdx > 0
+                val nextColor = if (canNext) SumoColors.Indigo else SumoColors.MutedText.copy(alpha = 0.4f)
+                TextButton(
+                    enabled = canNext,
+                    onClick = { allBashos.getOrNull(curIdx - 1)?.let { selectedBashoId = it.bashoId } }
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("翌場所", fontSize = 12.sp, color = nextColor, fontWeight = FontWeight.SemiBold)
+                        ChevronGlyph(isLeft = false, color = nextColor, size = 11.dp)
+                    }
                 }
             }
         }
 
-        // 2-Row Non-Scrolling Division & Event Grid (Row 1: 六段 6等分 / Row 2: 前相撲〜引退 5等分)
+        // Centered responsive body (max 980dp on Redmi K Pad & large tablets so East/West cards keep majestic proportions)
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentAlignment = Alignment.TopCenter
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 980.dp)
+            ) {
+        // Division & Event Grid (1 row of 11 on wide landscape tablets >= 880dp; 2 rows on phone & portrait tablet)
         val row1Divs = remember { DivisionNames.ALL.take(6) }
         val row2Tabs = remember(events) {
             listOf(
@@ -242,6 +264,7 @@ fun BanzukeScreen(
                 103 to "引退${events?.intai?.size?.let { if (it > 0) "($it)" else "" } ?: ""}"
             )
         }
+        val singleRowDivs = layout.contentWidthDp >= 880.dp
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -251,30 +274,46 @@ fun BanzukeScreen(
                 .padding(3.dp),
             verticalArrangement = Arrangement.spacedBy(3.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                row1Divs.forEach { (code, name) ->
-                    BanzukeDivisionTab(
-                        label = name,
-                        selected = selectedDiv == code,
-                        modifier = Modifier.weight(1f),
-                        onClick = { selectedDiv = code }
-                    )
+            if (singleRowDivs) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    (row1Divs + row2Tabs).forEach { (code, label) ->
+                        BanzukeDivisionTab(
+                            label = label,
+                            selected = selectedDiv == code,
+                            modifier = Modifier.weight(1f),
+                            onClick = { selectedDiv = code }
+                        )
+                    }
                 }
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                row2Tabs.forEach { (code, label) ->
-                    BanzukeDivisionTab(
-                        label = label,
-                        selected = selectedDiv == code,
-                        modifier = Modifier.weight(1f),
-                        onClick = { selectedDiv = code }
-                    )
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    row1Divs.forEach { (code, name) ->
+                        BanzukeDivisionTab(
+                            label = name,
+                            selected = selectedDiv == code,
+                            modifier = Modifier.weight(1f),
+                            onClick = { selectedDiv = code }
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    row2Tabs.forEach { (code, label) ->
+                        BanzukeDivisionTab(
+                            label = label,
+                            selected = selectedDiv == code,
+                            modifier = Modifier.weight(1f),
+                            onClick = { selectedDiv = code }
+                        )
+                    }
                 }
             }
         }
@@ -608,6 +647,8 @@ fun BanzukeScreen(
             item { Spacer(Modifier.height(20.dp)) }
         }
         ScrollToTopFab(listState)
+        }
+            }
         }
     }
 
@@ -1170,6 +1211,8 @@ fun BashoPickerDialog(
                 (it.venueJp?.contains(f) == true)
         }
     }
+    val layout = LocalSumoWindowLayout.current
+    val pickerHeight = (layout.heightDp * 0.56f).coerceIn(220.dp, 460.dp)
     val initialIdx = remember(allBashos, currentBashoId) {
         allBashos.indexOfFirst { it.bashoId == currentBashoId }.coerceAtLeast(0)
     }
@@ -1186,7 +1229,7 @@ fun BashoPickerDialog(
             )
         },
         text = {
-            Column(modifier = Modifier.height(430.dp)) {
+            Column(modifier = Modifier.height(pickerHeight)) {
                 OutlinedTextField(
                     value = filter,
                     onValueChange = { filter = it },

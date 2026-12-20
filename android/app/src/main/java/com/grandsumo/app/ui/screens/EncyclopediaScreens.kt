@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -71,8 +72,10 @@ import com.grandsumo.app.ui.components.formatHeyaName
 import com.grandsumo.app.ui.components.isKinboshiBout
 import com.grandsumo.app.ui.components.parseJapaneseBashoId
 import com.grandsumo.app.ui.components.parseKanjiOrArabicInt
+import com.grandsumo.app.ui.theme.AdaptiveGridRow
 import com.grandsumo.app.ui.theme.LocalDataRevision
 import com.grandsumo.app.ui.theme.LocalSumoImage
+import com.grandsumo.app.ui.theme.LocalSumoWindowLayout
 import com.grandsumo.app.ui.theme.ResultMarkGlyph
 import com.grandsumo.app.ui.theme.SumoColors
 import com.grandsumo.app.ui.theme.SumoRankTier
@@ -108,6 +111,8 @@ fun KimariteListScreen(
         }
     }
 
+    val layout = LocalSumoWindowLayout.current
+    val kimCols = layout.compactGridColumns
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -115,6 +120,8 @@ fun KimariteListScreen(
     ) {
         SumoTopBar(title = "決まり手図鑑", onBack = onBack)
 
+        Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+            Column(modifier = Modifier.fillMaxSize().widthIn(max = 1160.dp)) {
         SumoSearchField(
             value = query,
             onValueChange = { query = it },
@@ -132,16 +139,17 @@ fun KimariteListScreen(
         SegmentedTabGrid(
             items = catOptions,
             selected = selectedCat,
-            columnsPerRow = 4,
+            columnsPerRow = if (layout.contentWidthDp >= 780.dp) catOptions.size.coerceAtMost(8) else 4,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
             onSelect = { selectedCat = it }
         )
 
         Box(modifier = Modifier.weight(1f)) {
+            val kimRows = remember(filtered, kimCols) { filtered.chunked(kimCols) }
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize().padding(top = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(5.dp)
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 if (hasLoaded && filtered.isEmpty()) {
                     item {
@@ -150,90 +158,97 @@ fun KimariteListScreen(
                         }
                     }
                 }
-                itemsIndexed(filtered, key = { idx, k -> "kim_${k.sekitorikunIdx}_${k.name}_$idx" }) { _, k ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp)
-                            .defaultMinSize(minHeight = 74.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(SumoColors.CardBg)
-                            .border(0.8.dp, SumoColors.TableBorder, RoundedCornerShape(12.dp))
-                            .clickable { onOpenKimariteDetail(k.sekitorikunIdx) }
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        LocalSumoImage(
-                            db = db,
-                            localPath = k.thumbLocalPath ?: k.illustActionLocalPath,
-                            contentDescription = k.name,
-                            modifier = Modifier
-                                .size(54.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .border(0.5.dp, SumoColors.TableBorder, RoundedCornerShape(8.dp)),
-                            contentScale = ContentScale.Crop,
-                            placeholderText = k.name
-                        )
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
+                itemsIndexed(kimRows, key = { rowIdx, row -> "krow_${rowIdx}_${row.first().sekitorikunIdx}" }) { _, rowItems ->
+                    AdaptiveGridRow(
+                        rowItems = rowItems,
+                        columns = kimCols,
+                        horizontalSpacing = 8.dp,
+                        modifier = Modifier.padding(horizontal = 12.dp)
+                    ) { k, itemMod ->
+                        Row(
+                            modifier = itemMod
+                                .defaultMinSize(minHeight = 74.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(SumoColors.CardBg)
+                                .border(0.8.dp, SumoColors.TableBorder, RoundedCornerShape(12.dp))
+                                .clickable { onOpenKimariteDetail(k.sekitorikunIdx) }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            LocalSumoImage(
+                                db = db,
+                                localPath = k.thumbLocalPath ?: k.illustActionLocalPath,
+                                contentDescription = k.name,
+                                modifier = Modifier
+                                    .size(54.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .border(0.5.dp, SumoColors.TableBorder, RoundedCornerShape(8.dp)),
+                                contentScale = ContentScale.Crop,
+                                placeholderText = k.name
+                            )
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Row(
-                                    modifier = Modifier.weight(1f).padding(end = 6.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        modifier = Modifier.weight(1f).padding(end = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(k.name, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold, color = SumoColors.Heading)
+                                        Text(k.kana, fontSize = 10.5.sp, color = SumoColors.MutedText)
+                                    }
+                                    k.rankPosition?.let { pos ->
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(5.dp))
+                                                .background(if (pos <= 10) SumoColors.GoldSoft else SumoColors.IndigoSoft)
+                                                .padding(horizontal = 6.dp, vertical = 1.5.dp)
+                                        ) {
+                                            Text(
+                                                text = "出現${pos}位",
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (pos <= 10) SumoColors.AwardGold else SumoColors.Indigo,
+                                                softWrap = false
+                                            )
+                                        }
+                                    }
+                                }
+                                Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Text(k.name, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold, color = SumoColors.Heading)
-                                    Text(k.kana, fontSize = 10.5.sp, color = SumoColors.MutedText)
-                                }
-                                k.rankPosition?.let { pos ->
                                     Box(
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(5.dp))
-                                            .background(if (pos <= 10) SumoColors.GoldSoft else SumoColors.IndigoSoft)
-                                            .padding(horizontal = 6.dp, vertical = 1.5.dp)
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .background(Color(0xFFEEF2F8))
+                                            .padding(horizontal = 5.dp, vertical = 1.5.dp)
                                     ) {
-                                        Text(
-                                            text = "出現${pos}位",
-                                            fontSize = 10.5.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (pos <= 10) SumoColors.AwardGold else SumoColors.Indigo,
-                                            softWrap = false
-                                        )
+                                        Text(k.categoryJp, fontSize = 10.5.sp, fontWeight = FontWeight.Medium, color = SumoColors.Indigo, softWrap = false)
+                                    }
+                                    val rateText = when {
+                                        k.officialRatioPct != null -> "出現率 ${k.officialRatioPct}%"
+                                        k.officialCount != null -> "公式 ${k.officialCount}回"
+                                        else -> null
+                                    }
+                                    if (rateText != null) {
+                                        Text(rateText, fontSize = 11.sp, color = SumoColors.MutedText)
                                     }
                                 }
                             }
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(4.dp))
-                                        .background(Color(0xFFEEF2F8))
-                                        .padding(horizontal = 5.dp, vertical = 1.5.dp)
-                                ) {
-                                    Text(k.categoryJp, fontSize = 10.5.sp, fontWeight = FontWeight.Medium, color = SumoColors.Indigo, softWrap = false)
-                                }
-                                val rateText = when {
-                                    k.officialRatioPct != null -> "出現率 ${k.officialRatioPct}%"
-                                    k.officialCount != null -> "公式 ${k.officialCount}回"
-                                    else -> null
-                                }
-                                if (rateText != null) {
-                                    Text(rateText, fontSize = 11.sp, color = SumoColors.MutedText)
-                                }
-                            }
+                            ChevronGlyph(isLeft = false, color = SumoColors.MutedText, size = 12.dp)
                         }
-                        ChevronGlyph(isLeft = false, color = SumoColors.MutedText, size = 12.dp)
                     }
                 }
                 item { Spacer(Modifier.height(24.dp)) }
             }
             ScrollToTopFab(listState)
+        }
+            }
         }
     }
 }
@@ -293,7 +308,8 @@ fun KimariteDetailScreen(
             return
         }
 
-        Box(modifier = Modifier.weight(1f)) {
+        Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+        Box(modifier = Modifier.fillMaxSize().widthIn(max = 920.dp)) {
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
@@ -598,6 +614,7 @@ fun KimariteDetailScreen(
             }
             ScrollToTopFab(listState)
         }
+        }
     }
 
     fullscreenPhoto?.let { (path, title) ->
@@ -682,6 +699,8 @@ fun RekidaiScreen(
         }
     }
 
+    val layout = LocalSumoWindowLayout.current
+    val rekCols = layout.listColumns
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -692,6 +711,8 @@ fun RekidaiScreen(
             onBack = onBack
         )
 
+        Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+        Column(modifier = Modifier.fillMaxSize().widthIn(max = 1140.dp)) {
         SegmentedTabGrid(
             items = listOf(0 to "公式 横綱・大関図鑑", 1 to "最高位別 全歴代力士"),
             selected = mainMode,
@@ -844,7 +865,7 @@ fun RekidaiScreen(
             SegmentedTabGrid(
                 items = rankTiers,
                 selected = selectedTier,
-                columnsPerRow = 5,
+                columnsPerRow = if (layout.contentWidthDp >= 780.dp) 10 else 5,
                 useGoldActive = true,
                 modifier = Modifier.padding(start = 10.dp, end = 10.dp, bottom = 4.dp),
                 onSelect = { selectedTier = it }
@@ -863,6 +884,7 @@ fun RekidaiScreen(
                 }
             } else {
                 val tierLabel = rankTiers.firstOrNull { it.first == selectedTier }?.second ?: ""
+                val tierRows = remember(filteredTierList, rekCols) { filteredTierList.chunked(rekCols) }
                 Box(modifier = Modifier.weight(1f)) {
                     LazyColumn(state = tierListState, modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         item { SectionBanner("最高位「$tierLabel」歴代力士", "${filteredTierList.size}名") }
@@ -873,20 +895,35 @@ fun RekidaiScreen(
                                 }
                             }
                         }
-                        items(filteredTierList, key = { it.summary.id }) { entry ->
-                            val r = entry.summary
-                            val stat = buildString {
-                                r.makuuchiWins?.let { if (it > 0) append("幕内${it}勝") }
-                                if (isEmpty()) r.careerWins?.let { if (it > 0) append("通算${it}勝") }
-                                if (isEmpty()) entry.bestRankLabel?.let { append(it) }
+                        items(tierRows, key = { row -> row.joinToString("_") { it.summary.id.toString() } }) { rowItems ->
+                            AdaptiveGridRow(
+                                rowItems = rowItems,
+                                columns = rekCols,
+                                horizontalSpacing = 8.dp,
+                                modifier = Modifier.padding(horizontal = 12.dp)
+                            ) { entry, itemMod ->
+                                val r = entry.summary
+                                val stat = buildString {
+                                    r.makuuchiWins?.let { if (it > 0) append("幕内${it}勝") }
+                                    if (isEmpty()) r.careerWins?.let { if (it > 0) append("通算${it}勝") }
+                                    if (isEmpty()) entry.bestRankLabel?.let { append(it) }
+                                }
+                                RikishiSummaryRow(
+                                    db = db,
+                                    r = r,
+                                    trailingStat = stat,
+                                    modifier = itemMod,
+                                    useOuterHorizontalPadding = false
+                                ) { onOpenRikishi(r.id) }
                             }
-                            RikishiSummaryRow(db = db, r = r, trailingStat = stat) { onOpenRikishi(r.id) }
                         }
                         item { Spacer(Modifier.height(24.dp)) }
                     }
                     ScrollToTopFab(tierListState)
                 }
             }
+        }
+        }
         }
     }
 
@@ -1080,6 +1117,8 @@ fun YushoSanshoScreen(
     ) {
         SumoTopBar(title = "歴代優勝・三賞一覧", onBack = onBack)
 
+        Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+        Column(modifier = Modifier.fillMaxSize().widthIn(max = 980.dp)) {
         SumoSearchField(
             value = searchQuery,
             onValueChange = { searchQuery = it },
@@ -1424,6 +1463,8 @@ fun YushoSanshoScreen(
             }
             ScrollToTopFab(listState)
         }
+        }
+        }
     }
 }
 
@@ -1614,16 +1655,20 @@ fun RecordsScreen(
         }
     }
 
+    val layout = LocalSumoWindowLayout.current
+    val recCols = layout.listColumns
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(SumoColors.Page)
     ) {
         SumoTopBar(title = "歴代通算記録ランキング", onBack = onBack)
+        Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+        Column(modifier = Modifier.fillMaxSize().widthIn(max = 1140.dp)) {
         SegmentedTabGrid(
             items = modes,
             selected = mode,
-            columnsPerRow = 4,
+            columnsPerRow = if (layout.contentWidthDp >= 820.dp) 8 else 4,
             modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 7.dp, bottom = 6.dp),
             onSelect = { mode = it }
         )
@@ -1633,25 +1678,44 @@ fun RecordsScreen(
                     CircularProgressIndicator(color = SumoColors.Indigo)
                 }
             } else {
+                val rankedRows = remember(list, recCols) {
+                    list.mapIndexed { idx, entry -> idx to entry }.chunked(recCols)
+                }
                 LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    itemsIndexed(list, key = { _, e -> e.summary.id }) { idx, entry ->
-                        val r = entry.summary
-                        val stat = when (loadedMode) {
-                            "makuuchi" -> "${idx + 1}位  ${r.makuuchiWins ?: 0}勝"
-                            "yusho" -> "${idx + 1}位  ${r.yushoMakuuchi ?: 0}回"
-                            "jun_yusho" -> "${idx + 1}位  ${entry.junYushoMakuuchi ?: 0}回"
-                            "sansho" -> "${idx + 1}位  ${entry.sanshoTotal ?: 0}回"
-                            "kinboshi" -> "${idx + 1}位  ${entry.kinboshiCount ?: 0}個"
-                            "makuuchi_basho" -> "${idx + 1}位  ${entry.makuuchiBashoCount ?: 0}場所"
-                            "career_basho" -> "${idx + 1}位  ${entry.careerBashoCount ?: 0}場所"
-                            else -> "${idx + 1}位  ${r.careerWins ?: 0}勝"
+                    items(rankedRows, key = { row -> row.joinToString("_") { it.second.summary.id.toString() } }) { rowItems ->
+                        AdaptiveGridRow(
+                            rowItems = rowItems,
+                            columns = recCols,
+                            horizontalSpacing = 8.dp,
+                            modifier = Modifier.padding(horizontal = 12.dp)
+                        ) { pair, itemMod ->
+                            val (idx, entry) = pair
+                            val r = entry.summary
+                            val stat = when (loadedMode) {
+                                "makuuchi" -> "${idx + 1}位  ${r.makuuchiWins ?: 0}勝"
+                                "yusho" -> "${idx + 1}位  ${r.yushoMakuuchi ?: 0}回"
+                                "jun_yusho" -> "${idx + 1}位  ${entry.junYushoMakuuchi ?: 0}回"
+                                "sansho" -> "${idx + 1}位  ${entry.sanshoTotal ?: 0}回"
+                                "kinboshi" -> "${idx + 1}位  ${entry.kinboshiCount ?: 0}個"
+                                "makuuchi_basho" -> "${idx + 1}位  ${entry.makuuchiBashoCount ?: 0}場所"
+                                "career_basho" -> "${idx + 1}位  ${entry.careerBashoCount ?: 0}場所"
+                                else -> "${idx + 1}位  ${r.careerWins ?: 0}勝"
+                            }
+                            RikishiSummaryRow(
+                                db = db,
+                                r = r,
+                                trailingStat = stat,
+                                modifier = itemMod,
+                                useOuterHorizontalPadding = false
+                            ) { onOpenRikishi(r.id) }
                         }
-                        RikishiSummaryRow(db = db, r = r, trailingStat = stat) { onOpenRikishi(r.id) }
                     }
                     item { Spacer(Modifier.height(20.dp)) }
                 }
             }
             ScrollToTopFab(listState)
+        }
+        }
         }
     }
 }

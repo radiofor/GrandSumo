@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -54,8 +55,10 @@ import com.grandsumo.app.ui.components.TopBarActionButton
 import com.grandsumo.app.ui.components.extractBirthplaceFilterKey
 import com.grandsumo.app.ui.components.formatBirthDateJp
 import com.grandsumo.app.ui.components.parseJapaneseBashoId
+import com.grandsumo.app.ui.theme.AdaptiveGridRow
 import com.grandsumo.app.ui.theme.LocalDataRevision
 import com.grandsumo.app.ui.theme.LocalSumoImage
+import com.grandsumo.app.ui.theme.LocalSumoWindowLayout
 import com.grandsumo.app.ui.theme.SumoColors
 
 @Composable
@@ -75,6 +78,8 @@ fun HeyaListScreen(
         hasLoaded = true
     }
 
+    val layout = LocalSumoWindowLayout.current
+    val cols = layout.compactGridColumns
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -85,57 +90,65 @@ fun HeyaListScreen(
             subtitle = if (hasLoaded) "日本相撲協会 全${list.size}部屋" else null,
             onBack = onBack
         )
-        Box(modifier = Modifier.weight(1f)) {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                item { Spacer(Modifier.height(6.dp)) }
-                if (hasLoaded && list.isEmpty()) {
-                    item {
-                        Box(Modifier.fillMaxWidth().padding(36.dp), contentAlignment = Alignment.Center) {
-                            Text("部屋データがありません", fontSize = 13.sp, color = SumoColors.MutedText)
-                        }
-                    }
-                }
-                items(list, key = { it.heyaId }) { h ->
-                    val location = h.address?.ifBlank { null } ?: h.areaGroup?.ifBlank { null }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp)
-                            .defaultMinSize(minHeight = 64.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(SumoColors.CardBg)
-                            .border(0.8.dp, SumoColors.TableBorder, RoundedCornerShape(12.dp))
-                            .clickable { onOpenHeya(h.heyaId) }
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(h.name, fontSize = 15.5.sp, fontWeight = FontWeight.ExtraBold, color = SumoColors.Heading)
-                            if (location != null) {
-                                Text(location, fontSize = 11.sp, color = SumoColors.MutedText)
+        Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+            Box(modifier = Modifier.fillMaxSize().widthIn(max = 1160.dp)) {
+                val heyaRows = remember(list, cols) { list.chunked(cols) }
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    item { Spacer(Modifier.height(6.dp)) }
+                    if (hasLoaded && list.isEmpty()) {
+                        item {
+                            Box(Modifier.fillMaxWidth().padding(36.dp), contentAlignment = Alignment.Center) {
+                                Text("部屋データがありません", fontSize = 13.sp, color = SumoColors.MutedText)
                             }
                         }
-                        Column(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(7.dp))
-                                .background(SumoColors.IndigoSoft)
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                            horizontalAlignment = Alignment.End,
-                            verticalArrangement = Arrangement.spacedBy(1.dp)
-                        ) {
-                            Text("力士 ${h.activeRikishiCount}名", fontSize = 11.sp, color = SumoColors.Indigo, fontWeight = FontWeight.Bold, softWrap = false)
-                            Text("協会員 ${h.staffCount}名", fontSize = 10.sp, color = SumoColors.MutedText, softWrap = false)
+                    }
+                    items(heyaRows, key = { row -> row.joinToString("_") { it.heyaId.toString() } }) { rowItems ->
+                        AdaptiveGridRow(
+                            rowItems = rowItems,
+                            columns = cols,
+                            horizontalSpacing = 8.dp,
+                            modifier = Modifier.padding(horizontal = 12.dp)
+                        ) { h, itemMod ->
+                            val location = h.address?.ifBlank { null } ?: h.areaGroup?.ifBlank { null }
+                            Row(
+                                modifier = itemMod
+                                    .defaultMinSize(minHeight = 64.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(SumoColors.CardBg)
+                                    .border(0.8.dp, SumoColors.TableBorder, RoundedCornerShape(12.dp))
+                                    .clickable { onOpenHeya(h.heyaId) }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(h.name, fontSize = 15.5.sp, fontWeight = FontWeight.ExtraBold, color = SumoColors.Heading)
+                                    if (location != null) {
+                                        Text(location, fontSize = 11.sp, color = SumoColors.MutedText)
+                                    }
+                                }
+                                Column(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(7.dp))
+                                        .background(SumoColors.IndigoSoft)
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    horizontalAlignment = Alignment.End,
+                                    verticalArrangement = Arrangement.spacedBy(1.dp)
+                                ) {
+                                    Text("力士 ${h.activeRikishiCount}名", fontSize = 11.sp, color = SumoColors.Indigo, fontWeight = FontWeight.Bold, softWrap = false)
+                                    Text("協会員 ${h.staffCount}名", fontSize = 10.sp, color = SumoColors.MutedText, softWrap = false)
+                                }
+                            }
                         }
                     }
+                    item { Spacer(Modifier.height(24.dp)) }
                 }
-                item { Spacer(Modifier.height(24.dp)) }
+                ScrollToTopFab(listState)
             }
-            ScrollToTopFab(listState)
         }
     }
 }
@@ -183,7 +196,8 @@ fun HeyaDetailScreen(
                 }
             }
         )
-        Box(modifier = Modifier.weight(1f)) {
+        Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+        Box(modifier = Modifier.fillMaxSize().widthIn(max = 900.dp)) {
             LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
                 if (hasLoaded && heya == null) {
                     item {
@@ -357,6 +371,7 @@ fun HeyaDetailScreen(
                 item { Spacer(Modifier.height(24.dp)) }
             }
             ScrollToTopFab(listState)
+        }
         }
     }
 

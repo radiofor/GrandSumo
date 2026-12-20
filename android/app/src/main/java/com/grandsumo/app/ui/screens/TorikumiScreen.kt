@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -60,9 +61,11 @@ import com.grandsumo.app.ui.components.computeBashoDayIsoDate
 import com.grandsumo.app.ui.components.formatIsoDateJp
 import com.grandsumo.app.ui.components.isKinboshiBout
 import com.grandsumo.app.ui.components.openExternalUrl
+import com.grandsumo.app.ui.theme.AdaptiveGridRow
 import com.grandsumo.app.ui.theme.HoshiStrip
 import com.grandsumo.app.ui.theme.LocalDataRevision
 import com.grandsumo.app.ui.theme.LocalSumoImage
+import com.grandsumo.app.ui.theme.LocalSumoWindowLayout
 import com.grandsumo.app.ui.theme.ResultMarkGlyph
 import com.grandsumo.app.ui.theme.SumoColors
 
@@ -166,6 +169,10 @@ fun TorikumiScreen(
         formatIsoDateJp(displayDateIso)?.let { append("（$it）") }
     }
 
+    val layout = LocalSumoWindowLayout.current
+    val isWide = layout.contentWidthDp >= 780.dp
+    val boutCols = layout.boutColumns
+
     Column(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
         SumoTopBar(
             title = "${currentBasho?.sumodbLabel ?: selectedBashoId} 取組",
@@ -177,41 +184,91 @@ fun TorikumiScreen(
             }
         )
 
-        // Symmetric 50/50 Segmented Toggle: 取組一覧 | 優勝争い
-        SegmentedTabGrid(
-            items = listOf(false to "取組一覧", true to "優勝争い"),
-            selected = showRaceMode,
-            columnsPerRow = 2,
-            modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 7.dp, bottom = 5.dp),
-            onSelect = { showRaceMode = it }
-        )
-
-        // Division Row: 6 equal-width cells grouped in a matching recessed tray
-        Row(
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 10.dp, end = 10.dp, bottom = 5.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(SumoColors.TrayBg)
-                .padding(3.dp),
-            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                .weight(1f)
+                .fillMaxWidth(),
+            contentAlignment = Alignment.TopCenter
         ) {
-            DivisionNames.TORIKUMI_DIVS.forEach { (code, name) ->
-                TorikumiDivisionTab(
-                    label = name,
-                    selected = selectedDiv == code,
-                    modifier = Modifier.weight(1f),
-                    onClick = { selectedDiv = code }
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = if (isWide) 1180.dp else 780.dp)
+            ) {
+        if (isWide) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 10.dp, end = 10.dp, top = 7.dp, bottom = 5.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SegmentedTabGrid(
+                    items = listOf(false to "取組一覧", true to "優勝争い"),
+                    selected = showRaceMode,
+                    columnsPerRow = 2,
+                    modifier = Modifier.weight(0.32f),
+                    onSelect = { showRaceMode = it }
                 )
+                Row(
+                    modifier = Modifier
+                        .weight(0.68f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(SumoColors.TrayBg)
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    DivisionNames.TORIKUMI_DIVS.forEach { (code, name) ->
+                        TorikumiDivisionTab(
+                            label = name,
+                            selected = selectedDiv == code,
+                            modifier = Modifier.weight(1f),
+                            onClick = { selectedDiv = code }
+                        )
+                    }
+                }
+            }
+        } else {
+            SegmentedTabGrid(
+                items = listOf(false to "取組一覧", true to "優勝争い"),
+                selected = showRaceMode,
+                columnsPerRow = 2,
+                modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 7.dp, bottom = 5.dp),
+                onSelect = { showRaceMode = it }
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 10.dp, end = 10.dp, bottom = 5.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(SumoColors.TrayBg)
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                DivisionNames.TORIKUMI_DIVS.forEach { (code, name) ->
+                    TorikumiDivisionTab(
+                        label = name,
+                        selected = selectedDiv == code,
+                        modifier = Modifier.weight(1f),
+                        onClick = { selectedDiv = code }
+                    )
+                }
             }
         }
 
-        // Day Grid: 2 full-width equal-width rows (Row 1: 1日〜8日 / Row 2: 9日〜15日 [+ 決定戦])
+        // Day Grid: 1 full row on wide tablets >= 780dp, 2 rows on phones & portrait tablets
         val dayRow1 = remember { (1..8).toList() }
         val dayRow2 = remember(hasPlayoffs) {
             buildList {
                 for (d in 9..15) add(d to "${d}日")
                 if (hasPlayoffs) add(16 to "決定戦")
+            }
+        }
+        val allDays = remember(hasPlayoffs) {
+            buildList {
+                for (d in 1..15) add(d to "${d}日")
+                if (hasPlayoffs) add(16 to "決")
             }
         }
         Column(
@@ -223,32 +280,49 @@ fun TorikumiScreen(
                 .padding(3.dp),
             verticalArrangement = Arrangement.spacedBy(3.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                dayRow1.forEach { d ->
-                    TorikumiDayCell(
-                        label = "${d}日",
-                        selected = selectedDay == d,
-                        isPlayoff = false,
-                        modifier = Modifier.weight(1f),
-                        onClick = { selectedDay = d; dayResolved = true }
-                    )
+            if (isWide) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    allDays.forEach { (d, lbl) ->
+                        TorikumiDayCell(
+                            label = lbl,
+                            selected = selectedDay == d,
+                            isPlayoff = d == 16,
+                            modifier = Modifier.weight(1f),
+                            onClick = { selectedDay = d; dayResolved = true }
+                        )
+                    }
                 }
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                dayRow2.forEach { (d, lbl) ->
-                    TorikumiDayCell(
-                        label = lbl,
-                        selected = selectedDay == d,
-                        isPlayoff = d == 16,
-                        modifier = Modifier.weight(1f),
-                        onClick = { selectedDay = d; dayResolved = true }
-                    )
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    dayRow1.forEach { d ->
+                        TorikumiDayCell(
+                            label = "${d}日",
+                            selected = selectedDay == d,
+                            isPlayoff = false,
+                            modifier = Modifier.weight(1f),
+                            onClick = { selectedDay = d; dayResolved = true }
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    dayRow2.forEach { (d, lbl) ->
+                        TorikumiDayCell(
+                            label = lbl,
+                            selected = selectedDay == d,
+                            isPlayoff = d == 16,
+                            modifier = Modifier.weight(1f),
+                            onClick = { selectedDay = d; dayResolved = true }
+                        )
+                    }
                 }
             }
         }
@@ -338,7 +412,11 @@ fun TorikumiScreen(
                                             .clickable { onOpenRikishiBasho(item.rikishiId, selectedBashoId) }
                                             .horizontalScroll(rememberScrollState())
                                     ) {
-                                        HoshiStrip(item.hoshiUntilDay, glyphSize = 8.dp, gap = 1.dp)
+                                        HoshiStrip(
+                                            item.hoshiUntilDay,
+                                            glyphSize = if (layout.isTabletOrWide) 10.dp else 8.dp,
+                                            gap = if (layout.isTabletOrWide) 2.dp else 1.dp
+                                        )
                                     }
                                 }
                             }
@@ -348,6 +426,7 @@ fun TorikumiScreen(
                     ScrollToTopFab(raceListState)
                 }
             } else {
+                val boutRows = remember(bouts, boutCols) { bouts.chunked(boutCols) }
                 Box(modifier = Modifier.fillMaxSize()) {
                     LazyColumn(state = matchListState, modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         item {
@@ -360,21 +439,32 @@ fun TorikumiScreen(
                                 }
                             }
                         }
-                        items(bouts, key = { it.id }) { b ->
-                            TorikumiBoutRow(
-                                db = db,
-                                bout = b,
-                                h2h = h2hMap[b.eastRikishiId to b.westRikishiId],
-                                onOpenRikishi = onOpenRikishi,
-                                onOpenRikishiBasho = { rid -> onOpenRikishiBasho(rid, b.bashoId) },
-                                onOpenOpponent = { eId, wId -> onOpenOpponent(eId, wId) },
-                                onOpenYoutube = { openExternalUrl(context, it) }
-                            )
+                        items(boutRows, key = { row -> row.joinToString("_") { it.id.toString() } }) { rowItems ->
+                            AdaptiveGridRow(
+                                rowItems = rowItems,
+                                columns = boutCols,
+                                horizontalSpacing = 8.dp,
+                                modifier = Modifier.padding(horizontal = 10.dp)
+                            ) { b, itemMod ->
+                                TorikumiBoutRow(
+                                    db = db,
+                                    bout = b,
+                                    h2h = h2hMap[b.eastRikishiId to b.westRikishiId],
+                                    modifier = itemMod,
+                                    useOuterHorizontalPadding = false,
+                                    onOpenRikishi = onOpenRikishi,
+                                    onOpenRikishiBasho = { rid -> onOpenRikishiBasho(rid, b.bashoId) },
+                                    onOpenOpponent = { eId, wId -> onOpenOpponent(eId, wId) },
+                                    onOpenYoutube = { openExternalUrl(context, it) }
+                                )
+                            }
                         }
                         item { Spacer(Modifier.height(20.dp)) }
                     }
                     ScrollToTopFab(matchListState)
                 }
+            }
+        }
             }
         }
     }
@@ -474,6 +564,8 @@ fun TorikumiBoutRow(
     db: SumoDatabase,
     bout: TorikumiBout,
     h2h: H2HRecord? = null,
+    modifier: Modifier = Modifier,
+    useOuterHorizontalPadding: Boolean = true,
     onOpenRikishi: (Int) -> Unit,
     onOpenRikishiBasho: ((Int) -> Unit)? = null,
     onOpenOpponent: ((Int, Int) -> Unit)? = null,
@@ -506,9 +598,9 @@ fun TorikumiBoutRow(
     val winTint = Color(0xFFFFFBF0)
 
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 10.dp)
+            .then(if (useOuterHorizontalPadding) Modifier.padding(horizontal = 10.dp) else Modifier)
             .clip(RoundedCornerShape(13.dp))
             .background(SumoColors.CardBg)
             .border(

@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -55,8 +56,10 @@ import com.grandsumo.app.ui.components.SumoTopBar
 import com.grandsumo.app.ui.components.extractBirthplaceFilterKey
 import com.grandsumo.app.ui.components.formatBirthplace
 import com.grandsumo.app.ui.components.formatHeyaName
+import com.grandsumo.app.ui.theme.AdaptiveGridRow
 import com.grandsumo.app.ui.theme.LocalDataRevision
 import com.grandsumo.app.ui.theme.LocalSumoImage
+import com.grandsumo.app.ui.theme.LocalSumoWindowLayout
 import com.grandsumo.app.ui.theme.SumoColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -159,15 +162,20 @@ fun SearchScreen(
         }
     }
 
+    val layout = LocalSumoWindowLayout.current
+    val gridCols = layout.listColumns
+    val isWideFilterBar = layout.contentWidthDp >= 780.dp
+
     // Race-free infinite scroll gated on !isInitialLoading and verified against searchGeneration
-    LaunchedEffect(listState, query, retiredFilter, selectedHeya, selectedBirthplace, selectedRankTier, selectedUni, sortMode, dataRevision) {
+    LaunchedEffect(listState, gridCols, query, retiredFilter, selectedHeya, selectedBirthplace, selectedRankTier, selectedUni, sortMode, dataRevision) {
         snapshotFlow {
             val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
             Triple(lastVisible, results.size, totalCount)
         }
             .distinctUntilChanged()
             .filter { (lastVisible, loaded, total) ->
-                !isInitialLoading && hasMore && loaded > 0 && loaded < total && lastVisible >= loaded - 12
+                val rowCount = (loaded + gridCols - 1) / gridCols
+                !isInitialLoading && hasMore && loaded > 0 && loaded < total && lastVisible >= (rowCount - 6).coerceAtLeast(0)
             }
             .collect {
                 if (!isInitialLoading && !loadingMore && hasMore && results.size < totalCount) {
@@ -213,6 +221,17 @@ fun SearchScreen(
     ) {
         SumoTopBar(title = "力士検索", onBack = onBack)
 
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentAlignment = Alignment.TopCenter
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = if (gridCols > 1) 1160.dp else 780.dp)
+            ) {
         Column(
             modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 5.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -224,124 +243,137 @@ fun SearchScreen(
                 modifier = Modifier.fillMaxWidth()
             )
 
-            // Tray 1: Status (全時代 / 現役 / 引退) + Sort dropdown (4 equal buttons)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(SumoColors.TrayBg)
-                    .padding(3.dp),
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                listOf(0 to "全時代", 1 to "現役", 2 to "引退").forEach { (code, lbl) ->
-                    val sel = retiredFilter == code
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(32.dp)
-                            .clip(RoundedCornerShape(7.dp))
-                            .background(if (sel) SumoColors.Indigo else SumoColors.CardBg.copy(alpha = 0.88f))
-                            .border(
-                                width = if (sel) 1.dp else 0.5.dp,
-                                color = if (sel) SumoColors.Gold.copy(alpha = 0.75f) else Color.Transparent,
-                                shape = RoundedCornerShape(7.dp)
+            val tray1: @Composable (Modifier) -> Unit = { m ->
+                Row(
+                    modifier = m
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(SumoColors.TrayBg)
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    listOf(0 to "全時代", 1 to "現役", 2 to "引退").forEach { (code, lbl) ->
+                        val sel = retiredFilter == code
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(32.dp)
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(if (sel) SumoColors.Indigo else SumoColors.CardBg.copy(alpha = 0.88f))
+                                .border(
+                                    width = if (sel) 1.dp else 0.5.dp,
+                                    color = if (sel) SumoColors.Gold.copy(alpha = 0.75f) else Color.Transparent,
+                                    shape = RoundedCornerShape(7.dp)
+                                )
+                                .clickable { retiredFilter = code },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                lbl,
+                                fontSize = 11.5.sp,
+                                fontWeight = if (sel) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                color = if (sel) Color.White else SumoColors.Text,
+                                softWrap = false
                             )
-                            .clickable { retiredFilter = code },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            lbl,
-                            fontSize = 11.5.sp,
-                            fontWeight = if (sel) FontWeight.ExtraBold else FontWeight.SemiBold,
-                            color = if (sel) Color.White else SumoColors.Text,
-                            softWrap = false
-                        )
+                        }
                     }
-                }
-                Box(modifier = Modifier.weight(1f)) {
-                    val sortActive = sortMode != "default" || sortExpanded
-                    SearchDropdownTrigger(
-                        label = "並び順",
-                        active = sortActive,
-                        hasSelection = sortMode != "default",
-                        isGoldStyle = true,
-                        expanded = sortExpanded,
-                        onClick = { sortExpanded = true }
-                    )
-                    DropdownMenu(
-                        expanded = sortExpanded,
-                        onDismissRequest = { sortExpanded = false },
-                        containerColor = SumoColors.CardBg
-                    ) {
-                        sortOptions.forEach { (key, lbl) ->
-                            val sel = key == sortMode
-                            DropdownMenuItem(
-                                text = {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        if (sel) CheckIconGlyph(color = SumoColors.AwardGold, size = 12.dp)
-                                        Text(
-                                            text = lbl,
-                                            fontSize = 13.sp,
-                                            fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
-                                            color = if (sel) SumoColors.AwardGold else SumoColors.Heading
-                                        )
-                                    }
-                                },
-                                onClick = { sortMode = key; sortExpanded = false },
-                                modifier = Modifier.background(if (sel) SumoColors.GoldSoft else Color.Transparent)
-                            )
+                    Box(modifier = Modifier.weight(1f)) {
+                        val sortActive = sortMode != "default" || sortExpanded
+                        SearchDropdownTrigger(
+                            label = "並び順",
+                            active = sortActive,
+                            hasSelection = sortMode != "default",
+                            isGoldStyle = true,
+                            expanded = sortExpanded,
+                            onClick = { sortExpanded = true }
+                        )
+                        DropdownMenu(
+                            expanded = sortExpanded,
+                            onDismissRequest = { sortExpanded = false },
+                            containerColor = SumoColors.CardBg
+                        ) {
+                            sortOptions.forEach { (key, lbl) ->
+                                val sel = key == sortMode
+                                DropdownMenuItem(
+                                    text = {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            if (sel) CheckIconGlyph(color = SumoColors.AwardGold, size = 12.dp)
+                                            Text(
+                                                text = lbl,
+                                                fontSize = 13.sp,
+                                                fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
+                                                color = if (sel) SumoColors.AwardGold else SumoColors.Heading
+                                            )
+                                        }
+                                    },
+                                    onClick = { sortMode = key; sortExpanded = false },
+                                    modifier = Modifier.background(if (sel) SumoColors.GoldSoft else Color.Transparent)
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            // Tray 2: 4 equal-width filter buttons opening fast searchable LazyColumn dialogs (zero ellipsis!)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(SumoColors.TrayBg)
-                    .padding(3.dp),
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(modifier = Modifier.weight(1f)) {
-                    SearchDropdownTrigger(
-                        label = "部屋",
-                        active = selectedHeya != null || activePicker == SearchFilterPickerType.HEYA,
-                        hasSelection = selectedHeya != null,
-                        expanded = activePicker == SearchFilterPickerType.HEYA,
-                        onClick = { activePicker = SearchFilterPickerType.HEYA }
-                    )
+            val tray2: @Composable (Modifier) -> Unit = { m ->
+                Row(
+                    modifier = m
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(SumoColors.TrayBg)
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        SearchDropdownTrigger(
+                            label = "部屋",
+                            active = selectedHeya != null || activePicker == SearchFilterPickerType.HEYA,
+                            hasSelection = selectedHeya != null,
+                            expanded = activePicker == SearchFilterPickerType.HEYA,
+                            onClick = { activePicker = SearchFilterPickerType.HEYA }
+                        )
+                    }
+                    Box(modifier = Modifier.weight(1f)) {
+                        SearchDropdownTrigger(
+                            label = "出身地",
+                            active = selectedBirthplace != null || activePicker == SearchFilterPickerType.BIRTHPLACE,
+                            hasSelection = selectedBirthplace != null,
+                            expanded = activePicker == SearchFilterPickerType.BIRTHPLACE,
+                            onClick = { activePicker = SearchFilterPickerType.BIRTHPLACE }
+                        )
+                    }
+                    Box(modifier = Modifier.weight(1f)) {
+                        SearchDropdownTrigger(
+                            label = "最高位",
+                            active = selectedRankTier != null || activePicker == SearchFilterPickerType.RANK,
+                            hasSelection = selectedRankTier != null,
+                            expanded = activePicker == SearchFilterPickerType.RANK,
+                            onClick = { activePicker = SearchFilterPickerType.RANK }
+                        )
+                    }
+                    Box(modifier = Modifier.weight(1f)) {
+                        SearchDropdownTrigger(
+                            label = "大学",
+                            active = selectedUni != null || activePicker == SearchFilterPickerType.UNI,
+                            hasSelection = selectedUni != null,
+                            expanded = activePicker == SearchFilterPickerType.UNI,
+                            onClick = { activePicker = SearchFilterPickerType.UNI }
+                        )
+                    }
                 }
-                Box(modifier = Modifier.weight(1f)) {
-                    SearchDropdownTrigger(
-                        label = "出身地",
-                        active = selectedBirthplace != null || activePicker == SearchFilterPickerType.BIRTHPLACE,
-                        hasSelection = selectedBirthplace != null,
-                        expanded = activePicker == SearchFilterPickerType.BIRTHPLACE,
-                        onClick = { activePicker = SearchFilterPickerType.BIRTHPLACE }
-                    )
+            }
+
+            if (isWideFilterBar) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    tray1(Modifier.weight(1f))
+                    tray2(Modifier.weight(1f))
                 }
-                Box(modifier = Modifier.weight(1f)) {
-                    SearchDropdownTrigger(
-                        label = "最高位",
-                        active = selectedRankTier != null || activePicker == SearchFilterPickerType.RANK,
-                        hasSelection = selectedRankTier != null,
-                        expanded = activePicker == SearchFilterPickerType.RANK,
-                        onClick = { activePicker = SearchFilterPickerType.RANK }
-                    )
-                }
-                Box(modifier = Modifier.weight(1f)) {
-                    SearchDropdownTrigger(
-                        label = "大学",
-                        active = selectedUni != null || activePicker == SearchFilterPickerType.UNI,
-                        hasSelection = selectedUni != null,
-                        expanded = activePicker == SearchFilterPickerType.UNI,
-                        onClick = { activePicker = SearchFilterPickerType.UNI }
-                    )
-                }
+            } else {
+                tray1(Modifier.fillMaxWidth())
+                tray2(Modifier.fillMaxWidth())
             }
 
             // Full untruncated active filter chips (1-tap removal)
@@ -430,6 +462,7 @@ fun SearchScreen(
             }
         }
 
+        val resultRows = remember(results, gridCols) { results.chunked(gridCols) }
         Box(modifier = Modifier.weight(1f)) {
             LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (hasLoaded && !isInitialLoading && results.isEmpty()) {
@@ -439,14 +472,28 @@ fun SearchScreen(
                         }
                     }
                 }
-                items(results, key = { it.id }) { r ->
-                    val stat = when (sortMode) {
-                        "makuuchi_wins" -> r.makuuchiWins?.takeIf { it > 0 }?.let { "幕内${it}勝" }
-                        "career_wins" -> r.careerWins?.takeIf { it > 0 }?.let { "通算${it}勝" }
-                        "yusho" -> r.yushoMakuuchi?.takeIf { it > 0 }?.let { "優勝${it}回" }
-                        else -> null
+                items(resultRows, key = { row -> row.joinToString("_") { it.id.toString() } }) { rowItems ->
+                    AdaptiveGridRow(
+                        rowItems = rowItems,
+                        columns = gridCols,
+                        horizontalSpacing = 8.dp,
+                        modifier = Modifier.padding(horizontal = 12.dp)
+                    ) { r, itemMod ->
+                        val stat = when (sortMode) {
+                            "makuuchi_wins" -> r.makuuchiWins?.takeIf { it > 0 }?.let { "幕内${it}勝" }
+                            "career_wins" -> r.careerWins?.takeIf { it > 0 }?.let { "通算${it}勝" }
+                            "yusho" -> r.yushoMakuuchi?.takeIf { it > 0 }?.let { "優勝${it}回" }
+                            else -> null
+                        }
+                        RikishiSummaryRow(
+                            db = db,
+                            r = r,
+                            trailingStat = stat,
+                            modifier = itemMod,
+                            useOuterHorizontalPadding = false,
+                            onClick = { onOpenRikishi(r.id) }
+                        )
                     }
-                    RikishiSummaryRow(db = db, r = r, trailingStat = stat, onClick = { onOpenRikishi(r.id) })
                 }
                 if (hasMore && results.size < totalCount) {
                     item(key = "load_more_footer") {
@@ -465,6 +512,8 @@ fun SearchScreen(
                 item { Spacer(Modifier.height(20.dp)) }
             }
             ScrollToTopFab(listState)
+        }
+            }
         }
     }
 
@@ -564,6 +613,8 @@ private fun SearchFilterPickerDialog(
     onSelect: (String?) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val layout = LocalSumoWindowLayout.current
+    val dialogHeight = (layout.heightDp * 0.52f).coerceIn(200.dp, if (searchable) 400.dp else 340.dp)
     var filter by remember { mutableStateOf("") }
     val filtered = remember(items, filter) {
         val f = filter.trim()
@@ -575,7 +626,7 @@ private fun SearchFilterPickerDialog(
         title = { Text(title, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = SumoColors.Heading) },
         text = {
             Column(
-                modifier = Modifier.height(if (searchable) 380.dp else 320.dp),
+                modifier = Modifier.height(dialogHeight),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (searchable) {
@@ -649,7 +700,14 @@ private fun SearchFilterPickerDialog(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun RikishiSummaryRow(db: SumoDatabase, r: RikishiSummary, trailingStat: String? = null, onClick: () -> Unit) {
+fun RikishiSummaryRow(
+    db: SumoDatabase,
+    r: RikishiSummary,
+    trailingStat: String? = null,
+    modifier: Modifier = Modifier,
+    useOuterHorizontalPadding: Boolean = true,
+    onClick: () -> Unit
+) {
     val nav = LocalSumoNavigator.current
     val statText = when {
         !trailingStat.isNullOrBlank() -> trailingStat
@@ -664,9 +722,9 @@ fun RikishiSummaryRow(db: SumoDatabase, r: RikishiSummary, trailingStat: String?
     val uniDisplay = r.university?.ifBlank { null }
 
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp)
+            .then(if (useOuterHorizontalPadding) Modifier.padding(horizontal = 12.dp) else Modifier)
             .defaultMinSize(minHeight = 76.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(SumoColors.CardBg)

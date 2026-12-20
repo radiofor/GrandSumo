@@ -17,14 +17,21 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -59,6 +66,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.grandsumo.app.data.BashoItem
 import com.grandsumo.app.data.SumoDatabase
 import com.grandsumo.app.ui.theme.LocalSumoImage
+import com.grandsumo.app.ui.theme.LocalSumoWindowLayout
 import com.grandsumo.app.ui.theme.SumoColors
 import java.time.LocalDate
 import java.util.Locale
@@ -335,12 +343,22 @@ fun SumoTopBar(
     actions: @Composable RowScope.() -> Unit = {}
 ) {
     val navigateHome = LocalNavigateHome.current
+    val layout = LocalSumoWindowLayout.current
+    val vPad = if (layout.isShortHeight) 8.dp else 12.dp
+    val hPad = layout.horizontalPadding
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .background(TopBarBrush)
             .statusBarsPadding()
-            .padding(horizontal = 14.dp, vertical = 12.dp)
+            .then(
+                if (!layout.useNavigationRail) {
+                    Modifier.windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                } else {
+                    Modifier
+                }
+            )
+            .padding(horizontal = hPad, vertical = vPad)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -626,64 +644,164 @@ private val BottomBarTabs = listOf(
     4 to ("記録" to "記")
 )
 
-/** Persistent sleek 5-tab bottom navigation bar for 1-tap switching across the entire app. */
+/** Persistent sleek 5-tab bottom navigation bar for phones & portrait 8.8" tablets. */
 @Composable
 fun GrandSumoBottomBar(
     activeTab: Int,
     onSelectTab: (Int) -> Unit
 ) {
-    Row(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .background(SumoColors.CardBg)
             .border(0.5.dp, SumoColors.TableBorder)
             .navigationBarsPadding()
-            .padding(vertical = 6.dp, horizontal = 6.dp),
-        horizontalArrangement = Arrangement.SpaceAround,
-        verticalAlignment = Alignment.CenterVertically
+            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
+        contentAlignment = Alignment.Center
     ) {
-        BottomBarTabs.forEach { (idx, pair) ->
-            val (label, glyph) = pair
-            val selected = activeTab == idx
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(if (selected) SumoColors.IndigoSoft else Color.Transparent)
-                    .clickable { onSelectTab(idx) }
-                    .padding(vertical = 5.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Box(
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 640.dp)
+                .padding(vertical = 6.dp, horizontal = 6.dp),
+            horizontalArrangement = Arrangement.SpaceAround,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            BottomBarTabs.forEach { (idx, pair) ->
+                val (label, glyph) = pair
+                val selected = activeTab == idx
+                Column(
                     modifier = Modifier
-                        .clip(CircleShape)
-                        .background(if (selected) SumoColors.Indigo else Color.Transparent)
-                        .padding(horizontal = 9.dp, vertical = 3.dp),
-                    contentAlignment = Alignment.Center
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (selected) SumoColors.IndigoSoft else Color.Transparent)
+                        .clickable { onSelectTab(idx) }
+                        .padding(vertical = 5.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    if (idx == 0) {
-                        HomeIconGlyph(
-                            color = if (selected) SumoColors.Gold else SumoColors.MutedText,
-                            modifier = Modifier.size(17.dp)
-                        )
-                    } else {
-                        Text(
-                            text = glyph,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (selected) SumoColors.Gold else SumoColors.MutedText
-                        )
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(if (selected) SumoColors.Indigo else Color.Transparent)
+                            .padding(horizontal = 9.dp, vertical = 3.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (idx == 0) {
+                            HomeIconGlyph(
+                                color = if (selected) SumoColors.Gold else SumoColors.MutedText,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        } else {
+                            Text(
+                                text = glyph,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (selected) SumoColors.Gold else SumoColors.MutedText
+                            )
+                        }
                     }
+                    Text(
+                        text = label,
+                        fontSize = 10.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        color = if (selected) SumoColors.Indigo else SumoColors.MutedText
+                    )
                 }
-                Text(
-                    text = label,
-                    fontSize = 10.sp,
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                    color = if (selected) SumoColors.Indigo else SumoColors.MutedText
-                )
             }
         }
+    }
+}
+
+/**
+ * Vertical left navigation rail for landscape tablets (Redmi K Pad landscape, 11"-13" tablets)
+ * and landscape phones (Xiaomi 14 horizontal) so full vertical height stays dedicated to content.
+ */
+@Composable
+fun GrandSumoNavigationRail(
+    activeTab: Int,
+    onSelectTab: (Int) -> Unit
+) {
+    val layout = LocalSumoWindowLayout.current
+    val compactRail = layout.isShortHeight
+    Row(
+        modifier = Modifier
+            .fillMaxHeight()
+            .background(SumoColors.CardBg)
+            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Start))
+    ) {
+        Column(
+            modifier = Modifier
+                .width(if (compactRail) 68.dp else 76.dp)
+                .fillMaxHeight()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 6.dp, vertical = if (compactRail) 6.dp else 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = if (compactRail) Arrangement.SpaceEvenly else Arrangement.spacedBy(8.dp)
+        ) {
+            if (!compactRail) {
+                Box(
+                    modifier = Modifier
+                        .padding(top = 4.dp, bottom = 10.dp)
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(SumoColors.Indigo)
+                        .border(1.dp, SumoColors.Gold.copy(alpha = 0.7f), RoundedCornerShape(10.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("大", color = SumoColors.Gold, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
+                }
+            }
+            BottomBarTabs.forEach { (idx, pair) ->
+                val (label, glyph) = pair
+                val selected = activeTab == idx
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (selected) SumoColors.IndigoSoft else Color.Transparent)
+                        .clickable { onSelectTab(idx) }
+                        .padding(vertical = if (compactRail) 5.dp else 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(if (selected) SumoColors.Indigo else Color.Transparent)
+                            .padding(horizontal = 10.dp, vertical = 3.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (idx == 0) {
+                            HomeIconGlyph(
+                                color = if (selected) SumoColors.Gold else SumoColors.MutedText,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        } else {
+                            Text(
+                                text = glyph,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (selected) SumoColors.Gold else SumoColors.MutedText
+                            )
+                        }
+                    }
+                    Text(
+                        text = label,
+                        fontSize = 10.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        color = if (selected) SumoColors.Indigo else SumoColors.MutedText
+                    )
+                }
+            }
+        }
+        Box(
+            modifier = Modifier
+                .width(0.8.dp)
+                .fillMaxHeight()
+                .background(SumoColors.TableBorder)
+        )
     }
 }
 
@@ -1008,7 +1126,10 @@ fun FullscreenLocalImageDialog(
                 contentDescription = title,
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 12.dp, vertical = 60.dp),
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                    .padding(horizontal = 12.dp, vertical = 56.dp),
                 contentScale = ContentScale.Fit,
                 maxDecodePx = 2048
             )
@@ -1017,6 +1138,7 @@ fun FullscreenLocalImageDialog(
                     .fillMaxWidth()
                     .align(Alignment.TopCenter)
                     .statusBarsPadding()
+                    .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
                     .padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)

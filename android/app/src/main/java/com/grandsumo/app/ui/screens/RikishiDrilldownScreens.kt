@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -73,6 +74,7 @@ import com.grandsumo.app.ui.components.openExternalUrl
 import com.grandsumo.app.ui.theme.HoshiStrip
 import com.grandsumo.app.ui.theme.LocalDataRevision
 import com.grandsumo.app.ui.theme.LocalSumoImage
+import com.grandsumo.app.ui.theme.LocalSumoWindowLayout
 import com.grandsumo.app.ui.theme.ResultMarkGlyph
 import com.grandsumo.app.ui.theme.SumoColors
 import java.util.Locale
@@ -152,52 +154,59 @@ fun RikishiBashoScreen(
         )
 
         // Basho Stepper across this wrestler's career bashos
-        Row(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(SumoColors.CardBg)
-                .border(0.5.dp, SumoColors.TableBorder)
-                .padding(horizontal = 10.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+                .border(0.5.dp, SumoColors.TableBorder),
+            contentAlignment = Alignment.Center
         ) {
-            val canPrev = curIdx >= 0 && curIdx + 1 < banzukeHist.size
-            val prevCol = if (canPrev) SumoColors.Indigo else SumoColors.MutedText.copy(alpha = 0.4f)
-            TextButton(
-                enabled = canPrev,
-                onClick = { banzukeHist.getOrNull(curIdx + 1)?.let { selectedBashoId = it.bashoId } }
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                    ChevronGlyph(isLeft = true, color = prevCol, size = 11.dp)
-                    Text("先場所", fontSize = 12.sp, color = prevCol, fontWeight = FontWeight.SemiBold)
-                }
-            }
             Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(SumoColors.IndigoSoft)
-                    .clickable(enabled = banzukeHist.isNotEmpty()) { showBashoPicker = true }
-                    .padding(horizontal = 14.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    .fillMaxWidth()
+                    .widthIn(max = 880.dp)
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    bashoInfo?.sumodbLabel ?: if (selectedBashoId.isNotBlank()) formatBashoIdJp(selectedBashoId) else "—",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = SumoColors.Indigo
-                )
-                DropdownArrowGlyph(expanded = showBashoPicker, color = SumoColors.Indigo, size = 9.5.dp)
-            }
-            val canNext = curIdx > 0
-            val nextCol = if (canNext) SumoColors.Indigo else SumoColors.MutedText.copy(alpha = 0.4f)
-            TextButton(
-                enabled = canNext,
-                onClick = { banzukeHist.getOrNull(curIdx - 1)?.let { selectedBashoId = it.bashoId } }
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text("翌場所", fontSize = 12.sp, color = nextCol, fontWeight = FontWeight.SemiBold)
-                    ChevronGlyph(isLeft = false, color = nextCol, size = 11.dp)
+                val canPrev = curIdx >= 0 && curIdx + 1 < banzukeHist.size
+                val prevCol = if (canPrev) SumoColors.Indigo else SumoColors.MutedText.copy(alpha = 0.4f)
+                TextButton(
+                    enabled = canPrev,
+                    onClick = { banzukeHist.getOrNull(curIdx + 1)?.let { selectedBashoId = it.bashoId } }
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                        ChevronGlyph(isLeft = true, color = prevCol, size = 11.dp)
+                        Text("先場所", fontSize = 12.sp, color = prevCol, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(SumoColors.IndigoSoft)
+                        .clickable(enabled = banzukeHist.isNotEmpty()) { showBashoPicker = true }
+                        .padding(horizontal = 14.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Text(
+                        bashoInfo?.sumodbLabel ?: if (selectedBashoId.isNotBlank()) formatBashoIdJp(selectedBashoId) else "—",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = SumoColors.Indigo
+                    )
+                    DropdownArrowGlyph(expanded = showBashoPicker, color = SumoColors.Indigo, size = 9.5.dp)
+                }
+                val canNext = curIdx > 0
+                val nextCol = if (canNext) SumoColors.Indigo else SumoColors.MutedText.copy(alpha = 0.4f)
+                TextButton(
+                    enabled = canNext,
+                    onClick = { banzukeHist.getOrNull(curIdx - 1)?.let { selectedBashoId = it.bashoId } }
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("翌場所", fontSize = 12.sp, color = nextCol, fontWeight = FontWeight.SemiBold)
+                        ChevronGlyph(isLeft = false, color = nextCol, size = 11.dp)
+                    }
                 }
             }
         }
@@ -209,7 +218,8 @@ fun RikishiBashoScreen(
             return
         }
 
-        Box(modifier = Modifier.weight(1f)) {
+        Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+        Box(modifier = Modifier.fillMaxSize().widthIn(max = 880.dp)) {
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
@@ -589,9 +599,12 @@ fun RikishiBashoScreen(
         }
         ScrollToTopFab(listState)
         }
+        }
     }
 
     if (showBashoPicker) {
+        val pickerLayout = LocalSumoWindowLayout.current
+        val pickerHeight = (pickerLayout.heightDp * 0.54f).coerceIn(200.dp, 440.dp)
         val pickerInitIdx = remember(banzukeHist, selectedBashoId) {
             banzukeHist.indexOfFirst { it.bashoId == selectedBashoId }.coerceAtLeast(0)
         }
@@ -608,7 +621,7 @@ fun RikishiBashoScreen(
                 )
             },
             text = {
-                LazyColumn(state = pickerState, modifier = Modifier.height(410.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                LazyColumn(state = pickerState, modifier = Modifier.height(pickerHeight), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     itemsIndexed(banzukeHist, key = { idx, row -> "${row.bashoId}_${row.divisionCode}_${row.rankOrder}_$idx" }) { _, row ->
                         val isCur = row.bashoId == selectedBashoId
                         val rec = cleanRecordRaw(row.recordRaw)
@@ -752,7 +765,8 @@ fun RikishiOpponentScreen(
             onBack = onBack
         )
 
-        Box(modifier = Modifier.weight(1f)) {
+        Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+        Box(modifier = Modifier.fillMaxSize().widthIn(max = 880.dp)) {
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
@@ -1172,6 +1186,7 @@ fun RikishiOpponentScreen(
         }
         ScrollToTopFab(listState)
         }
+        }
     }
 }
 
@@ -1224,6 +1239,8 @@ fun RikishiKimariteBoutsScreen(
             }
         )
 
+        Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+        Column(modifier = Modifier.fillMaxSize().widthIn(max = 880.dp)) {
         SegmentedTabGrid(
             items = listOf(true to "勝ち取組", false to "負け取組"),
             selected = asWinner,
@@ -1415,6 +1432,8 @@ fun RikishiKimariteBoutsScreen(
             item { Spacer(Modifier.height(24.dp)) }
         }
         ScrollToTopFab(listState)
+        }
+        }
         }
     }
 }
