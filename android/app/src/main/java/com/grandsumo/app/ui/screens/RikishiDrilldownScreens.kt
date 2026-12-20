@@ -9,10 +9,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -39,6 +37,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -377,52 +378,48 @@ fun RikishiBashoScreen(
                 }
             }
 
-            items(bouts, key = { it.id }) { b ->
+            items(bouts, key = { it.id }, contentType = { "rb_bout" }) { b ->
                 val dayLabel = if (b.isPlayoff) "決定戦" else "${b.day}日目"
-                val shortMd = formatIsoDateShortMd(
-                    b.boutDate?.ifBlank { null }
-                        ?: computeBashoDayIsoDate(bashoInfo, if (b.isPlayoff) 16 else b.day)
-                )
-                val oppName = b.opponentShikona.substringBefore(" ")
-                val cleanOppRec = cleanRecordRaw(b.opponentRecordRaw)
+                val shortMd = remember(b.boutDate, bashoInfo, b.isPlayoff, b.day) {
+                    formatIsoDateShortMd(
+                        b.boutDate?.ifBlank { null }
+                            ?: computeBashoDayIsoDate(bashoInfo, if (b.isPlayoff) 16 else b.day)
+                    )
+                }
+                val oppName = remember(b.opponentShikona) { b.opponentShikona.substringBefore(" ") }
+                val cleanOppRec = remember(b.opponentRecordRaw) { cleanRecordRaw(b.opponentRecordRaw) }
                 val won = b.didWin == true
-                val isKinboshi = won && isKinboshiBout(
-                    b.divisionCode, b.isPlayoff, b.isFusensho,
-                    b.myRank ?: curBanzuke?.fullRankName, b.opponentRank
-                )
+                val isKinboshi = remember(b, curBanzuke) {
+                    won && isKinboshiBout(
+                        b.divisionCode, b.isPlayoff, b.isFusensho,
+                        b.myRank ?: curBanzuke?.fullRankName, b.opponentRank
+                    )
+                }
                 val displayMark = if (isKinboshi) '★' else b.myResultMark
                 val accentColor = when {
                     b.isPlayoff -> SumoColors.Gold
                     won -> SumoColors.Gold.copy(alpha = 0.72f)
                     else -> Color(0xFFD5DCE8)
                 }
+                // Paint the 3.5dp left accent bar in drawBehind to eliminate IntrinsicSize.Min double-measure!
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp)
                         .clip(RoundedCornerShape(13.dp))
                         .background(if (won) Color(0xFFFFFBF0) else SumoColors.CardBg)
+                        .drawBehind {
+                            drawRect(accentColor, Offset.Zero, Size(3.5.dp.toPx(), size.height))
+                        }
                         .border(
                             width = if (b.isPlayoff) 1.4.dp else 0.8.dp,
                             color = if (b.isPlayoff) SumoColors.Gold else SumoColors.TableBorder,
                             shape = RoundedCornerShape(13.dp)
                         )
-                        .height(IntrinsicSize.Min),
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(start = 11.5.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .width(3.5.dp)
-                            .fillMaxHeight()
-                            .background(accentColor)
-                    )
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(start = 8.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
                         // Clickable Day + Date -> Torikumi
                         Column(
                             modifier = Modifier
@@ -592,10 +589,9 @@ fun RikishiBashoScreen(
                                 )
                             }
                         }
-                    }
                 }
             }
-            item { Spacer(Modifier.height(24.dp)) }
+            item(key = "rb_tail", contentType = "spacer") { Spacer(Modifier.height(24.dp)) }
         }
         ScrollToTopFab(listState)
         }
@@ -1078,18 +1074,26 @@ fun RikishiOpponentScreen(
                         }
                     }
 
-                    // Unified Matchup Body (win-tinted half, crisp marks, deep Indigo kimarite pill)
+                    // Unified Matchup Body (drawBehind bands eliminate IntrinsicSize.Min double-measure!)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(IntrinsicSize.Min),
+                            .drawBehind {
+                                val centerW = 88.dp.toPx()
+                                val sideW = ((size.width - centerW) / 2f).coerceAtLeast(0f)
+                                if (aWon && sideW > 0f) {
+                                    drawRect(winTint, Offset.Zero, Size(sideW, size.height))
+                                }
+                                drawRect(Color(0xFFF6F8FC), Offset(sideW, 0f), Size(centerW, size.height))
+                                if (bWon && sideW > 0f) {
+                                    drawRect(winTint, Offset(sideW + centerW, 0f), Size(sideW, size.height))
+                                }
+                            },
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(
                             modifier = Modifier
                                 .weight(1f)
-                                .fillMaxHeight()
-                                .background(if (aWon) winTint else SumoColors.CardBg)
                                 .clickable { nav.openRikishiBasho(rikishiId, b.bashoId) }
                                 .padding(horizontal = 6.dp, vertical = 9.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -1117,8 +1121,6 @@ fun RikishiOpponentScreen(
                         Box(
                             modifier = Modifier
                                 .width(88.dp)
-                                .fillMaxHeight()
-                                .background(Color(0xFFF6F8FC))
                                 .padding(horizontal = 5.dp, vertical = 9.dp),
                             contentAlignment = Alignment.Center
                         ) {
@@ -1156,8 +1158,6 @@ fun RikishiOpponentScreen(
                         Column(
                             modifier = Modifier
                                 .weight(1f)
-                                .fillMaxHeight()
-                                .background(if (bWon) winTint else SumoColors.CardBg)
                                 .clickable { nav.openRikishiBasho(opponentId, b.bashoId) }
                                 .padding(horizontal = 6.dp, vertical = 9.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,

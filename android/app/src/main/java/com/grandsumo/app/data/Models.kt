@@ -1,5 +1,8 @@
 package com.grandsumo.app.data
 
+import androidx.compose.runtime.Immutable
+
+@Immutable
 data class BashoItem(
     val bashoId: String,
     val year: Int,
@@ -14,6 +17,7 @@ data class BashoItem(
     val torikumiPdfsJson: String?
 )
 
+@Immutable
 data class BanzukeRow(
     val bashoId: String,
     val rikishiId: Int,
@@ -47,6 +51,7 @@ data class BanzukeRow(
     val thumbLocalPath: String? = null
 )
 
+@Immutable
 data class BanzukePair(
     val rankOrder: Int,
     val rankLabel: String,
@@ -54,6 +59,7 @@ data class BanzukePair(
     val west: BanzukeRow?
 )
 
+@Immutable
 data class BashoKaimeiItem(
     val rankJp: String?,
     val rikishiId: Int?,
@@ -66,6 +72,7 @@ data class BashoKaimeiItem(
     val thumbLocalPath: String? = null
 )
 
+@Immutable
 data class BashoShindeshiItem(
     val rikishiId: Int?,
     val shikona: String,
@@ -77,6 +84,7 @@ data class BashoShindeshiItem(
     val thumbLocalPath: String? = null
 )
 
+@Immutable
 data class BashoIntaiItem(
     val rankJp: String?,
     val rikishiId: Int?,
@@ -91,12 +99,14 @@ data class BashoIntaiItem(
     val thumbLocalPath: String? = null
 )
 
+@Immutable
 data class BashoEvents(
     val kaimei: List<BashoKaimeiItem>,
     val shindeshi: List<BashoShindeshiItem>,
     val intai: List<BashoIntaiItem>
 )
 
+@Immutable
 data class TorikumiBout(
     val id: Long,
     val bashoId: String,
@@ -123,6 +133,7 @@ data class TorikumiBout(
     val westThumbPath: String? = null
 )
 
+@Immutable
 data class YushoRaceEntry(
     val rikishiId: Int,
     val side: String,
@@ -133,6 +144,7 @@ data class YushoRaceEntry(
     val hoshiUntilDay: String
 )
 
+@Immutable
 data class RikishiSummary(
     val id: Int,
     val nskId: Int?,
@@ -154,17 +166,20 @@ data class RikishiSummary(
     val yushoMakuuchi: Int?
 )
 
+@Immutable
 data class SearchFilterOptions(
     val heyas: List<String>,
     val birthplaces: List<String>,
     val universities: List<String>
 )
 
+@Immutable
 data class SearchRikishiPage(
     val items: List<RikishiSummary>,
     val totalCount: Int
 )
 
+@Immutable
 data class RikishiProfile(
     val id: Int,
     val nskId: Int?,
@@ -233,12 +248,14 @@ data class RikishiProfile(
     val youtubeVideosJson: String?
 )
 
+@Immutable
 data class MeasurementPoint(
     val bashoId: String,
     val heightCm: Double?,
     val weightKg: Double?
 )
 
+@Immutable
 data class ShikonaChangeItem(
     val bashoId: String,
     val shikonaJp: String?,
@@ -247,12 +264,14 @@ data class ShikonaChangeItem(
     val oldShikonaJp: String?
 )
 
+@Immutable
 data class QuestionnaireItem(
     val sortOrder: Int,
     val question: String,
     val answer: String
 )
 
+@Immutable
 data class RelatedRikishiItem(
     val relationType: String,
     val sectionTitle: String,
@@ -263,6 +282,7 @@ data class RelatedRikishiItem(
     val targetInfo: String?
 )
 
+@Immutable
 data class H2HOpponentSummary(
     val opponentId: Int,
     val opponentShikona: String,
@@ -276,6 +296,7 @@ data class H2HOpponentSummary(
     val lastBashoId: String
 )
 
+@Immutable
 data class H2HRecord(
     val winsFirst: Int,
     val winsSecond: Int
@@ -283,6 +304,14 @@ data class H2HRecord(
     val total: Int get() = winsFirst + winsSecond
 }
 
+@Immutable
+data class TorikumiPageData(
+    val bouts: List<TorikumiBout>,
+    val h2hMap: Map<Pair<Int, Int>, H2HRecord>,
+    val hasPlayoffs: Boolean
+)
+
+@Immutable
 data class RikishiBashoBoutRow(
     val id: Long,
     val bashoId: String,
@@ -306,6 +335,7 @@ data class RikishiBashoBoutRow(
     val opponentThumbPath: String? = null
 )
 
+@Immutable
 data class RikishiKimariteBoutRow(
     val id: Long,
     val bashoId: String,
@@ -324,6 +354,7 @@ data class RikishiKimariteBoutRow(
     val opponentThumbPath: String? = null
 )
 
+@Immutable
 data class RikishiRankTierEntry(
     val summary: RikishiSummary,
     val bestRankLabel: String?,
@@ -336,12 +367,14 @@ data class RikishiRankTierEntry(
     val junYushoMakuuchi: Int?
 )
 
+@Immutable
 data class KimariteCountStat(
     val kimariteName: String,
     val kimariteId: Int?,
     val count: Int
 )
 
+@Immutable
 data class HeyaItem(
     val heyaId: Int,
     val name: String,
@@ -353,6 +386,7 @@ data class HeyaItem(
     val staffCount: Int
 )
 
+@Immutable
 data class HeyaStaffItem(
     val id: Int,
     val role: String,
@@ -373,6 +407,7 @@ data class HeyaStaffItem(
     val linkedRikishiId: Int?
 )
 
+@Immutable
 data class HeyaRosterItem(
     val nskId: Int,
     val rikishiId: Int?,
@@ -383,6 +418,7 @@ data class HeyaRosterItem(
     val thumbLocalPath: String?
 )
 
+@Immutable
 data class KimariteItem(
     val sekitorikunIdx: Int,
     val detailId: Int?,
@@ -403,6 +439,7 @@ data class KimariteItem(
     val illustActionLocalPath: String?
 )
 
+@Immutable
 data class KimariteLeaderItem(
     val sortOrder: Int,
     val rankLabel: String?,
@@ -415,6 +452,7 @@ data class KimariteLeaderItem(
     val thumbLocalPath: String? = null
 )
 
+@Immutable
 data class KimariteRareItem(
     val boutDateRaw: String,
     val bashoId: String?,
@@ -425,6 +463,7 @@ data class KimariteRareItem(
     val rikishiId: Int?
 )
 
+@Immutable
 data class RekidaiItem(
     val profileId: Int,
     val roleType: String,
@@ -452,6 +491,7 @@ data class RekidaiItem(
     val linkedRikishiId: Int?
 )
 
+@Immutable
 data class AllTimeYushoRow(
     val bashoId: String,
     val bashoLabel: String,
@@ -468,6 +508,7 @@ data class AllTimeYushoRow(
     val thumbLocalPath: String? = null
 )
 
+@Immutable
 data class AllTimeSanshoRow(
     val bashoId: String,
     val bashoLabel: String,
@@ -479,6 +520,7 @@ data class AllTimeSanshoRow(
     val heyaName: String? = null
 )
 
+@Immutable
 data class HomeSanyakuItem(
     val rikishiId: Int,
     val rankShortJp: String,
@@ -487,6 +529,7 @@ data class HomeSanyakuItem(
     val thumbLocalPath: String?
 )
 
+@Immutable
 data class HomeBashoDigest(
     val basho: BashoItem,
     val makuuchiChampion: AllTimeYushoRow?,
@@ -495,6 +538,7 @@ data class HomeBashoDigest(
     val sanyakuList: List<HomeSanyakuItem>
 )
 
+@Immutable
 data class DbOverviewStats(
     val dbSizeMb: Double,
     val imageFileCount: Int,
@@ -507,6 +551,7 @@ data class DbOverviewStats(
     val lastLiveSyncAt: String?
 )
 
+@Immutable
 data class SyncProgress(
     val busy: Boolean = false,
     val message: String = "",
@@ -514,6 +559,7 @@ data class SyncProgress(
     val error: String? = null
 )
 
+@Immutable
 data class CloudPatchResult(
     val appliedCount: Int,
     val message: String
@@ -521,6 +567,7 @@ data class CloudPatchResult(
     val changed: Boolean get() = appliedCount > 0
 }
 
+@Immutable
 data class LiveRefreshResult(
     val bashoId: String,
     val dayParam: Int,

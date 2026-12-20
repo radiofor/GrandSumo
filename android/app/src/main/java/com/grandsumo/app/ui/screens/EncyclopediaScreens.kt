@@ -81,7 +81,12 @@ import com.grandsumo.app.ui.theme.SumoColors
 import com.grandsumo.app.ui.theme.SumoRankTier
 import com.grandsumo.app.ui.theme.resolveSumoRankTier
 import com.grandsumo.app.ui.theme.styleForRankTier
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+
+private val REKIDAI_MODE_TABS = listOf(0 to "公式 横綱・大関図鑑", 1 to "最高位別 全歴代力士")
+private val YUSHO_MAIN_TABS = listOf(0 to "歴代優勝", 1 to "歴代三賞")
 
 @Composable
 fun KimariteListScreen(
@@ -340,7 +345,8 @@ fun KimariteDetailScreen(
                                         localPath = k.photoLocalPath,
                                         contentDescription = k.name,
                                         modifier = Modifier.fillMaxWidth().height(150.dp).clip(RoundedCornerShape(8.dp)),
-                                        contentScale = ContentScale.Fit
+                                        contentScale = ContentScale.Fit,
+                                        maxDecodePx = 800
                                     )
                                     Text("公式写真（タップで拡大）", fontSize = 10.sp, color = SumoColors.MutedText, modifier = Modifier.padding(top = 4.dp))
                                 }
@@ -361,7 +367,8 @@ fun KimariteDetailScreen(
                                         localPath = k.illustActionLocalPath,
                                         contentDescription = "関取くん図解",
                                         modifier = Modifier.fillMaxWidth().height(150.dp).clip(RoundedCornerShape(8.dp)),
-                                        contentScale = ContentScale.Fit
+                                        contentScale = ContentScale.Fit,
+                                        maxDecodePx = 800
                                     )
                                     Text("図解アニメ（タップで拡大）", fontSize = 10.sp, color = SumoColors.MutedText, modifier = Modifier.padding(top = 4.dp))
                                 }
@@ -670,7 +677,7 @@ fun RekidaiScreen(
         }
     }
     LaunchedEffect(roleType, dataRevision) {
-        val loaded = db.getRekidaiList(roleType)
+        val loaded = db.peekRekidaiList(roleType) ?: db.getRekidaiList(roleType)
         officialList = loaded
         if (roleType == "yokozuna") yokozunaCount = loaded.size
     }
@@ -690,12 +697,20 @@ fun RekidaiScreen(
         }
     }
 
-    val filteredTierList = remember(tierList, debouncedTierQuery) {
+    // Off-main-thread filtering for lower tiers (up to 5,000+ rikishi)
+    var filteredTierList by remember(tierList) { mutableStateOf(tierList) }
+    LaunchedEffect(tierList, debouncedTierQuery) {
         val q = debouncedTierQuery.trim()
-        if (q.isEmpty()) tierList else tierList.filter {
-            it.summary.shikona.contains(q, ignoreCase = true) ||
-                (it.summary.heyaName?.contains(q, ignoreCase = true) == true) ||
-                (it.summary.shusshin?.contains(q, ignoreCase = true) == true)
+        filteredTierList = if (q.isEmpty()) {
+            tierList
+        } else {
+            withContext(Dispatchers.Default) {
+                tierList.filter {
+                    it.summary.shikona.contains(q, ignoreCase = true) ||
+                        (it.summary.heyaName?.contains(q, ignoreCase = true) == true) ||
+                        (it.summary.shusshin?.contains(q, ignoreCase = true) == true)
+                }
+            }
         }
     }
 
@@ -714,7 +729,7 @@ fun RekidaiScreen(
         Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
         Column(modifier = Modifier.fillMaxSize().widthIn(max = 1140.dp)) {
         SegmentedTabGrid(
-            items = listOf(0 to "公式 横綱・大関図鑑", 1 to "最高位別 全歴代力士"),
+            items = REKIDAI_MODE_TABS,
             selected = mainMode,
             columnsPerRow = 2,
             modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 7.dp, bottom = 4.dp),
@@ -895,7 +910,11 @@ fun RekidaiScreen(
                                 }
                             }
                         }
-                        items(tierRows, key = { row -> row.joinToString("_") { it.summary.id.toString() } }) { rowItems ->
+                        items(
+                            items = tierRows,
+                            key = { row -> row.first().summary.id },
+                            contentType = { "tier_row_$rekCols" }
+                        ) { rowItems ->
                             AdaptiveGridRow(
                                 rowItems = rowItems,
                                 columns = rekCols,
@@ -955,7 +974,8 @@ fun RekidaiScreen(
                                 .clip(RoundedCornerShape(8.dp))
                                 .clickable { fullscreenPhoto = sel.photoLocalPath to sel.shikona },
                             contentScale = ContentScale.Crop,
-                            alignment = Alignment.TopCenter
+                            alignment = Alignment.TopCenter,
+                            maxDecodePx = 640
                         )
                         Spacer(Modifier.height(6.dp))
                     }
@@ -1046,12 +1066,16 @@ fun YushoSanshoScreen(
     var sanshoFilter by rememberSaveable(initialTab) { mutableStateOf("すべて") }
     var searchQuery by rememberSaveable(initialTab) { mutableStateOf("") }
     var debouncedQuery by remember { mutableStateOf(searchQuery) }
-    var allDivYusho by remember { mutableStateOf<List<AllTimeYushoRow>>(emptyList()) }
-    var singleDivYusho by remember { mutableStateOf<List<AllTimeYushoRow>>(emptyList()) }
-    var sanshoList by remember { mutableStateOf<List<AllTimeSanshoRow>>(emptyList()) }
-    var loadedAllRev by remember { mutableIntStateOf(-1) }
-    var loadedSingleKey by remember { mutableStateOf("") }
-    var loadedSanshoRev by remember { mutableIntStateOf(-1) }
+    val initialAllDiv = remember(dataRevision) { db.peekAllTimeYushoAllDivisions() }
+    val initialSingleDiv = remember(divCode, dataRevision) { if (divCode > 0) db.peekAllTimeYusho(divCode) else null }
+    val initialSansho = remember(dataRevision) { db.peekAllTimeSansho() }
+
+    var allDivYusho by remember { mutableStateOf(initialAllDiv ?: emptyList()) }
+    var singleDivYusho by remember { mutableStateOf(initialSingleDiv ?: emptyList()) }
+    var sanshoList by remember { mutableStateOf(initialSansho ?: emptyList()) }
+    var loadedAllRev by remember { mutableIntStateOf(if (initialAllDiv != null) dataRevision else -1) }
+    var loadedSingleKey by remember { mutableStateOf(if (initialSingleDiv != null) "${divCode}_$dataRevision" else "") }
+    var loadedSanshoRev by remember { mutableIntStateOf(if (initialSansho != null) dataRevision else -1) }
     val listState = rememberLazyListState()
 
     val yushoAllLoaded = loadedAllRev == dataRevision
@@ -1070,44 +1094,61 @@ fun YushoSanshoScreen(
         if (tab == 0) {
             if (divCode == 0) {
                 if (loadedAllRev != dataRevision) {
-                    allDivYusho = db.getAllTimeYushoAllDivisions()
+                    allDivYusho = db.peekAllTimeYushoAllDivisions() ?: db.getAllTimeYushoAllDivisions()
                     loadedAllRev = dataRevision
                 }
             } else {
                 val targetKey = "${divCode}_$dataRevision"
                 if (loadedSingleKey != targetKey) {
-                    singleDivYusho = db.getAllTimeYusho(divCode)
+                    singleDivYusho = db.peekAllTimeYusho(divCode) ?: db.getAllTimeYusho(divCode)
                     loadedSingleKey = targetKey
                 }
             }
         } else if (loadedSanshoRev != dataRevision) {
-            sanshoList = db.getAllTimeSansho()
+            sanshoList = db.peekAllTimeSansho() ?: db.getAllTimeSansho()
             loadedSanshoRev = dataRevision
         }
     }
 
-    val groupedYushoByBasho = remember(allDivYusho, debouncedQuery) {
-        val q = debouncedQuery.trim()
-        val filtered = if (q.isEmpty()) allDivYusho else allDivYusho.filter {
-            it.shikona.contains(q, ignoreCase = true) || it.bashoLabel.contains(q, ignoreCase = true) || it.bashoId.contains(q)
-        }
-        filtered.groupBy { it.bashoId }.entries.toList()
-    }
-
-    val filteredSingleYusho = remember(singleDivYusho, debouncedQuery) {
-        val q = debouncedQuery.trim()
-        if (q.isEmpty()) singleDivYusho else singleDivYusho.filter {
-            it.shikona.contains(q, ignoreCase = true) || it.bashoLabel.contains(q, ignoreCase = true) || it.bashoId.contains(q)
+    // Only compute grouping for the active tab & off-main on Dispatchers.Default (3,250 yusho / 1,400 sansho rows)
+    var groupedYushoByBasho by remember { mutableStateOf<List<Map.Entry<String, List<AllTimeYushoRow>>>>(emptyList()) }
+    LaunchedEffect(tab, divCode, allDivYusho, debouncedQuery) {
+        if (tab != 0 || divCode != 0) return@LaunchedEffect
+        groupedYushoByBasho = withContext(Dispatchers.Default) {
+            val q = debouncedQuery.trim()
+            val filtered = if (q.isEmpty()) allDivYusho else allDivYusho.filter {
+                it.shikona.contains(q, ignoreCase = true) || it.bashoLabel.contains(q, ignoreCase = true) || it.bashoId.contains(q)
+            }
+            filtered.groupBy { it.bashoId }.entries.toList()
         }
     }
 
-    val groupedSanshoByBasho = remember(sanshoList, sanshoFilter, debouncedQuery) {
+    var filteredSingleYusho by remember { mutableStateOf<List<AllTimeYushoRow>>(emptyList()) }
+    LaunchedEffect(tab, divCode, singleDivYusho, debouncedQuery) {
+        if (tab != 0 || divCode == 0) return@LaunchedEffect
         val q = debouncedQuery.trim()
-        val filtered = sanshoList.filter { s ->
-            (sanshoFilter == "すべて" || s.awardName.contains(sanshoFilter)) &&
-                (q.isEmpty() || s.shikona.contains(q, ignoreCase = true) || s.bashoLabel.contains(q, ignoreCase = true) || s.bashoId.contains(q))
+        filteredSingleYusho = if (q.isEmpty()) {
+            singleDivYusho
+        } else {
+            withContext(Dispatchers.Default) {
+                singleDivYusho.filter {
+                    it.shikona.contains(q, ignoreCase = true) || it.bashoLabel.contains(q, ignoreCase = true) || it.bashoId.contains(q)
+                }
+            }
         }
-        filtered.groupBy { it.bashoId }.entries.toList()
+    }
+
+    var groupedSanshoByBasho by remember { mutableStateOf<List<Map.Entry<String, List<AllTimeSanshoRow>>>>(emptyList()) }
+    LaunchedEffect(tab, sanshoList, sanshoFilter, debouncedQuery) {
+        if (tab != 1) return@LaunchedEffect
+        groupedSanshoByBasho = withContext(Dispatchers.Default) {
+            val q = debouncedQuery.trim()
+            val filtered = sanshoList.filter { s ->
+                (sanshoFilter == "すべて" || s.awardName.contains(sanshoFilter)) &&
+                    (q.isEmpty() || s.shikona.contains(q, ignoreCase = true) || s.bashoLabel.contains(q, ignoreCase = true) || s.bashoId.contains(q))
+            }
+            filtered.groupBy { it.bashoId }.entries.toList()
+        }
     }
 
     Column(
@@ -1129,7 +1170,7 @@ fun YushoSanshoScreen(
         )
 
         SegmentedTabGrid(
-            items = listOf(0 to "歴代優勝", 1 to "歴代三賞"),
+            items = YUSHO_MAIN_TABS,
             selected = tab,
             columnsPerRow = 2,
             modifier = Modifier.padding(start = 10.dp, end = 10.dp, bottom = 4.dp),
@@ -1642,13 +1683,14 @@ fun RecordsScreen(
 
     LaunchedEffect(mode, dataRevision) {
         val peeked = db.peekRecordsLeaderboard(mode)
-        if (peeked.isNotEmpty() && loadedMode != mode) {
+        if (peeked.isNotEmpty()) {
             list = peeked
             loadedMode = mode
+        } else {
+            val fetched = db.getRecordsLeaderboard(mode)
+            list = fetched
+            loadedMode = mode
         }
-        val fetched = db.getRecordsLeaderboard(mode)
-        list = fetched
-        loadedMode = mode
         if (lastScrolledMode != mode) {
             lastScrolledMode = mode
             listState.scrollToItem(0)
@@ -1682,7 +1724,11 @@ fun RecordsScreen(
                     list.mapIndexed { idx, entry -> idx to entry }.chunked(recCols)
                 }
                 LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(rankedRows, key = { row -> row.joinToString("_") { it.second.summary.id.toString() } }) { rowItems ->
+                    items(
+                        items = rankedRows,
+                        key = { row -> row.first().second.summary.id },
+                        contentType = { "rec_row_$recCols" }
+                    ) { rowItems ->
                         AdaptiveGridRow(
                             rowItems = rowItems,
                             columns = recCols,

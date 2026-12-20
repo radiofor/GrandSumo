@@ -6,7 +6,6 @@ import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -50,6 +49,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -104,24 +104,28 @@ val LocalSumoNavigator = compositionLocalOf { SumoNavigator() }
 
 @Composable
 fun HomeIconGlyph(color: Color, modifier: Modifier = Modifier.size(16.dp)) {
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val stroke = Stroke(width = (w * 0.13f).coerceAtLeast(1.6.dp.toPx()), cap = StrokeCap.Round, join = StrokeJoin.Round)
-        val roof = Path().apply {
-            moveTo(w * 0.12f, h * 0.48f)
-            lineTo(w * 0.50f, h * 0.14f)
-            lineTo(w * 0.88f, h * 0.48f)
+    Spacer(
+        modifier = modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
+            val stroke = Stroke(width = (w * 0.13f).coerceAtLeast(1.6.dp.toPx()), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            val roof = Path().apply {
+                moveTo(w * 0.12f, h * 0.48f)
+                lineTo(w * 0.50f, h * 0.14f)
+                lineTo(w * 0.88f, h * 0.48f)
+            }
+            val walls = Path().apply {
+                moveTo(w * 0.24f, h * 0.44f)
+                lineTo(w * 0.24f, h * 0.86f)
+                lineTo(w * 0.76f, h * 0.86f)
+                lineTo(w * 0.76f, h * 0.44f)
+            }
+            onDrawBehind {
+                drawPath(roof, color = color, style = stroke)
+                drawPath(walls, color = color, style = stroke)
+            }
         }
-        drawPath(roof, color = color, style = stroke)
-        val walls = Path().apply {
-            moveTo(w * 0.24f, h * 0.44f)
-            lineTo(w * 0.24f, h * 0.86f)
-            lineTo(w * 0.76f, h * 0.86f)
-            lineTo(w * 0.76f, h * 0.44f)
-        }
-        drawPath(walls, color = color, style = stroke)
-    }
+    )
 }
 
 /** Uniform vector triangle indicator (down when collapsed, up when expanded) — immune to Unicode font size drift. */
@@ -131,24 +135,26 @@ fun DropdownArrowGlyph(
     color: Color,
     size: Dp = 9.5.dp
 ) {
-    Canvas(modifier = Modifier.size(size)) {
-        val w = this.size.width
-        val h = this.size.height
-        val path = Path().apply {
-            if (expanded) {
-                moveTo(w * 0.50f, h * 0.22f)
-                lineTo(w * 0.88f, h * 0.78f)
-                lineTo(w * 0.12f, h * 0.78f)
-                close()
-            } else {
-                moveTo(w * 0.12f, h * 0.24f)
-                lineTo(w * 0.88f, h * 0.24f)
-                lineTo(w * 0.50f, h * 0.80f)
-                close()
+    Spacer(
+        modifier = Modifier.size(size).drawWithCache {
+            val w = this.size.width
+            val h = this.size.height
+            val path = Path().apply {
+                if (expanded) {
+                    moveTo(w * 0.50f, h * 0.22f)
+                    lineTo(w * 0.88f, h * 0.78f)
+                    lineTo(w * 0.12f, h * 0.78f)
+                    close()
+                } else {
+                    moveTo(w * 0.12f, h * 0.24f)
+                    lineTo(w * 0.88f, h * 0.24f)
+                    lineTo(w * 0.50f, h * 0.80f)
+                    close()
+                }
             }
+            onDrawBehind { drawPath(path, color = color) }
         }
-        drawPath(path, color = color)
-    }
+    )
 }
 
 /** Crisp bold vertical arrow vector (up/down) — used for rank movement badges & scroll-to-top FAB. */
@@ -158,31 +164,33 @@ fun ArrowIconGlyph(
     color: Color,
     size: Dp = 11.dp
 ) {
-    Canvas(modifier = Modifier.size(size)) {
-        val w = this.size.width
-        val h = this.size.height
-        val stroke = Stroke(
-            width = (w * 0.165f).coerceAtLeast(1.6.dp.toPx()),
-            cap = StrokeCap.Round,
-            join = StrokeJoin.Round
-        )
-        val path = Path().apply {
-            if (up) {
-                moveTo(w * 0.50f, h * 0.86f)
-                lineTo(w * 0.50f, h * 0.16f)
-                moveTo(w * 0.20f, h * 0.45f)
-                lineTo(w * 0.50f, h * 0.15f)
-                lineTo(w * 0.80f, h * 0.45f)
-            } else {
-                moveTo(w * 0.50f, h * 0.14f)
-                lineTo(w * 0.50f, h * 0.84f)
-                moveTo(w * 0.20f, h * 0.55f)
-                lineTo(w * 0.50f, h * 0.85f)
-                lineTo(w * 0.80f, h * 0.55f)
+    Spacer(
+        modifier = Modifier.size(size).drawWithCache {
+            val w = this.size.width
+            val h = this.size.height
+            val stroke = Stroke(
+                width = (w * 0.165f).coerceAtLeast(1.6.dp.toPx()),
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round
+            )
+            val path = Path().apply {
+                if (up) {
+                    moveTo(w * 0.50f, h * 0.86f)
+                    lineTo(w * 0.50f, h * 0.16f)
+                    moveTo(w * 0.20f, h * 0.45f)
+                    lineTo(w * 0.50f, h * 0.15f)
+                    lineTo(w * 0.80f, h * 0.45f)
+                } else {
+                    moveTo(w * 0.50f, h * 0.14f)
+                    lineTo(w * 0.50f, h * 0.84f)
+                    moveTo(w * 0.20f, h * 0.55f)
+                    lineTo(w * 0.50f, h * 0.85f)
+                    lineTo(w * 0.80f, h * 0.55f)
+                }
             }
+            onDrawBehind { drawPath(path, color = color, style = stroke) }
         }
-        drawPath(path, color = color, style = stroke)
-    }
+    )
 }
 
 /** Crisp horizontal chevron vector (left = back/prev, right = next/drilldown). */
@@ -192,27 +200,29 @@ fun ChevronGlyph(
     color: Color,
     size: Dp = 11.dp
 ) {
-    Canvas(modifier = Modifier.size(size)) {
-        val w = this.size.width
-        val h = this.size.height
-        val stroke = Stroke(
-            width = (h * 0.165f).coerceAtLeast(1.5.dp.toPx()),
-            cap = StrokeCap.Round,
-            join = StrokeJoin.Round
-        )
-        val path = Path().apply {
-            if (isLeft) {
-                moveTo(w * 0.66f, h * 0.16f)
-                lineTo(w * 0.30f, h * 0.50f)
-                lineTo(w * 0.66f, h * 0.84f)
-            } else {
-                moveTo(w * 0.34f, h * 0.16f)
-                lineTo(w * 0.70f, h * 0.50f)
-                lineTo(w * 0.34f, h * 0.84f)
+    Spacer(
+        modifier = Modifier.size(size).drawWithCache {
+            val w = this.size.width
+            val h = this.size.height
+            val stroke = Stroke(
+                width = (h * 0.165f).coerceAtLeast(1.5.dp.toPx()),
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round
+            )
+            val path = Path().apply {
+                if (isLeft) {
+                    moveTo(w * 0.66f, h * 0.16f)
+                    lineTo(w * 0.30f, h * 0.50f)
+                    lineTo(w * 0.66f, h * 0.84f)
+                } else {
+                    moveTo(w * 0.34f, h * 0.16f)
+                    lineTo(w * 0.70f, h * 0.50f)
+                    lineTo(w * 0.34f, h * 0.84f)
+                }
             }
+            onDrawBehind { drawPath(path, color = color, style = stroke) }
         }
-        drawPath(path, color = color, style = stroke)
-    }
+    )
 }
 
 /** Crisp filled right-pointing play triangle (immune to emoji substitution). */
@@ -221,17 +231,19 @@ fun PlayTriangleGlyph(
     color: Color = Color.White,
     size: Dp = 8.5.dp
 ) {
-    Canvas(modifier = Modifier.size(size)) {
-        val w = this.size.width
-        val h = this.size.height
-        val path = Path().apply {
-            moveTo(w * 0.20f, h * 0.12f)
-            lineTo(w * 0.88f, h * 0.50f)
-            lineTo(w * 0.20f, h * 0.88f)
-            close()
+    Spacer(
+        modifier = Modifier.size(size).drawWithCache {
+            val w = this.size.width
+            val h = this.size.height
+            val path = Path().apply {
+                moveTo(w * 0.20f, h * 0.12f)
+                lineTo(w * 0.88f, h * 0.50f)
+                lineTo(w * 0.20f, h * 0.88f)
+                close()
+            }
+            onDrawBehind { drawPath(path, color = color) }
         }
-        drawPath(path, color = color)
-    }
+    )
 }
 
 /** Crisp vector checkmark for selected dropdown menu items. */
@@ -240,21 +252,23 @@ fun CheckIconGlyph(
     color: Color,
     size: Dp = 12.dp
 ) {
-    Canvas(modifier = Modifier.size(size)) {
-        val w = this.size.width
-        val h = this.size.height
-        val stroke = Stroke(
-            width = (w * 0.16f).coerceAtLeast(1.6.dp.toPx()),
-            cap = StrokeCap.Round,
-            join = StrokeJoin.Round
-        )
-        val path = Path().apply {
-            moveTo(w * 0.16f, h * 0.52f)
-            lineTo(w * 0.42f, h * 0.78f)
-            lineTo(w * 0.86f, h * 0.24f)
+    Spacer(
+        modifier = Modifier.size(size).drawWithCache {
+            val w = this.size.width
+            val h = this.size.height
+            val stroke = Stroke(
+                width = (w * 0.16f).coerceAtLeast(1.6.dp.toPx()),
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round
+            )
+            val path = Path().apply {
+                moveTo(w * 0.16f, h * 0.52f)
+                lineTo(w * 0.42f, h * 0.78f)
+                lineTo(w * 0.86f, h * 0.24f)
+            }
+            onDrawBehind { drawPath(path, color = color, style = stroke) }
         }
-        drawPath(path, color = color, style = stroke)
-    }
+    )
 }
 
 /** Crisp vector close (X) icon for clearing search inputs. */
@@ -263,21 +277,23 @@ fun CloseIconGlyph(
     color: Color,
     size: Dp = 12.dp
 ) {
-    Canvas(modifier = Modifier.size(size)) {
-        val w = this.size.width
-        val h = this.size.height
-        val stroke = Stroke(
-            width = (w * 0.15f).coerceAtLeast(1.6.dp.toPx()),
-            cap = StrokeCap.Round
-        )
-        val path = Path().apply {
-            moveTo(w * 0.20f, h * 0.20f)
-            lineTo(w * 0.80f, h * 0.80f)
-            moveTo(w * 0.80f, h * 0.20f)
-            lineTo(w * 0.20f, h * 0.80f)
+    Spacer(
+        modifier = Modifier.size(size).drawWithCache {
+            val w = this.size.width
+            val h = this.size.height
+            val stroke = Stroke(
+                width = (w * 0.15f).coerceAtLeast(1.6.dp.toPx()),
+                cap = StrokeCap.Round
+            )
+            val path = Path().apply {
+                moveTo(w * 0.20f, h * 0.20f)
+                lineTo(w * 0.80f, h * 0.80f)
+                moveTo(w * 0.80f, h * 0.20f)
+                lineTo(w * 0.20f, h * 0.80f)
+            }
+            onDrawBehind { drawPath(path, color = color, style = stroke) }
         }
-        drawPath(path, color = color, style = stroke)
-    }
+    )
 }
 
 /** Uniform vector status dot (filled circle when ON, crisp ring when OFF). */
@@ -287,18 +303,22 @@ fun StatusDotGlyph(
     color: Color,
     size: Dp = 8.dp
 ) {
-    Canvas(modifier = Modifier.size(size)) {
-        if (filled) {
-            drawCircle(color = color, radius = this.size.minDimension * 0.46f)
-        } else {
-            val stroke = 1.4.dp.toPx()
-            drawCircle(
-                color = color,
-                radius = (this.size.minDimension - stroke) * 0.46f,
-                style = Stroke(width = stroke)
-            )
+    Spacer(
+        modifier = Modifier.size(size).drawWithCache {
+            val minDim = this.size.minDimension
+            val strokePx = 1.4.dp.toPx()
+            val ringStroke = Stroke(width = strokePx)
+            val fillR = minDim * 0.46f
+            val ringR = (minDim - strokePx) * 0.46f
+            onDrawBehind {
+                if (filled) {
+                    drawCircle(color = color, radius = fillR)
+                } else {
+                    drawCircle(color = color, radius = ringR, style = ringStroke)
+                }
+            }
         }
-    }
+    )
 }
 
 /** Crisp proportional horizontal arrow (e.g. oldShikona -> newShikona in Kaimei rows). */
@@ -308,29 +328,26 @@ fun HorizontalArrowGlyph(
     size: Dp = 13.dp,
     modifier: Modifier = Modifier
 ) {
-    Canvas(modifier = modifier.size(size)) {
-        val w = this.size.width
-        val h = this.size.height
-        val stroke = (h * 0.13f).coerceAtLeast(1.3.dp.toPx())
-        val cy = h * 0.50f
-        drawLine(
-            color = color,
-            start = androidx.compose.ui.geometry.Offset(w * 0.12f, cy),
-            end = androidx.compose.ui.geometry.Offset(w * 0.84f, cy),
-            strokeWidth = stroke,
-            cap = StrokeCap.Round
-        )
-        val head = Path().apply {
-            moveTo(w * 0.56f, h * 0.22f)
-            lineTo(w * 0.86f, cy)
-            lineTo(w * 0.56f, h * 0.78f)
+    Spacer(
+        modifier = modifier.size(size).drawWithCache {
+            val w = this.size.width
+            val h = this.size.height
+            val strokePx = (h * 0.13f).coerceAtLeast(1.3.dp.toPx())
+            val headStroke = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            val cy = h * 0.50f
+            val startOff = androidx.compose.ui.geometry.Offset(w * 0.12f, cy)
+            val endOff = androidx.compose.ui.geometry.Offset(w * 0.84f, cy)
+            val head = Path().apply {
+                moveTo(w * 0.56f, h * 0.22f)
+                lineTo(w * 0.86f, cy)
+                lineTo(w * 0.56f, h * 0.78f)
+            }
+            onDrawBehind {
+                drawLine(color = color, start = startOff, end = endOff, strokeWidth = strokePx, cap = StrokeCap.Round)
+                drawPath(path = head, color = color, style = headStroke)
+            }
         }
-        drawPath(
-            path = head,
-            color = color,
-            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round)
-        )
-    }
+    )
 }
 
 private val TopBarBrush = Brush.verticalGradient(listOf(SumoColors.Indigo, SumoColors.IndigoMid))
@@ -888,42 +905,59 @@ fun computeBashoDayIsoDate(basho: BashoItem?, day: Int): String? {
     return null
 }
 
+private val ERA_REIWA = LocalDate.of(2019, 5, 1)
+private val ERA_HEISEI = LocalDate.of(1989, 1, 8)
+private val ERA_SHOWA = LocalDate.of(1926, 12, 25)
+private val ERA_TAISHO = LocalDate.of(1912, 7, 30)
+private val ERA_MEIJI = LocalDate.of(1868, 1, 25)
+
+private fun isIsoDateLike(s: String): Boolean =
+    s.length == 10 && s[4] == '-' && s[7] == '-' &&
+        s[0] in '0'..'9' && s[1] in '0'..'9' && s[2] in '0'..'9' && s[3] in '0'..'9' &&
+        s[5] in '0'..'9' && s[6] in '0'..'9' && s[8] in '0'..'9' && s[9] in '0'..'9'
+
 /** Converts an ISO date ("2026-11-22") to unified Japanese era format ("令和8年11月22日"). */
 fun formatIsoDateJp(iso: String?): String? {
     val s = iso?.trim()?.ifBlank { null } ?: return null
+    if (!isIsoDateLike(s)) return s
     val d = runCatching { LocalDate.parse(s) }.getOrNull() ?: return s
     val y = d.year
     val m = d.monthValue
     val day = d.dayOfMonth
     val eraPrefix = when {
-        !d.isBefore(LocalDate.of(2019, 5, 1)) -> "令和${if (y == 2019) "元" else (y - 2018)}年"
-        !d.isBefore(LocalDate.of(1989, 1, 8)) -> "平成${if (y == 1989) "元" else (y - 1988)}年"
-        !d.isBefore(LocalDate.of(1926, 12, 25)) -> "昭和${if (y == 1926) "元" else (y - 1925)}年"
-        !d.isBefore(LocalDate.of(1912, 7, 30)) -> "大正${if (y == 1912) "元" else (y - 1911)}年"
-        !d.isBefore(LocalDate.of(1868, 1, 25)) -> "明治${if (y == 1868) "元" else (y - 1867)}年"
+        !d.isBefore(ERA_REIWA) -> "令和${if (y == 2019) "元" else (y - 2018)}年"
+        !d.isBefore(ERA_HEISEI) -> "平成${if (y == 1989) "元" else (y - 1988)}年"
+        !d.isBefore(ERA_SHOWA) -> "昭和${if (y == 1926) "元" else (y - 1925)}年"
+        !d.isBefore(ERA_TAISHO) -> "大正${if (y == 1912) "元" else (y - 1911)}年"
+        !d.isBefore(ERA_MEIJI) -> "明治${if (y == 1868) "元" else (y - 1867)}年"
         else -> "${y}年"
     }
     return "${eraPrefix}${m}月${day}日"
 }
 
-/** Formats an ISO date ("2026-11-22") into compact month/day ("11/22"). */
+/** Zero-exception fast ISO ("2026-11-22") -> compact month/day ("11/22") formatter. */
 fun formatIsoDateShortMd(iso: String?): String? {
     val s = iso?.trim()?.ifBlank { null } ?: return null
+    if (isIsoDateLike(s)) {
+        val m = (s[5] - '0') * 10 + (s[6] - '0')
+        val day = (s[8] - '0') * 10 + (s[9] - '0')
+        if (m in 1..12 && day in 1..31) return "$m/$day"
+    }
     val d = runCatching { LocalDate.parse(s) }.getOrNull() ?: return null
     return "${d.monthValue}/${d.dayOfMonth}"
 }
 
 /**
  * Formats wrestler birth date uniformly in Japanese era style, preferring valid ISO dates
- * and ignoring malformed historical raw strings without a year.
+ * and ignoring malformed historical raw strings without throwing DateTimeParseException.
  */
 fun formatBirthDateJp(raw: String?, iso: String?): String? {
     val cleanIso = iso?.trim()?.ifBlank { null }
-    if (cleanIso != null && runCatching { LocalDate.parse(cleanIso) }.isSuccess) {
+    if (cleanIso != null && isIsoDateLike(cleanIso)) {
         return formatIsoDateJp(cleanIso)
     }
     val cleanRaw = raw?.trim()?.ifBlank { null } ?: return null
-    if (runCatching { LocalDate.parse(cleanRaw) }.isSuccess) {
+    if (isIsoDateLike(cleanRaw)) {
         return formatIsoDateJp(cleanRaw)
     }
     if (cleanRaw.contains('年') && cleanRaw.any { it.isDigit() || it in "元一二三四五六七八九十" }) {
@@ -1051,18 +1085,19 @@ fun BoxScope.ScrollToTopFab(listState: LazyListState) {
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(listState) {
+        // Emit only when coarse (scrolling, pastThreshold) state changes — eliminates 120Hz per-pixel coroutine churn!
         snapshotFlow {
-            Triple(
-                listState.isScrollInProgress,
-                listState.firstVisibleItemIndex,
-                listState.firstVisibleItemScrollOffset
-            )
-        }.collectLatest { (scrolling, firstIdx, firstOffset) ->
+            val scrolling = listState.isScrollInProgress
+            val past = listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 240
+            (if (scrolling) 2 else 0) or (if (past) 1 else 0)
+        }.collectLatest { bits ->
+            val scrolling = (bits and 2) != 0
+            val past = (bits and 1) != 0
             if (scrollingToTop) {
                 visible = false
-                if (!scrolling || firstIdx == 0) scrollingToTop = false
+                if (!scrolling || !past) scrollingToTop = false
             } else if (scrolling) {
-                visible = firstIdx > 1 || firstOffset > 240
+                visible = past
             } else if (visible) {
                 delay(1800)
                 if (!listState.isScrollInProgress) visible = false

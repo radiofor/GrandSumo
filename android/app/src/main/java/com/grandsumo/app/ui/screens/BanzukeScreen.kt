@@ -90,6 +90,12 @@ import kotlinx.coroutines.withContext
 private val BZ_AWARD_STRIP_REGEX = Regex("[優同準技殊敢\\s]+")
 private val BZ_VERTICAL_RANK_REGEX = Regex("^([^0-9]+)([0-9]+)$")
 private val BZ_VENUE_CITY_REGEX = Regex("""[（(]([^）)]+)[）)]""")
+private val BZ_SHAPE_13 = RoundedCornerShape(13.dp)
+private val BZ_SHAPE_12 = RoundedCornerShape(12.dp)
+private val BZ_SHAPE_9 = RoundedCornerShape(9.dp)
+private val BZ_SHAPE_8 = RoundedCornerShape(8.dp)
+private val BZ_SHAPE_5 = RoundedCornerShape(5.dp)
+private val BZ_SHAPE_4 = RoundedCornerShape(4.dp)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -112,25 +118,37 @@ fun BanzukeScreen(
     var lastScrolledKey by rememberSaveable(initialBashoId) { mutableStateOf("${selectedBashoId}_$selectedDiv") }
     var heyaMenuExpanded by remember { mutableStateOf(false) }
     var prefMenuExpanded by remember { mutableStateOf(false) }
-    var rows by remember { mutableStateOf<List<BanzukeRow>>(emptyList()) }
-    var rowsLoaded by remember { mutableStateOf(false) }
-    var events by remember { mutableStateOf<BashoEvents?>(null) }
-    var eventsLoaded by remember { mutableStateOf(false) }
+    val initialCachedRows = remember(selectedBashoId, selectedDiv, dataRevision) {
+        if (selectedBashoId.isNotBlank() && selectedDiv <= 8) db.peekBanzuke(selectedBashoId, selectedDiv) else null
+    }
+    var rows by remember { mutableStateOf(initialCachedRows ?: emptyList()) }
+    var rowsLoaded by remember { mutableStateOf(initialCachedRows != null) }
+    val initialCachedEvents = remember(selectedBashoId, dataRevision) {
+        if (selectedBashoId.isNotBlank()) db.peekBashoEvents(selectedBashoId) else null
+    }
+    var events by remember { mutableStateOf(initialCachedEvents) }
+    var eventsLoaded by remember { mutableStateOf(initialCachedEvents != null) }
     var showPicker by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
     LaunchedEffect(dataRevision) {
-        allBashos = db.getAllBashos()
+        val loadedBashos = db.getAllBashos()
+        if (allBashos !== loadedBashos) allBashos = loadedBashos
         if (selectedBashoId.isBlank()) {
-            allBashos.firstOrNull()?.bashoId?.let { selectedBashoId = it }
+            loadedBashos.firstOrNull()?.bashoId?.let { selectedBashoId = it }
         }
     }
     LaunchedEffect(selectedBashoId, selectedDiv, dataRevision) {
         if (selectedBashoId.isBlank()) return@LaunchedEffect
         val keyNow = "${selectedBashoId}_$selectedDiv"
         if (selectedDiv <= 8) {
-            rowsLoaded = false
-            val loaded = db.getBanzuke(selectedBashoId, selectedDiv)
+            val cached = db.peekBanzuke(selectedBashoId, selectedDiv)
+            val loaded = if (cached != null) {
+                cached
+            } else {
+                rowsLoaded = false
+                db.getBanzuke(selectedBashoId, selectedDiv)
+            }
             rows = loaded
             rowsLoaded = true
             // Clear stale filters if they don't exist in the newly selected basho/division
@@ -148,9 +166,15 @@ fun BanzukeScreen(
     }
     LaunchedEffect(selectedBashoId, dataRevision) {
         if (selectedBashoId.isBlank()) return@LaunchedEffect
-        eventsLoaded = false
-        events = db.getBashoEvents(selectedBashoId)
-        eventsLoaded = true
+        val cachedEv = db.peekBashoEvents(selectedBashoId)
+        if (cachedEv != null) {
+            events = cachedEv
+            eventsLoaded = true
+        } else {
+            eventsLoaded = false
+            events = db.getBashoEvents(selectedBashoId)
+            eventsLoaded = true
+        }
     }
 
     val currentBasho = remember(allBashos, selectedBashoId) { allBashos.firstOrNull { it.bashoId == selectedBashoId } }
@@ -469,6 +493,9 @@ fun BanzukeScreen(
             }
         }
 
+        val openRikishiBashoForSelected: (Int) -> Unit = remember(selectedBashoId, onOpenRikishiBasho) {
+            { rid -> onOpenRikishiBasho(rid, selectedBashoId) }
+        }
         Box(modifier = Modifier.weight(1f)) {
         LazyColumn(
             state = listState,
@@ -476,7 +503,7 @@ fun BanzukeScreen(
             verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             if (selectedDiv <= 6) {
-                item {
+                item(key = "bz_hdr", contentType = "bz_header") {
                     val hasFilter = filterHeya != null || filterPref != null
                     Row(
                         modifier = Modifier
@@ -497,7 +524,7 @@ fun BanzukeScreen(
                     }
                 }
                 if (rowsLoaded && pairedRows.isEmpty()) {
-                    item {
+                    item(key = "bz_empty", contentType = "empty") {
                         Column(
                             modifier = Modifier.fillMaxWidth().padding(32.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -516,29 +543,37 @@ fun BanzukeScreen(
                         }
                     }
                 }
-                items(pairedRows, key = { "${selectedBashoId}_${selectedDiv}_${it.rankOrder}" }) { pair ->
+                items(
+                    items = pairedRows,
+                    key = { "${selectedBashoId}_${selectedDiv}_${it.rankOrder}" },
+                    contentType = { "bz_pair" }
+                ) { pair ->
                     ModernBanzukeCard(
                         db = db,
                         pair = pair,
                         showHoshi = showHoshi,
                         onOpenRikishi = onOpenRikishi,
-                        onOpenRikishiBasho = { rid -> onOpenRikishiBasho(rid, selectedBashoId) }
+                        onOpenRikishiBasho = openRikishiBashoForSelected
                     )
                 }
             } else if (selectedDiv in 7..8) {
-                item { SectionBanner(DivisionNames.nameOf(selectedDiv), if (rowsLoaded) "${filteredRows.size}名" else "") }
+                item(key = "div78_hdr", contentType = "section_banner") { SectionBanner(DivisionNames.nameOf(selectedDiv), if (rowsLoaded) "${filteredRows.size}名" else "") }
                 if (rowsLoaded && filteredRows.isEmpty()) {
-                    item { EmptyBanzukeNotice("この段位の該当力士はありません") }
+                    item(key = "div78_empty", contentType = "empty") { EmptyBanzukeNotice("この段位の該当力士はありません") }
                 }
-                itemsIndexed(filteredRows, key = { idx, r -> "${selectedBashoId}_${selectedDiv}_${idx}_${r.rikishiId}" }) { _, r ->
+                items(
+                    items = filteredRows,
+                    key = { r -> "${selectedBashoId}_${selectedDiv}_${r.rikishiId}" },
+                    contentType = { "bz_simple" }
+                ) { r ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 10.dp)
                             .heightIn(min = 70.dp)
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(BZ_SHAPE_12)
                             .background(SumoColors.CardBg)
-                            .border(1.dp, SumoColors.TableBorder, RoundedCornerShape(12.dp))
+                            .border(1.dp, SumoColors.TableBorder, BZ_SHAPE_12)
                             .clickable { onOpenRikishi(r.rikishiId) }
                             .padding(horizontal = 10.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -551,15 +586,17 @@ fun BanzukeScreen(
                             modifier = Modifier
                                 .width(40.dp)
                                 .height(50.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .border(0.5.dp, SumoColors.TableBorder, RoundedCornerShape(8.dp)),
+                                .clip(BZ_SHAPE_8)
+                                .border(0.5.dp, SumoColors.TableBorder, BZ_SHAPE_8),
                             contentScale = ContentScale.Crop,
                             alignment = Alignment.TopCenter,
                             placeholderText = r.shikona
                         )
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             Text(
-                                listOfNotNull(r.shikona, r.shikonaKana?.ifBlank { null }?.let { "（$it）" }).joinToString(""),
+                                remember(r.shikona, r.shikonaKana) {
+                                    if (r.shikonaKana.isNullOrBlank()) r.shikona else "${r.shikona}（${r.shikonaKana}）"
+                                },
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = SumoColors.Heading
@@ -583,11 +620,16 @@ fun BanzukeScreen(
                 }
             } else if (selectedDiv == 101) {
                 val list = events?.kaimei.orEmpty()
-                item { SectionBanner("改名力士一覧", if (eventsLoaded) "${list.size}名" else "") }
+                item(key = "km_hdr", contentType = "section_banner") { SectionBanner("改名力士一覧", if (eventsLoaded) "${list.size}名" else "") }
                 if (eventsLoaded && list.isEmpty()) {
-                    item { EmptyBanzukeNotice("この場所の改名力士データはありません") }
+                    item(key = "km_empty", contentType = "empty") { EmptyBanzukeNotice("この場所の改名力士データはありません") }
                 }
-                itemsIndexed(list, key = { idx, k -> "km_${selectedBashoId}_${idx}_${k.rikishiId ?: k.newShikona}" }) { _, k ->
+                itemsIndexed(
+                    items = list,
+                    key = { idx, k -> "km_${selectedBashoId}_${k.rikishiId ?: idx}_${k.newShikona}" },
+                    contentType = { _, _ -> "event_card" }
+                ) { _, k ->
+                    val extra = remember(k.highestRank) { listOfNotNull(k.highestRank?.let { "最高位 $it" }) }
                     EventCardRow(
                         db = db,
                         thumbPath = k.thumbLocalPath,
@@ -597,18 +639,25 @@ fun BanzukeScreen(
                         kana = k.kana,
                         heyaName = k.heyaName,
                         shusshin = k.shusshin,
-                        extraParts = listOfNotNull(k.highestRank?.let { "最高位 $it" }),
+                        extraParts = extra,
                         onClick = k.rikishiId?.let { rid -> { onOpenRikishi(rid) } }
                     )
                 }
             } else if (selectedDiv == 102) {
                 val list = events?.shindeshi.orEmpty()
-                item { SectionBanner("新弟子一覧", if (eventsLoaded) "${list.size}名" else "") }
+                item(key = "sd_hdr", contentType = "section_banner") { SectionBanner("新弟子一覧", if (eventsLoaded) "${list.size}名" else "") }
                 if (eventsLoaded && list.isEmpty()) {
-                    item { EmptyBanzukeNotice("この場所の新弟子データはありません") }
+                    item(key = "sd_empty", contentType = "empty") { EmptyBanzukeNotice("この場所の新弟子データはありません") }
                 }
-                itemsIndexed(list, key = { idx, s -> "sd_${selectedBashoId}_${idx}_${s.rikishiId ?: s.shikona}" }) { _, s ->
-                    val notableRank = s.highestRank?.takeIf { !it.contains("前相撲") && !it.contains("番付外") }
+                itemsIndexed(
+                    items = list,
+                    key = { idx, s -> "sd_${selectedBashoId}_${s.rikishiId ?: idx}_${s.shikona}" },
+                    contentType = { _, _ -> "event_card" }
+                ) { _, s ->
+                    val extra = remember(s.birthDateRaw, s.highestRank) {
+                        val notableRank = s.highestRank?.takeIf { !it.contains("前相撲") && !it.contains("番付外") }
+                        listOfNotNull(formatBirthDateJp(s.birthDateRaw, null), notableRank?.let { "最高位 $it" })
+                    }
                     EventCardRow(
                         db = db,
                         thumbPath = s.thumbLocalPath,
@@ -617,20 +666,27 @@ fun BanzukeScreen(
                         kana = s.kana,
                         heyaName = s.heyaName,
                         shusshin = s.shusshin,
-                        extraParts = listOfNotNull(formatBirthDateJp(s.birthDateRaw, null), notableRank?.let { "最高位 $it" }),
+                        extraParts = extra,
                         onClick = s.rikishiId?.let { rid -> { onOpenRikishi(rid) } }
                     )
                 }
             } else if (selectedDiv == 103) {
                 val list = events?.intai.orEmpty()
-                item { SectionBanner("引退力士一覧", if (eventsLoaded) "${list.size}名" else "") }
+                item(key = "it_hdr", contentType = "section_banner") { SectionBanner("引退力士一覧", if (eventsLoaded) "${list.size}名" else "") }
                 if (eventsLoaded && list.isEmpty()) {
-                    item { EmptyBanzukeNotice("この場所の引退力士データはありません") }
+                    item(key = "it_empty", contentType = "empty") { EmptyBanzukeNotice("この場所の引退力士データはありません") }
                 }
-                itemsIndexed(list, key = { idx, itRow -> "it_${selectedBashoId}_${idx}_${itRow.rikishiId ?: itRow.shikona}" }) { _, itRow ->
-                    val careerNote = if (itRow.careerWins != null && itRow.careerLosses != null) {
-                        "通算 ${itRow.careerWins}勝${itRow.careerLosses}敗"
-                    } else null
+                itemsIndexed(
+                    items = list,
+                    key = { idx, itRow -> "it_${selectedBashoId}_${itRow.rikishiId ?: idx}_${itRow.shikona}" },
+                    contentType = { _, _ -> "event_card" }
+                ) { _, itRow ->
+                    val extra = remember(itRow.highestRank, itRow.careerWins, itRow.careerLosses) {
+                        val careerNote = if (itRow.careerWins != null && itRow.careerLosses != null) {
+                            "通算 ${itRow.careerWins}勝${itRow.careerLosses}敗"
+                        } else null
+                        listOfNotNull(itRow.highestRank?.let { "最高位 $it" }, careerNote)
+                    }
                     EventCardRow(
                         db = db,
                         thumbPath = itRow.thumbLocalPath,
@@ -639,12 +695,12 @@ fun BanzukeScreen(
                         kana = itRow.kana,
                         heyaName = itRow.heyaName,
                         shusshin = itRow.shusshin,
-                        extraParts = listOfNotNull(itRow.highestRank?.let { "最高位 $it" }, careerNote),
+                        extraParts = extra,
                         onClick = itRow.rikishiId?.let { rid -> { onOpenRikishi(rid) } }
                     )
                 }
             }
-            item { Spacer(Modifier.height(20.dp)) }
+            item(key = "bz_tail", contentType = "spacer") { Spacer(Modifier.height(20.dp)) }
         }
         ScrollToTopFab(listState)
         }
@@ -955,15 +1011,14 @@ private fun ModernBanzukeCard(
         styleForRankTier(resolveSumoRankTier(divCode, pair.rankLabel))
     }
     val verticalRank = remember(pair.rankLabel) { formatVerticalRankBadge(pair.rankLabel) }
-    val cardShape = RoundedCornerShape(13.dp)
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 6.dp)
-            .clip(cardShape)
-            .background(Brush.verticalGradient(listOf(rankStyle.cardBgTop, rankStyle.cardBgBottom)))
-            .border(rankStyle.cardBorderWidth, rankStyle.cardBorderColor, cardShape)
+            .clip(BZ_SHAPE_13)
+            .background(rankStyle.cardBgBrush)
+            .border(rankStyle.cardBorderWidth, rankStyle.cardBorderColor, BZ_SHAPE_13)
     ) {
         RankOrnamentOverlay(
             style = rankStyle,
@@ -1028,11 +1083,12 @@ private fun ModernBanzukeSideSlot(
     }
     val borderCol = if (r.isNewHighestRank) SumoColors.Crimson.copy(alpha = 0.75f) else Color.Transparent
     val reloadTick = LocalImageReloadTick.current
-    var hasPhoto by remember(r.thumbLocalPath, reloadTick) {
-        mutableStateOf(db.peekImageFile(r.thumbLocalPath) != null)
+    val initialHasPhoto = remember(r.thumbLocalPath, reloadTick) {
+        db.hasImageSync(r.thumbLocalPath)
     }
-    LaunchedEffect(r.thumbLocalPath, reloadTick) {
-        if (!r.thumbLocalPath.isNullOrBlank() && !db.isImageFileCached(r.thumbLocalPath)) {
+    var hasPhoto by remember(r.thumbLocalPath, reloadTick) { mutableStateOf(initialHasPhoto) }
+    if (!r.thumbLocalPath.isNullOrBlank() && !db.isImageFileCached(r.thumbLocalPath)) {
+        LaunchedEffect(r.thumbLocalPath, reloadTick) {
             hasPhoto = withContext(Dispatchers.IO) { db.resolveImageFile(r.thumbLocalPath) != null }
         }
     }
@@ -1043,9 +1099,9 @@ private fun ModernBanzukeSideSlot(
 
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(9.dp))
+            .clip(BZ_SHAPE_9)
             .background(bg)
-            .let { if (r.isNewHighestRank) it.border(1.3.dp, borderCol, RoundedCornerShape(9.dp)) else it }
+            .let { if (r.isNewHighestRank) it.border(1.3.dp, borderCol, BZ_SHAPE_9) else it }
             .padding(horizontal = 3.dp, vertical = 2.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
@@ -1065,8 +1121,8 @@ private fun ModernBanzukeSideSlot(
                     modifier = Modifier
                         .width(52.dp)
                         .height(65.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .border(rankStyle.portraitBorderWidth, rankStyle.portraitBorderColor, RoundedCornerShape(8.dp))
+                        .clip(BZ_SHAPE_8)
+                        .border(rankStyle.portraitBorderWidth, rankStyle.portraitBorderColor, BZ_SHAPE_8)
                         .clickable { onOpenRikishi(r.rikishiId) },
                     contentScale = ContentScale.Crop,
                     alignment = Alignment.TopCenter
@@ -1081,12 +1137,12 @@ private fun ModernBanzukeSideSlot(
             ) {
                 Row(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(5.dp))
+                        .clip(BZ_SHAPE_5)
                         .clickable { onOpenRikishi(r.rikishiId) },
                     horizontalArrangement = Arrangement.spacedBy(3.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val shortName = r.shikona.substringBefore(" ")
+                    val shortName = remember(r.shikona) { r.shikona.substringBefore(" ") }
                     Text(
                         text = shortName,
                         fontSize = when {
@@ -1103,7 +1159,7 @@ private fun ModernBanzukeSideSlot(
 
                 Row(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(5.dp))
+                        .clip(BZ_SHAPE_5)
                         .clickable { onOpenRikishiBasho(r.rikishiId) },
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -1124,9 +1180,9 @@ private fun ModernBanzukeSideSlot(
                     if (!r.awardMarks.isNullOrBlank()) {
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
+                                .clip(BZ_SHAPE_4)
                                 .background(SumoColors.GoldSoft)
-                                .border(0.6.dp, SumoColors.Gold, RoundedCornerShape(4.dp))
+                                .border(0.6.dp, SumoColors.Gold, BZ_SHAPE_4)
                                 .padding(horizontal = 4.dp, vertical = 1.dp)
                         ) {
                             Text(r.awardMarks, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = SumoColors.AwardGold)
@@ -1142,7 +1198,7 @@ private fun ModernBanzukeSideSlot(
                         color = SumoColors.Link,
                         textAlign = TextAlign.Center,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
+                            .clip(BZ_SHAPE_4)
                             .clickable { r.heyaNameAtBasho?.let { nav.openHeyaByName(it) } }
                     )
                 }
@@ -1157,7 +1213,7 @@ private fun ModernBanzukeSideSlot(
                         textAlign = TextAlign.Center,
                         modifier = if (birthplaceKey != null) {
                             Modifier
-                                .clip(RoundedCornerShape(4.dp))
+                                .clip(BZ_SHAPE_4)
                                 .clickable { nav.openSearchFiltered(null, birthplaceKey, null, null) }
                         } else Modifier
                     )
@@ -1173,8 +1229,8 @@ private fun ModernBanzukeSideSlot(
                     modifier = Modifier
                         .width(52.dp)
                         .height(65.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .border(rankStyle.portraitBorderWidth, rankStyle.portraitBorderColor, RoundedCornerShape(8.dp))
+                        .clip(BZ_SHAPE_8)
+                        .border(rankStyle.portraitBorderWidth, rankStyle.portraitBorderColor, BZ_SHAPE_8)
                         .clickable { onOpenRikishi(r.rikishiId) },
                     contentScale = ContentScale.Crop,
                     alignment = Alignment.TopCenter

@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -45,6 +47,7 @@ enum class SumoRankTier {
     BANZUKEGAI
 }
 
+@Immutable
 data class RankTierStyle(
     val tier: SumoRankTier,
     val cardBgTop: Color,
@@ -61,7 +64,10 @@ data class RankTierStyle(
     val ornamentColor: Color,
     val ornamentSecondaryColor: Color,
     val rankLabelColor: Color
-)
+) {
+    val cardBgBrush: Brush = Brush.verticalGradient(listOf(cardBgTop, cardBgBottom))
+    val spineBgBrush: Brush = Brush.verticalGradient(listOf(spineBgTop, spineBgBottom))
+}
 
 fun resolveSumoRankTier(divisionCode: Int?, rankLabel: String): SumoRankTier {
     val raw = rankLabel.trim()
@@ -474,12 +480,8 @@ private fun DrawScope.drawLCorner(
     color: Color,
     stroke: Stroke
 ) {
-    val p = Path().apply {
-        moveTo(x + dx * arm, y)
-        lineTo(x, y)
-        lineTo(x, y + dy * arm)
-    }
-    drawPath(p, color = color, style = stroke)
+    drawLine(color, Offset(x + dx * arm, y), Offset(x, y), strokeWidth = stroke.width, cap = StrokeCap.Round)
+    drawLine(color, Offset(x, y), Offset(x, y + dy * arm), strokeWidth = stroke.width, cap = StrokeCap.Round)
 }
 
 private fun DrawScope.drawSteppedCorner(
@@ -492,18 +494,14 @@ private fun DrawScope.drawSteppedCorner(
     color: Color,
     stroke: Stroke
 ) {
-    val outer = Path().apply {
-        moveTo(x + dx * arm, y)
-        lineTo(x, y)
-        lineTo(x, y + dy * arm)
-    }
-    drawPath(outer, color = color, style = stroke)
-    val inner = Path().apply {
-        moveTo(x + dx * (arm - step), y + dy * step)
-        lineTo(x + dx * step, y + dy * step)
-        lineTo(x + dx * step, y + dy * (arm - step))
-    }
-    drawPath(inner, color = color.copy(alpha = 0.72f), style = Stroke(width = stroke.width * 0.72f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    drawLine(color, Offset(x + dx * arm, y), Offset(x, y), strokeWidth = stroke.width, cap = StrokeCap.Round)
+    drawLine(color, Offset(x, y), Offset(x, y + dy * arm), strokeWidth = stroke.width, cap = StrokeCap.Round)
+    val innerColor = color.copy(alpha = 0.72f)
+    val innerW = stroke.width * 0.72f
+    val ix = x + dx * step
+    val iy = y + dy * step
+    drawLine(innerColor, Offset(x + dx * (arm - step), iy), Offset(ix, iy), strokeWidth = innerW, cap = StrokeCap.Round)
+    drawLine(innerColor, Offset(ix, iy), Offset(ix, y + dy * (arm - step)), strokeWidth = innerW, cap = StrokeCap.Round)
 }
 
 private fun DrawScope.drawDiamond(cx: Float, cy: Float, r: Float, color: Color) {
@@ -533,7 +531,20 @@ fun RankSpineBadge(
     modifier: Modifier = Modifier
 ) {
     val shape = SpineBadgeShape
-    val maxLineLen = verticalRank.split('\n').maxOfOrNull { it.length } ?: 1
+    val maxLineLen = remember(verticalRank) {
+        var max = 1
+        var cur = 0
+        for (ch in verticalRank) {
+            if (ch == '\n') {
+                if (cur > max) max = cur
+                cur = 0
+            } else {
+                cur++
+            }
+        }
+        if (cur > max) max = cur
+        max
+    }
     val badgeFontSize = when {
         style.tier == SumoRankTier.YOKOZUNA -> 13.sp
         maxLineLen >= 3 -> 10.sp
@@ -545,7 +556,7 @@ fun RankSpineBadge(
             .width(36.dp)
             .height(76.dp)
             .clip(shape)
-            .background(Brush.verticalGradient(listOf(style.spineBgTop, style.spineBgBottom)))
+            .background(style.spineBgBrush)
             .border(
                 width = if (style.tier == SumoRankTier.YOKOZUNA) 1.4.dp else 0.9.dp,
                 color = style.spineBorderColor,

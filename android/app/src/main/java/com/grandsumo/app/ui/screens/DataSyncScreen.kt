@@ -89,7 +89,7 @@ fun DataSyncScreen(
     var stats by remember { mutableStateOf(db.peekOverviewStats()) }
 
     LaunchedEffect(dataRevision, imageReloadTick) {
-        stats = db.getOverviewStats(forceRefresh = true)
+        stats = db.getOverviewStats(forceRefresh = false)
     }
 
     val syncInfo = remember(stats?.lastLiveSyncAt, stats?.lastPatchId) {

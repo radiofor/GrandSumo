@@ -3,6 +3,7 @@ package com.grandsumo.app
 import android.app.Application
 import android.content.ComponentCallbacks2
 import android.net.Uri
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.mutableStateListOf
 import com.grandsumo.app.data.LiveRefreshResult
 import com.grandsumo.app.data.SumoDatabase
@@ -18,6 +19,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 
+@Immutable
 data class SyncUiState(
     val progress: SyncProgress = SyncProgress(),
     val bannerMessage: String? = null,
@@ -59,12 +61,14 @@ class GrandSumoApp : Application() {
         super.onTrimMemory(level)
         if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
             clearLocalBitmapCache()
+            database.trimMemoryCaches()
         }
     }
 
     override fun onLowMemory() {
         super.onLowMemory()
         clearLocalBitmapCache()
+        database.trimMemoryCaches()
     }
 
     fun notifyDataUpdated(alsoClearImages: Boolean = false) {
@@ -74,15 +78,14 @@ class GrandSumoApp : Application() {
             _imageReloadTick.value += 1
         }
         _dataRevision.value += 1
-        appScope.launch {
-            database.warmUpCoreCaches()
-        }
     }
 
     fun notifyImagesUpdated() {
-        database.clearImagePathCache()
         clearLocalBitmapCache()
-        _imageReloadTick.value += 1
+        appScope.launch(Dispatchers.IO) {
+            database.refreshImageInventory()
+            _imageReloadTick.value += 1
+        }
     }
 
     fun dismissBanner() {

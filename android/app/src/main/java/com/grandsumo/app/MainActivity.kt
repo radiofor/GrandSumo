@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -40,6 +41,8 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.grandsumo.app.ui.components.GrandSumoBottomBar
 import com.grandsumo.app.ui.components.GrandSumoNavigationRail
 import com.grandsumo.app.ui.components.LocalNavigateHome
@@ -69,30 +72,32 @@ import com.grandsumo.app.ui.theme.LocalSumoWindowLayout
 import com.grandsumo.app.ui.theme.SumoColors
 import com.grandsumo.app.ui.theme.SumoWindowLayout
 
+@Immutable
 private data class NavSnapshot(val depth: Int, val route: AppRoute)
 
+@Immutable
 sealed interface AppRoute {
-    data object Home : AppRoute
-    data class Banzuke(val bashoId: String) : AppRoute
-    data class Torikumi(val bashoId: String, val initialDay: Int? = null, val initialDiv: Int? = null) : AppRoute
-    data class Rikishi(val rikishiId: Int) : AppRoute
-    data class RikishiBasho(val rikishiId: Int, val bashoId: String?) : AppRoute
-    data class RikishiOpponent(val rikishiId: Int, val opponentId: Int) : AppRoute
-    data class RikishiKimariteBouts(val rikishiId: Int, val kimariteName: String, val asWinner: Boolean) : AppRoute
-    data class Search(
+    @Immutable data object Home : AppRoute
+    @Immutable data class Banzuke(val bashoId: String) : AppRoute
+    @Immutable data class Torikumi(val bashoId: String, val initialDay: Int? = null, val initialDiv: Int? = null) : AppRoute
+    @Immutable data class Rikishi(val rikishiId: Int) : AppRoute
+    @Immutable data class RikishiBasho(val rikishiId: Int, val bashoId: String?) : AppRoute
+    @Immutable data class RikishiOpponent(val rikishiId: Int, val opponentId: Int) : AppRoute
+    @Immutable data class RikishiKimariteBouts(val rikishiId: Int, val kimariteName: String, val asWinner: Boolean) : AppRoute
+    @Immutable data class Search(
         val initialHeya: String? = null,
         val initialBirthplace: String? = null,
         val initialRankTier: String? = null,
         val initialUniversity: String? = null
     ) : AppRoute
-    data object HeyaList : AppRoute
-    data class HeyaDetail(val heyaId: Int) : AppRoute
-    data object Kimarite : AppRoute
-    data class KimariteDetail(val sekitorikunIdx: Int) : AppRoute
-    data object Rekidai : AppRoute
-    data class YushoSansho(val initialTab: Int = 0) : AppRoute
-    data object Records : AppRoute
-    data object DataSync : AppRoute
+    @Immutable data object HeyaList : AppRoute
+    @Immutable data class HeyaDetail(val heyaId: Int) : AppRoute
+    @Immutable data object Kimarite : AppRoute
+    @Immutable data class KimariteDetail(val sekitorikunIdx: Int) : AppRoute
+    @Immutable data object Rekidai : AppRoute
+    @Immutable data class YushoSansho(val initialTab: Int = 0) : AppRoute
+    @Immutable data object Records : AppRoute
+    @Immutable data object DataSync : AppRoute
 }
 
 class MainActivity : ComponentActivity() {
@@ -128,12 +133,17 @@ class MainActivity : ComponentActivity() {
                 val dataRevision by app.dataRevision.collectAsState()
                 val imageReloadTick by app.imageReloadTick.collectAsState()
 
-                var dbReady by remember { mutableStateOf(database.isReady()) }
+                var dbReady by remember { mutableStateOf(database.hasDbFileQuick()) }
                 var latestBashoId by remember { mutableStateOf(database.peekAllBashos().firstOrNull()?.bashoId ?: "") }
 
-                // Lightweight latest basho lookup + core cache warm-up + background image unpack + launch cloud check
+                // Verify DB & warm caches off Main Thread so Frame 0 never stalls on SQLite open/WAL switch
                 LaunchedEffect(dbReady, dataRevision) {
                     if (dbReady) {
+                        val valid = withContext(Dispatchers.IO) { database.isReady() }
+                        if (!valid) {
+                            dbReady = false
+                            return@LaunchedEffect
+                        }
                         runCatching { database.getLatestBashoId() }.getOrNull()?.let { latestBashoId = it }
                         database.warmUpCoreCaches()
                     }
@@ -145,7 +155,10 @@ class MainActivity : ComponentActivity() {
                         if (unpacked) {
                             app.notifyImagesUpdated()
                         }
-                        if (syncEngine.autoCheckOnLaunch && syncEngine.baseUrl.isNotBlank()) {
+                        val shouldCheckCloud = withContext(Dispatchers.IO) {
+                            syncEngine.autoCheckOnLaunch && syncEngine.baseUrl.isNotBlank()
+                        }
+                        if (shouldCheckCloud) {
                             app.startCloudPatchCheck(silentIfNoChange = true)
                         }
                     }

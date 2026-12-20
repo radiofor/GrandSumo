@@ -140,7 +140,12 @@ fun SearchScreen(
     }
 
     LaunchedEffect(dataRevision) {
-        options = db.getSearchFilterOptions()
+        val peekedOpts = db.peekSearchFilterOptions()
+        if (peekedOpts != null) {
+            options = peekedOpts
+        } else {
+            options = db.getSearchFilterOptions()
+        }
     }
 
     // Instant in-memory search (<3ms once index is warm) with short debounce & monotonic generation guard
@@ -150,35 +155,38 @@ fun SearchScreen(
             return@LaunchedEffect
         }
         val gen = ++searchGeneration
-        val instant = db.peekSearchRikishi(
-            query = query,
-            retiredFilter = retiredFilter,
-            heya = selectedHeya,
-            birthplace = selectedBirthplace,
-            highestRankTier = selectedRankTier,
-            university = selectedUni,
-            sortMode = sortMode,
-            limit = pageSize,
-            offset = 0
-        )
-        if (instant != null && query.isEmpty()) {
-            results = instant.items
-            totalCount = instant.totalCount
-            hasMore = instant.items.isNotEmpty() && instant.items.size < instant.totalCount
-            hasLoaded = true
-            isInitialLoading = false
-            loadingMore = false
-            if (lastLoadedSignature.isNotEmpty() && lastLoadedSignature != sig) {
-                listState.scrollToItem(0)
+        // Only run synchronous peek when query is empty (avoids redundant main-thread scan on every keystroke!)
+        if (query.isEmpty()) {
+            val instant = db.peekSearchRikishi(
+                query = "",
+                retiredFilter = retiredFilter,
+                heya = selectedHeya,
+                birthplace = selectedBirthplace,
+                highestRankTier = selectedRankTier,
+                university = selectedUni,
+                sortMode = sortMode,
+                limit = pageSize,
+                offset = 0
+            )
+            if (instant != null) {
+                results = instant.items
+                totalCount = instant.totalCount
+                hasMore = instant.items.isNotEmpty() && instant.items.size < instant.totalCount
+                hasLoaded = true
+                isInitialLoading = false
+                loadingMore = false
+                if (lastLoadedSignature.isNotEmpty() && lastLoadedSignature != sig) {
+                    listState.scrollToItem(0)
+                }
+                lastLoadedSignature = sig
+                return@LaunchedEffect
             }
-            lastLoadedSignature = sig
-            return@LaunchedEffect
         }
 
         isInitialLoading = !hasLoaded
         loadingMore = false
         if (query.isNotEmpty()) {
-            delay(if (db.isSearchIndexReady()) 35 else 120)
+            delay(if (db.isSearchIndexReady()) 40 else 120)
         }
         try {
             val page = db.searchRikishi(
@@ -213,17 +221,21 @@ fun SearchScreen(
     val gridCols = layout.listColumns
     val isWideFilterBar = layout.contentWidthDp >= 780.dp
 
-    // Race-free infinite scroll gated on !isInitialLoading and verified against searchGeneration
+    // Race-free infinite scroll: only emits when nearBottom flips true (no per-frame Triple emissions)
     LaunchedEffect(listState, gridCols, query, retiredFilter, selectedHeya, selectedBirthplace, selectedRankTier, selectedUni, sortMode, dataRevision) {
         snapshotFlow {
-            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            Triple(lastVisible, results.size, totalCount)
+            val loaded = results.size
+            val total = totalCount
+            if (isInitialLoading || !hasMore || loaded == 0 || loaded >= total) {
+                false
+            } else {
+                val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                val rowCount = (loaded + gridCols - 1) / gridCols
+                lastVisible >= (rowCount - 6).coerceAtLeast(0)
+            }
         }
             .distinctUntilChanged()
-            .filter { (lastVisible, loaded, total) ->
-                val rowCount = (loaded + gridCols - 1) / gridCols
-                !isInitialLoading && hasMore && loaded > 0 && loaded < total && lastVisible >= (rowCount - 6).coerceAtLeast(0)
-            }
+            .filter { it }
             .collect {
                 if (!isInitialLoading && !loadingMore && hasMore && results.size < totalCount) {
                     val genAtStart = searchGeneration
@@ -513,19 +525,23 @@ fun SearchScreen(
         Box(modifier = Modifier.weight(1f)) {
             LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (!hasLoaded && isInitialLoading) {
-                    item {
+                    item(key = "srch_loading", contentType = "loading") {
                         Box(Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) {
                             CircularProgressIndicator(color = SumoColors.Indigo)
                         }
                     }
                 } else if (hasLoaded && !isInitialLoading && results.isEmpty()) {
-                    item {
+                    item(key = "srch_empty", contentType = "empty") {
                         Box(Modifier.fillMaxWidth().padding(36.dp), contentAlignment = Alignment.Center) {
                             Text("条件に一致する力士が見つかりません", fontSize = 13.sp, color = SumoColors.MutedText)
                         }
                     }
                 }
-                items(resultRows, key = { row -> row.joinToString("_") { it.id.toString() } }) { rowItems ->
+                items(
+                    items = resultRows,
+                    key = { row -> row.first().id },
+                    contentType = { "rikishi_row_$gridCols" }
+                ) { rowItems ->
                     AdaptiveGridRow(
                         rowItems = rowItems,
                         columns = gridCols,
@@ -549,7 +565,7 @@ fun SearchScreen(
                     }
                 }
                 if (hasMore && results.size < totalCount) {
-                    item(key = "load_more_footer") {
+                    item(key = "load_more_footer", contentType = "footer") {
                         Box(
                             modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
                             contentAlignment = Alignment.Center
@@ -562,7 +578,7 @@ fun SearchScreen(
                         }
                     }
                 }
-                item { Spacer(Modifier.height(20.dp)) }
+                item(key = "srch_tail", contentType = "spacer") { Spacer(Modifier.height(20.dp)) }
             }
             ScrollToTopFab(listState)
         }
@@ -751,6 +767,11 @@ private fun SearchFilterPickerDialog(
     )
 }
 
+private val SUMMARY_SHAPE_12 = RoundedCornerShape(12.dp)
+private val SUMMARY_SHAPE_8 = RoundedCornerShape(8.dp)
+private val SUMMARY_SHAPE_5 = RoundedCornerShape(5.dp)
+private val SUMMARY_SHAPE_4 = RoundedCornerShape(4.dp)
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RikishiSummaryRow(
@@ -768,10 +789,12 @@ fun RikishiSummaryRow(
         else -> null
     }
     val isActive = !r.isRetired && !r.currentRank.isNullOrBlank()
-    val rankLabel = if (isActive) "現役 ${r.currentRank}" else r.highestRank?.let { "最高位 $it" }
-    val heyaDisplay = formatHeyaName(r.heyaName, withSuffix = false)
-    val bpDisplay = formatBirthplace(r.shusshin)
-    val bpKey = extractBirthplaceFilterKey(bpDisplay)
+    val rankLabel = remember(isActive, r.currentRank, r.highestRank) {
+        if (isActive) "現役 ${r.currentRank}" else r.highestRank?.let { "最高位 $it" }
+    }
+    val heyaDisplay = remember(r.heyaName) { formatHeyaName(r.heyaName, withSuffix = false) }
+    val bpDisplay = remember(r.shusshin) { formatBirthplace(r.shusshin) }
+    val bpKey = remember(bpDisplay) { extractBirthplaceFilterKey(bpDisplay) }
     val uniDisplay = r.university?.ifBlank { null }
 
     Row(
@@ -779,9 +802,9 @@ fun RikishiSummaryRow(
             .fillMaxWidth()
             .then(if (useOuterHorizontalPadding) Modifier.padding(horizontal = 12.dp) else Modifier)
             .defaultMinSize(minHeight = 76.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(SUMMARY_SHAPE_12)
             .background(SumoColors.CardBg)
-            .border(0.9.dp, SumoColors.TableBorder, RoundedCornerShape(12.dp))
+            .border(0.9.dp, SumoColors.TableBorder, SUMMARY_SHAPE_12)
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -794,8 +817,8 @@ fun RikishiSummaryRow(
             modifier = Modifier
                 .width(48.dp)
                 .height(60.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .border(0.6.dp, SumoColors.TableBorder, RoundedCornerShape(8.dp)),
+                .clip(SUMMARY_SHAPE_8)
+                .border(0.6.dp, SumoColors.TableBorder, SUMMARY_SHAPE_8),
             alignment = Alignment.TopCenter,
             placeholderText = r.shikona
         )
@@ -820,12 +843,12 @@ fun RikishiSummaryRow(
                 if (!statText.isNullOrBlank()) {
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(5.dp))
+                            .clip(SUMMARY_SHAPE_5)
                             .background(if (!trailingStat.isNullOrBlank()) SumoColors.GoldSoft else SumoColors.IndigoSoft)
                             .border(
                                 0.6.dp,
                                 if (!trailingStat.isNullOrBlank()) SumoColors.Gold.copy(alpha = 0.6f) else SumoColors.TableBorder,
-                                RoundedCornerShape(5.dp)
+                                SUMMARY_SHAPE_5
                             )
                             .padding(horizontal = 6.dp, vertical = 1.5.dp)
                     ) {
@@ -848,7 +871,7 @@ fun RikishiSummaryRow(
                 if (!rankLabel.isNullOrBlank()) {
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
+                            .clip(SUMMARY_SHAPE_4)
                             .background(if (isActive) SumoColors.ChipBg else Color(0xFFF2F4F7))
                             .padding(horizontal = 5.dp, vertical = 1.5.dp)
                     ) {
@@ -864,7 +887,7 @@ fun RikishiSummaryRow(
                 if (!heyaDisplay.isNullOrBlank() && !r.heyaName.isNullOrBlank()) {
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
+                            .clip(SUMMARY_SHAPE_4)
                             .background(Color(0xFFF0F5FD))
                             .clickable { nav.openHeyaByName(r.heyaName) }
                             .padding(horizontal = 5.dp, vertical = 1.5.dp)
@@ -881,7 +904,7 @@ fun RikishiSummaryRow(
                 if (!uniDisplay.isNullOrBlank()) {
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
+                            .clip(SUMMARY_SHAPE_4)
                             .background(Color(0xFFF8F5EE))
                             .clickable { nav.openSearchFiltered(null, null, null, uniDisplay) }
                             .padding(horizontal = 5.dp, vertical = 1.5.dp)

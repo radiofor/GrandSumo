@@ -1,5 +1,6 @@
 package com.grandsumo.app.ui.theme
 
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.graphics.drawable.AnimatedImageDrawable
@@ -7,7 +8,7 @@ import android.graphics.drawable.Drawable
 import android.os.Build
 import android.util.LruCache
 import android.widget.ImageView
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -24,17 +25,22 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.grandsumo.app.data.SumoDatabase
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.coroutines.coroutineContext
 
 /** Incremented once background images_pack.zip finishes extracting or images are re-imported. */
 val LocalImageReloadTick = compositionLocalOf { 0 }
@@ -42,22 +48,55 @@ val LocalImageReloadTick = compositionLocalOf { 0 }
 /** Incremented whenever SQLite data is mutated by Layer A cloud patches, Layer B live sync, or DB import. */
 val LocalDataRevision = compositionLocalOf { 0 }
 
+@OptIn(ExperimentalCoroutinesApi::class)
+private val ImageDecodeDispatcher = Dispatchers.IO.limitedParallelism(3)
+
+private data class CachedBitmapEntry(
+    val bitmap: ImageBitmap,
+    val sizeKb: Int
+)
+
 private object LocalBitmapCache {
     private val maxKb: Int = ((Runtime.getRuntime().maxMemory() / 1024L) / 8L)
         .toInt()
         .coerceIn(16 * 1024, 48 * 1024)
 
-    private val cache = object : LruCache<String, ImageBitmap>(maxKb) {
-        override fun sizeOf(key: String, value: ImageBitmap): Int {
-            return ((value.width.toLong() * value.height.toLong() * 4L) / 1024L)
-                .toInt()
-                .coerceAtLeast(1)
-        }
+    private val cache = object : LruCache<String, CachedBitmapEntry>(maxKb) {
+        override fun sizeOf(key: String, value: CachedBitmapEntry): Int = value.sizeKb
     }
 
-    fun get(path: String): ImageBitmap? = cache.get(path)
-    fun put(path: String, bmp: ImageBitmap) { cache.put(path, bmp) }
-    fun clear() { cache.evictAll() }
+    private val inFlight = ConcurrentHashMap<String, CompletableDeferred<ImageBitmap?>>()
+
+    fun get(key: String): ImageBitmap? = cache.get(key)?.bitmap
+
+    fun clear() {
+        cache.evictAll()
+    }
+
+    suspend fun getOrDecode(key: String, file: File, maxDimPx: Int): ImageBitmap? {
+        cache.get(key)?.let { return it.bitmap }
+        val newDeferred = CompletableDeferred<ImageBitmap?>()
+        val existing = inFlight.putIfAbsent(key, newDeferred)
+        if (existing != null) {
+            return existing.await()
+        }
+        try {
+            val decoded = withContext(ImageDecodeDispatcher) {
+                coroutineContext.ensureActive()
+                decodeSampled(file, maxDimPx)
+            }
+            if (decoded != null) {
+                cache.put(key, decoded)
+            }
+            newDeferred.complete(decoded?.bitmap)
+            return decoded?.bitmap
+        } catch (t: Throwable) {
+            newDeferred.complete(null)
+            throw t
+        } finally {
+            inFlight.remove(key, newDeferred)
+        }
+    }
 }
 
 /** Clears the in-memory decoded bitmap cache (call on image-pack reload or system memory pressure). */
@@ -74,21 +113,45 @@ fun LocalSumoImage(
     contentScale: ContentScale = ContentScale.Crop,
     alignment: Alignment? = null,
     placeholderText: String = "",
-    maxDecodePx: Int = 960
+    maxDecodePx: Int = 256
 ) {
     val reloadTick = LocalImageReloadTick.current
 
-    // Fast path: non-blocking memory lookup first; resolve disk existence off the main thread on cache miss.
-    val peekedFile = remember(localPath, reloadTick) { db.peekImageFile(localPath) }
-    var resolvedFile by remember(localPath, reloadTick) { mutableStateOf(peekedFile) }
-    var fileResolved by remember(localPath, reloadTick) {
-        mutableStateOf(localPath.isNullOrBlank() || db.isImageFileCached(localPath))
+    // Fast synchronous Frame-0 lookup: O(1) image inventory + O(1) LRU bitmap cache (zero syscalls, zero coroutines!)
+    val initialPair = remember(localPath, maxDecodePx, reloadTick) {
+        val f = db.peekImageFile(localPath)
+        val bmp = if (f != null && !f.name.endsWith(".gif", ignoreCase = true)) {
+            LocalBitmapCache.get("${f.absolutePath}@$maxDecodePx")
+        } else {
+            null
+        }
+        val resolved = localPath.isNullOrBlank() || db.isImageFileCached(localPath)
+        Triple(f, bmp, resolved)
     }
 
-    LaunchedEffect(localPath, reloadTick) {
-        if (!fileResolved && !localPath.isNullOrBlank()) {
-            resolvedFile = withContext(Dispatchers.IO) { db.resolveImageFile(localPath) }
-            fileResolved = true
+    val cachedAtStart = initialPair.second
+    var resolvedFile by remember(localPath, maxDecodePx, reloadTick) { mutableStateOf(initialPair.first) }
+    var bitmap by remember(localPath, maxDecodePx, reloadTick) { mutableStateOf(cachedAtStart) }
+    var fileResolved by remember(localPath, maxDecodePx, reloadTick) { mutableStateOf(initialPair.third) }
+
+    // Single combined IO hop only on cache miss (resolves file if needed + decodes on bounded 3-thread dispatcher)
+    if (cachedAtStart == null && !localPath.isNullOrBlank()) {
+        LaunchedEffect(localPath, maxDecodePx, reloadTick) {
+            val f = if (fileResolved) {
+                resolvedFile
+            } else {
+                val found = withContext(ImageDecodeDispatcher) { db.resolveImageFile(localPath) }
+                resolvedFile = found
+                fileResolved = true
+                found
+            }
+            if (f != null && !f.name.endsWith(".gif", ignoreCase = true)) {
+                val cacheKey = "${f.absolutePath}@$maxDecodePx"
+                val loaded = LocalBitmapCache.getOrDecode(cacheKey, f, maxDecodePx)
+                if (loaded != null) {
+                    bitmap = loaded
+                }
+            }
         }
     }
 
@@ -113,7 +176,7 @@ fun LocalSumoImage(
     if (file.name.endsWith(".gif", ignoreCase = true) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
         var gifDrawable by remember(file.absolutePath, reloadTick) { mutableStateOf<Drawable?>(null) }
         LaunchedEffect(file.absolutePath, reloadTick) {
-            gifDrawable = withContext(Dispatchers.IO) {
+            gifDrawable = withContext(ImageDecodeDispatcher) {
                 try {
                     val src = ImageDecoder.createSource(file)
                     ImageDecoder.decodeDrawable(src)
@@ -168,27 +231,7 @@ fun LocalSumoImage(
         return
     }
 
-    val cacheKey = "${file.absolutePath}@$maxDecodePx"
-    val cachedAtStart = remember(cacheKey, reloadTick) { LocalBitmapCache.get(cacheKey) }
-    var bitmap by remember(cacheKey, reloadTick) { mutableStateOf(cachedAtStart) }
-    LaunchedEffect(cacheKey, reloadTick) {
-        if (bitmap == null) {
-            val loaded = withContext(Dispatchers.IO) { decodeSampled(file, maxDecodePx) }
-            if (loaded != null) {
-                LocalBitmapCache.put(cacheKey, loaded)
-                bitmap = loaded
-            }
-        }
-    }
-
     val bmp = bitmap
-    val targetAlpha = if (bmp != null) 1f else 0f
-    val imageAlpha by animateFloatAsState(
-        targetValue = targetAlpha,
-        animationSpec = tween(durationMillis = if (cachedAtStart != null) 0 else 140),
-        label = "imgFade"
-    )
-
     Box(modifier = modifier.background(SumoColors.IndigoSoft)) {
         if (bmp != null) {
             // Portrait/standing photos must crop from TopCenter so heads & faces stay framed.
@@ -199,27 +242,47 @@ fun LocalSumoImage(
             } else {
                 Alignment.Center
             }
-            Image(
-                bitmap = bmp,
-                contentDescription = contentDescription,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .alpha(if (cachedAtStart != null) 1f else imageAlpha),
-                contentScale = contentScale,
-                alignment = resolvedAlignment
-            )
+            if (cachedAtStart != null) {
+                // Zero-allocation cache hit path: no Animatable, no fade recomposition
+                Image(
+                    bitmap = bmp,
+                    contentDescription = contentDescription,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = contentScale,
+                    alignment = resolvedAlignment
+                )
+            } else {
+                // Draw-phase GPU fade: zero recompositions during 120ms reveal
+                val fadeAnim = remember(localPath, maxDecodePx, reloadTick) { Animatable(0f) }
+                LaunchedEffect(bmp) {
+                    fadeAnim.animateTo(1f, tween(durationMillis = 120))
+                }
+                Image(
+                    bitmap = bmp,
+                    contentDescription = contentDescription,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { alpha = fadeAnim.value },
+                    contentScale = contentScale,
+                    alignment = resolvedAlignment
+                )
+            }
         }
     }
 }
 
-private fun decodeSampled(file: File, maxDimPx: Int): ImageBitmap? {
+private fun decodeSampled(file: File, maxDimPx: Int): CachedBitmapEntry? {
     return try {
+        val path = file.absolutePath
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        BitmapFactory.decodeFile(path, bounds)
         val rawW = bounds.outWidth
         val rawH = bounds.outHeight
+        val isOpaqueJpeg = path.endsWith(".jpg", ignoreCase = true) || path.endsWith(".jpeg", ignoreCase = true)
         if (rawW <= 0 || rawH <= 0) {
-            return BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap()
+            val raw = BitmapFactory.decodeFile(path) ?: return null
+            val kb = (raw.allocationByteCount / 1024).coerceAtLeast(1)
+            return CachedBitmapEntry(raw.asImageBitmap().apply { prepareToDraw() }, kb)
         }
         var inSample = 1
         val safeMax = maxDimPx.coerceAtLeast(128)
@@ -228,8 +291,14 @@ private fun decodeSampled(file: File, maxDimPx: Int): ImageBitmap? {
         }
         val opts = BitmapFactory.Options().apply {
             inSampleSize = inSample
+            if (isOpaqueJpeg) {
+                // Halves RAM usage and GPU texture upload bandwidth for opaque portrait JPEGs
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
         }
-        BitmapFactory.decodeFile(file.absolutePath, opts)?.asImageBitmap()
+        val raw = BitmapFactory.decodeFile(path, opts) ?: return null
+        val kb = (raw.allocationByteCount / 1024).coerceAtLeast(1)
+        CachedBitmapEntry(raw.asImageBitmap().apply { prepareToDraw() }, kb)
     } catch (_: OutOfMemoryError) {
         LocalBitmapCache.clear()
         null

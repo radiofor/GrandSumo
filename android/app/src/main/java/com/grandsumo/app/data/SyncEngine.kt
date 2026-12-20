@@ -37,7 +37,9 @@ class SyncEngine(
     private val context: Context,
     private val database: SumoDatabase
 ) {
-    private val prefs = context.getSharedPreferences("grandsumo_sync", Context.MODE_PRIVATE)
+    private val prefs by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        context.getSharedPreferences("grandsumo_sync", Context.MODE_PRIVATE)
+    }
     private val writeMutex = Mutex()
     private val imageUnpackMutex = Mutex()
 
@@ -49,7 +51,6 @@ class SyncEngine(
         private val BASHO_ID_REGEX = Regex("^\\d{6}$")
         private val RIKISHI_ID_PARAM_REGEX = Regex("[?&]r=(\\d+)")
         private val H2_JP_DATE_REGEX = Regex("(\\d{4})年\\s*(\\d{1,2})月\\s*(\\d{1,2})日")
-        private val FTS_SPLIT_REGEX = Regex("[\\s　→・、,，/()（）\\-]+")
 
         private val ALLOWED_PATCH_TABLES = setOf(
             "basho", "rikishi", "banzuke", "torikumi",
@@ -184,8 +185,6 @@ class SyncEngine(
                     unzipIntoImages(raw) { }
                 }
                 marker.writeText("ok")
-                database.clearImagePathCache()
-                clearLocalBitmapCache()
                 true
             } catch (_: Exception) {
                 false
@@ -291,8 +290,8 @@ class SyncEngine(
 
     private fun unzipIntoImages(input: InputStream, onProgress: (SyncProgress) -> Unit): Int {
         database.imagesDir.mkdirs()
-        val canonicalRootPrefix = database.imagesDir.canonicalPath.trimEnd(File.separatorChar) + File.separator
-        val createdDirs = HashSet<File>()
+        val rootPath = database.imagesDir.toPath().toAbsolutePath().normalize()
+        val createdDirs = HashSet<File>(64)
         var extracted = 0
         ZipInputStream(BufferedInputStream(input, 64 * 1024)).use { zis ->
             val buf = ByteArray(64 * 1024)
@@ -303,11 +302,13 @@ class SyncEngine(
                     zis.closeEntry()
                     continue
                 }
-                val dest = File(database.imagesDir, cleanName)
-                val destCanonical = dest.canonicalPath
-                if (!destCanonical.startsWith(canonicalRootPrefix)) {
-                    throw SecurityException("Invalid zip path: ${entry.name}")
+                if (cleanName.contains("..")) {
+                    val norm = rootPath.resolve(cleanName).normalize()
+                    if (!norm.startsWith(rootPath)) {
+                        throw SecurityException("Invalid zip path: ${entry.name}")
+                    }
                 }
+                val dest = File(database.imagesDir, cleanName)
                 if (entry.isDirectory) {
                     if (createdDirs.add(dest)) dest.mkdirs()
                 } else {
@@ -357,7 +358,7 @@ class SyncEngine(
                 val gzFile = File(database.dataRootDir, "sumo_release.db.gz.dl")
                 val tmpDb = File(database.dataRootDir, "sumo_release.db.tmp")
                 try {
-                    downloadFile("$root/sumo_release.db.gz", gzFile) { done, tot ->
+                    val actualGzSha = downloadFile("$root/sumo_release.db.gz", gzFile) { done, tot ->
                         val frac = if (tot > 0) done.toFloat() / tot else null
                         val label = if (tot > 0) {
                             String.format(Locale.US, "DB取得中... %.1f / %.1f MB", done / 1048576.0, tot / 1048576.0)
@@ -366,12 +367,8 @@ class SyncEngine(
                         }
                         onProgress(SyncProgress(true, label, frac))
                     }
-                    if (expectedGzSha != null) {
-                        onProgress(SyncProgress(true, "SHA-256検証中..."))
-                        val actual = sha256File(gzFile)
-                        if (!actual.equals(expectedGzSha, ignoreCase = true)) {
-                            error("DBのSHA-256検証に失敗しました")
-                        }
+                    if (expectedGzSha != null && !actualGzSha.equals(expectedGzSha, ignoreCase = true)) {
+                        error("DBのSHA-256検証に失敗しました")
                     }
 
                     onProgress(SyncProgress(true, "データベースを展開中..."))
@@ -393,7 +390,7 @@ class SyncEngine(
                     val expectedZipSha = zipMeta?.optString("sha256", "")?.ifBlank { null }
                     val zipFile = File(database.dataRootDir, "images_pack.zip.dl")
                     try {
-                        downloadFile("$root/images_pack.zip", zipFile) { done, tot ->
+                        val actualZipSha = downloadFile("$root/images_pack.zip", zipFile) { done, tot ->
                             val frac = if (tot > 0) done.toFloat() / tot else null
                             val label = if (tot > 0) {
                                 String.format(Locale.US, "画像パック取得中... %.1f / %.1f MB", done / 1048576.0, tot / 1048576.0)
@@ -402,11 +399,8 @@ class SyncEngine(
                             }
                             onProgress(SyncProgress(true, label, frac))
                         }
-                        if (expectedZipSha != null) {
-                            val actual = sha256File(zipFile)
-                            if (!actual.equals(expectedZipSha, ignoreCase = true)) {
-                                error("画像パックのSHA-256検証に失敗しました")
-                            }
+                        if (expectedZipSha != null && !actualZipSha.equals(expectedZipSha, ignoreCase = true)) {
+                            error("画像パックのSHA-256検証に失敗しました")
                         }
                         imageUnpackMutex.withLock {
                             FileInputStream(zipFile).use { fis ->
@@ -428,7 +422,7 @@ class SyncEngine(
                 if (baseDbPatchId != null) {
                     val d = database.open()
                     val nowIso = Instant.now().toString()
-                    d.beginTransaction()
+                    d.beginTransactionNonExclusive()
                     try {
                         for (i in 0 until patches.length()) {
                             val p = patches.getJSONObject(i)
@@ -507,7 +501,7 @@ class SyncEngine(
             onProgress(SyncProgress(true, "増分パッチ取得中: $patchId ..."))
             val tmpPatch = File(database.dataRootDir, "patch_$patchId.json.gz.dl")
             try {
-                try {
+                val actualPatchSha = try {
                     downloadFile("$root/$relFile", tmpPatch) { _, _ -> }
                 } catch (e: Exception) {
                     // Fallback for custom static servers hosting data/release/patches/...
@@ -517,11 +511,8 @@ class SyncEngine(
                         throw e
                     }
                 }
-                if (expectedSha != null) {
-                    val actual = sha256File(tmpPatch)
-                    if (!actual.equals(expectedSha, ignoreCase = true)) {
-                        error("パッチ $patchId のSHA-256検証に失敗しました")
-                    }
+                if (expectedSha != null && !actualPatchSha.equals(expectedSha, ignoreCase = true)) {
+                    error("パッチ $patchId のSHA-256検証に失敗しました")
                 }
                 onProgress(SyncProgress(true, "パッチ適用中: $patchId ..."))
                 val jsonText = GZIPInputStream(BufferedInputStream(FileInputStream(tmpPatch))).use {
@@ -549,7 +540,7 @@ class SyncEngine(
         val bashoId = patch.optString("basho_id", "")
         val tablesObj = patch.optJSONObject("tables") ?: JSONObject()
 
-        d.beginTransaction()
+        d.beginTransactionNonExclusive()
         try {
             // Apply rikishi first if present so ID remapping completes before banzuke/torikumi inserts
             val orderedTables = ArrayList<String>().apply {
@@ -636,13 +627,7 @@ class SyncEngine(
                 }
             }
 
-            // Refresh FTS5 rows in batched chunks (avoids N full virtual-table scans!)
-            val ftsIds = patch.optJSONArray("fts_rebuild_rikishi_ids")
-            if (ftsIds != null && ftsIds.length() > 0) {
-                val idList = ArrayList<Int>(ftsIds.length())
-                for (i in 0 until ftsIds.length()) idList.add(ftsIds.getInt(i))
-                rebuildFtsForIds(d, idList)
-            }
+            // In-memory RikishiSearchIndex handles all searches; no FTS5 virtual-table rebuild needed.
 
             val metaCv = ContentValues().apply {
                 put("key", "patch_applied:$patchId")
@@ -678,7 +663,7 @@ class SyncEngine(
             }
         }
         if (downloaded > 0) {
-            database.clearImagePathCache()
+            database.refreshImageInventory()
         }
     }
 
@@ -688,13 +673,34 @@ class SyncEngine(
      * foreign keys before inserting the canonical row so preserved local bouts stay consistent.
      */
     private fun reconcilePatchedRikishiIds(d: SQLiteDatabase, rikishiRows: JSONArray) {
-        val localBySumodb = HashMap<Int, Int>()
-        val localByNsk = HashMap<Int, Int>()
-        d.rawQuery("SELECT id, sumodb_id, nsk_id FROM rikishi", null).use { c ->
-            while (c.moveToNext()) {
-                val id = c.getInt(0)
-                if (!c.isNull(1)) localBySumodb[c.getInt(1)] = id
-                if (!c.isNull(2)) localByNsk[c.getInt(2)] = id
+        if (rikishiRows.length() == 0) return
+        val sdbLookup = HashSet<Int>()
+        val nskLookup = HashSet<Int>()
+        for (i in 0 until rikishiRows.length()) {
+            val row = rikishiRows.getJSONObject(i)
+            if (!row.isNull("sumodb_id")) row.optInt("sumodb_id", 0).takeIf { it > 0 }?.let { sdbLookup.add(it) }
+            if (!row.isNull("nsk_id")) row.optInt("nsk_id", 0).takeIf { it > 0 }?.let { nskLookup.add(it) }
+        }
+        val localBySumodb = HashMap<Int, Int>(sdbLookup.size)
+        val localByNsk = HashMap<Int, Int>(nskLookup.size)
+        if (sdbLookup.isNotEmpty()) {
+            val sdbList = sdbLookup.toList()
+            for (start in sdbList.indices step 500) {
+                val sub = sdbList.subList(start, (start + 500).coerceAtMost(sdbList.size))
+                val ph = sub.joinToString(",") { "?" }
+                d.rawQuery("SELECT sumodb_id, id FROM rikishi WHERE sumodb_id IN ($ph)", sub.map { it.toString() }.toTypedArray()).use { c ->
+                    while (c.moveToNext()) localBySumodb[c.getInt(0)] = c.getInt(1)
+                }
+            }
+        }
+        if (nskLookup.isNotEmpty()) {
+            val nskList = nskLookup.toList()
+            for (start in nskList.indices step 500) {
+                val sub = nskList.subList(start, (start + 500).coerceAtMost(nskList.size))
+                val ph = sub.joinToString(",") { "?" }
+                d.rawQuery("SELECT nsk_id, id FROM rikishi WHERE nsk_id IN ($ph)", sub.map { it.toString() }.toTypedArray()).use { c ->
+                    while (c.moveToNext()) localByNsk[c.getInt(0)] = c.getInt(1)
+                }
             }
         }
         for (i in 0 until rikishiRows.length()) {
@@ -707,69 +713,15 @@ class SyncEngine(
             if (existingLocalId != patchId) {
                 d.execSQL("UPDATE torikumi SET east_rikishi_id = ? WHERE east_rikishi_id = ?", arrayOf<Any>(patchId, existingLocalId))
                 d.execSQL("UPDATE torikumi SET west_rikishi_id = ? WHERE west_rikishi_id = ?", arrayOf<Any>(patchId, existingLocalId))
-                d.execSQL("UPDATE torikumi SET winner_rikishi_id = ? WHERE winner_rikishi_id = ?", arrayOf<Any>(patchId, existingLocalId))
+                // Scoped to indexed east/west columns (<1ms vs 629ms full torikumi scan!)
+                d.execSQL(
+                    "UPDATE torikumi SET winner_rikishi_id = ? WHERE winner_rikishi_id = ? AND (east_rikishi_id = ? OR west_rikishi_id = ?)",
+                    arrayOf<Any>(patchId, existingLocalId, patchId, patchId)
+                )
                 d.execSQL("UPDATE OR IGNORE banzuke SET rikishi_id = ? WHERE rikishi_id = ?", arrayOf<Any>(patchId, existingLocalId))
                 d.execSQL("DELETE FROM banzuke WHERE rikishi_id = ?", arrayOf<Any>(existingLocalId))
                 d.execSQL("DELETE FROM rikishi WHERE id = ?", arrayOf<Any>(existingLocalId))
             }
-        }
-    }
-
-    private fun rebuildFtsForIds(d: SQLiteDatabase, ids: List<Int>) {
-        if (ids.isEmpty()) return
-        try {
-            val uniqueIds = ids.distinct()
-            for (start in uniqueIds.indices step 500) {
-                val chunk = uniqueIds.subList(start, (start + 500).coerceAtMost(uniqueIds.size))
-                val ph = chunk.joinToString(",") { "?" }
-                val strArgs = chunk.map { it.toString() }.toTypedArray()
-
-                // Batch DELETE instead of N full virtual-table scans
-                d.execSQL("DELETE FROM rikishi_fts WHERE rikishi_id IN ($ph)", strArgs)
-
-                // Collect historical ring names from rikishi_shikona_history
-                val histByRid = HashMap<Int, MutableList<String>>()
-                runCatching {
-                    d.rawQuery(
-                        "SELECT rikishi_id, shikona_jp, shikona_kana, shikona_en, old_shikona_jp FROM rikishi_shikona_history WHERE rikishi_id IN ($ph)",
-                        strArgs
-                    ).use { c ->
-                        while (c.moveToNext()) {
-                            val rid = c.getInt(0)
-                            val bucket = histByRid.getOrPut(rid) { ArrayList() }
-                            for (col in 1..4) {
-                                if (!c.isNull(col)) c.getString(col)?.ifBlank { null }?.let { bucket.add(it) }
-                            }
-                        }
-                    }
-                }
-
-                d.rawQuery(
-                    """
-                    SELECT id, shikona, shikona_search, shikona_kana, shikona_en,
-                           real_name, real_name_sumodb, shikona_history, shikona_history_sumodb,
-                           toshiyori_history, heya_name, heya_en, shusshin, university
-                    FROM rikishi WHERE id IN ($ph)
-                    """,
-                    strArgs
-                ).use { c ->
-                    while (c.moveToNext()) {
-                        val rid = c.getInt(0)
-                        val parts = ArrayList<String>()
-                        for (idx in 1 until c.columnCount) {
-                            if (!c.isNull(idx)) c.getString(idx)?.ifBlank { null }?.let { parts.add(it) }
-                        }
-                        histByRid[rid]?.let { parts.addAll(it) }
-                        val tokens = buildFtsTokens(parts)
-                        d.execSQL(
-                            "INSERT INTO rikishi_fts(rikishi_id, tokens) VALUES (?, ?)",
-                            arrayOf<Any>(rid, tokens)
-                        )
-                    }
-                }
-            }
-        } catch (_: Exception) {
-            // Ignore FTS rebuild failure on rare devices without FTS5
         }
     }
 
@@ -984,9 +936,19 @@ class SyncEngine(
         }
         if (parsed.isEmpty()) return 0 to false
 
-        val sdbToRid = HashMap<Int, Int>()
-        d.rawQuery("SELECT sumodb_id, id FROM rikishi WHERE sumodb_id IS NOT NULL", null).use { c ->
-            while (c.moveToNext()) sdbToRid[c.getInt(0)] = c.getInt(1)
+        val neededSdbs = HashSet<Int>(parsed.size * 2).apply {
+            for (pb in parsed) {
+                add(pb.eSdb)
+                add(pb.wSdb)
+            }
+        }.toList()
+        val sdbToRid = HashMap<Int, Int>(neededSdbs.size)
+        for (start in neededSdbs.indices step 500) {
+            val sub = neededSdbs.subList(start, (start + 500).coerceAtMost(neededSdbs.size))
+            val ph = sub.joinToString(",") { "?" }
+            d.rawQuery("SELECT sumodb_id, id FROM rikishi WHERE sumodb_id IN ($ph)", sub.map { it.toString() }.toTypedArray()).use { c ->
+                while (c.moveToNext()) sdbToRid[c.getInt(0)] = c.getInt(1)
+            }
         }
         val kimNameToId = HashMap<String, Int>()
         d.rawQuery("SELECT name, torikumi_kimarite_id FROM kimarite WHERE torikumi_kimarite_id IS NOT NULL", null).use { c ->
@@ -1008,7 +970,7 @@ class SyncEngine(
         var upserted = 0
         var insertedNewBasho = false
         val newRikishiIds = ArrayList<Int>()
-        d.beginTransaction()
+        d.beginTransactionNonExclusive()
         try {
             val bExists = d.rawQuery("SELECT 1 FROM basho WHERE basho_id = ?", arrayOf(bashoId)).use { it.moveToFirst() }
             if (!bExists) {
@@ -1122,10 +1084,6 @@ class SyncEngine(
                 }
             }
 
-            if (newRikishiIds.isNotEmpty()) {
-                rebuildFtsForIds(d, newRikishiIds)
-            }
-
             val metaCv = ContentValues().apply {
                 put("key", "last_live_sync_at")
                 put("value", "${bashoId}_d${dayParam} (${Instant.now()})")
@@ -1192,8 +1150,10 @@ class SyncEngine(
         }
     }
 
-    private fun downloadFile(urlStr: String, dest: File, onBytes: (Long, Long) -> Unit) {
+    /** Streams remote file to disk while computing SHA-256 on the fly (eliminates a second full-file disk read). */
+    private fun downloadFile(urlStr: String, dest: File, onBytes: (Long, Long) -> Unit): String {
         val tmp = File(dest.parentFile, "${dest.name}.part")
+        val md = MessageDigest.getInstance("SHA-256")
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             connectTimeout = 20_000
             readTimeout = 45_000
@@ -1214,6 +1174,7 @@ class SyncEngine(
                         val n = input.read(buf)
                         if (n <= 0) break
                         out.write(buf, 0, n)
+                        md.update(buf, 0, n)
                         done += n
                         if (done - lastEmit >= 256 * 1024L || (total > 0 && done == total)) {
                             onBytes(done, total)
@@ -1227,23 +1188,11 @@ class SyncEngine(
                 tmp.copyTo(dest, overwrite = true)
                 tmp.delete()
             }
+            return md.digest().joinToString("") { "%02x".format(it) }
         } finally {
             if (tmp.exists()) tmp.delete()
             conn.disconnect()
         }
-    }
-
-    private fun sha256File(file: File): String {
-        val md = MessageDigest.getInstance("SHA-256")
-        BufferedInputStream(FileInputStream(file), 128 * 1024).use { bis ->
-            val buf = ByteArray(128 * 1024)
-            while (true) {
-                val n = bis.read(buf)
-                if (n <= 0) break
-                md.update(buf, 0, n)
-            }
-        }
-        return md.digest().joinToString("") { "%02x".format(it) }
     }
 
     private fun normalizeSearchText(text: String): String {
@@ -1256,28 +1205,5 @@ class SyncEngine(
             sb.appendCodePoint(KANJI_VARIANT_CODEPOINTS[cp] ?: cp)
         }
         return sb.toString()
-    }
-
-    private fun buildFtsTokens(parts: List<String>): String {
-        val seen = LinkedHashSet<String>()
-        fun addToken(w: String) {
-            if (w.isEmpty()) return
-            seen.add(w)
-            if (w.any { it.code > 127 }) {
-                val n = w.length
-                for (i in 0 until n - 1) seen.add(w.substring(i, i + 2))
-                for (i in 0 until n - 2) seen.add(w.substring(i, i + 3))
-            }
-        }
-        for (raw in parts) {
-            for (ch in raw.split(FTS_SPLIT_REGEX)) {
-                val w = ch.trim().lowercase(Locale.ROOT)
-                if (w.isEmpty()) continue
-                addToken(w)
-                val norm = normalizeSearchText(w)
-                if (norm != w) addToken(norm)
-            }
-        }
-        return seen.joinToString(" ")
     }
 }

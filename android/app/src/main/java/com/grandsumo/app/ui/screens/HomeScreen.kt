@@ -78,69 +78,23 @@ fun HomeScreen(
 ) {
     val dataRevision = LocalDataRevision.current
     val layout = LocalSumoWindowLayout.current
-    val syncState by app.syncState.collectAsState()
-    val syncProgress = syncState.progress
     var digest by remember { mutableStateOf(db.peekHomeDigest()) }
     val nav = LocalSumoNavigator.current
 
     LaunchedEffect(dataRevision) {
         val latest = db.getLatestBashoId()
         if (!latest.isNullOrBlank()) {
-            digest = db.getHomeBashoDigest(latest)
+            val cached = db.peekHomeDigest(latest)
+            digest = cached ?: db.getHomeBashoDigest(latest)
         }
     }
 
     val useTwoPaneDashboard = layout.contentWidthDp >= 740.dp
     val hPad = layout.horizontalPadding
 
-    // Reusable Sync Banner composable
+    // Scoped sync banner: collects syncState locally so sync ticks never recompose the dashboard
     val syncBannerContent: @Composable () -> Unit = {
-        val activeBanner = when {
-            syncProgress.busy -> syncProgress.message.ifBlank { "最新データを取得中..." }
-            !syncState.bannerMessage.isNullOrBlank() -> syncState.bannerMessage
-            else -> null
-        }
-        if (!activeBanner.isNullOrBlank()) {
-            val isErr = syncState.bannerError && !syncProgress.busy
-            val jumpTarget = syncState.latestJumpTarget
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(if (isErr) SumoColors.CrimsonSoft else SumoColors.RankUpSoft)
-                    .border(
-                        1.dp,
-                        (if (isErr) SumoColors.Crimson else SumoColors.RefreshGreen).copy(alpha = 0.35f),
-                        RoundedCornerShape(8.dp)
-                    )
-                    .let { m ->
-                        if (jumpTarget != null && !isErr && !syncProgress.busy) {
-                            m.clickable { onOpenLatestTorikumi(jumpTarget.first, jumpTarget.second) }
-                        } else m
-                    }
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    activeBanner,
-                    fontSize = 11.sp,
-                    color = if (isErr) SumoColors.Crimson else SumoColors.RefreshGreen,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f)
-                )
-                if (jumpTarget != null && !isErr && !syncProgress.busy) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                        modifier = Modifier.padding(start = 6.dp)
-                    ) {
-                        Text("最新取組へ", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = SumoColors.Indigo, softWrap = false)
-                        ChevronGlyph(isLeft = false, color = SumoColors.Indigo, size = 10.dp)
-                    }
-                }
-            }
-        }
+        HomeSyncBanner(app = app, onOpenLatestTorikumi = onOpenLatestTorikumi)
     }
 
     // Reusable Latest Basho Live Digest Card
@@ -311,12 +265,12 @@ fun HomeScreen(
                     val rankStyle = remember(r.rankShortJp) {
                         styleForRankTier(resolveSumoRankTier(1, r.rankShortJp))
                     }
-                    val cardShape = RoundedCornerShape(12.dp)
+                    val cardShape = HOME_CARD_SHAPE_12
                     Box(
                         modifier = Modifier
                             .width(if (layout.isTabletOrWide) 94.dp else 86.dp)
                             .clip(cardShape)
-                            .background(Brush.verticalGradient(listOf(rankStyle.cardBgTop, rankStyle.cardBgBottom)))
+                            .background(rankStyle.cardBgBrush)
                             .border(rankStyle.cardBorderWidth, rankStyle.cardBorderColor, cardShape)
                             .clickable { onOpenRikishi(r.rikishiId) }
                     ) {
@@ -339,14 +293,14 @@ fun HomeScreen(
                                 modifier = Modifier
                                     .width(if (layout.isTabletOrWide) 48.dp else 44.dp)
                                     .height(if (layout.isTabletOrWide) 60.dp else 55.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .border(rankStyle.portraitBorderWidth, rankStyle.portraitBorderColor, RoundedCornerShape(8.dp)),
+                                    .clip(HOME_CARD_SHAPE_8)
+                                    .border(rankStyle.portraitBorderWidth, rankStyle.portraitBorderColor, HOME_CARD_SHAPE_8),
                                 contentScale = ContentScale.Crop,
                                 alignment = Alignment.TopCenter,
                                 placeholderText = r.shikona
                             )
                             Text(r.rankShortJp, fontSize = 10.sp, color = rankStyle.rankLabelColor, fontWeight = FontWeight.ExtraBold, softWrap = false)
-                            val shortSanyaku = r.shikona.substringBefore(" ")
+                            val shortSanyaku = remember(r.shikona) { r.shikona.substringBefore(" ") }
                             Text(
                                 shortSanyaku,
                                 fontSize = when {
@@ -359,14 +313,15 @@ fun HomeScreen(
                                 softWrap = false
                             )
                             if (!r.recordRaw.isNullOrBlank()) {
+                                val cleanRec = remember(r.recordRaw) { r.recordRaw.replace(AWARD_STRIP_REGEX, "") }
                                 Text(
-                                    r.recordRaw.replace(AWARD_STRIP_REGEX, ""),
+                                    cleanRec,
                                     fontSize = 10.5.sp,
                                     color = SumoColors.Link,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(4.dp))
+                                        .clip(HOME_CARD_SHAPE_4)
                                         .clickable { onOpenRikishiBasho(r.rikishiId, bashoId) }
                                         .padding(horizontal = 6.dp, vertical = 2.dp)
                                 )
@@ -456,29 +411,7 @@ fun HomeScreen(
                         fontWeight = FontWeight.Bold,
                         letterSpacing = 1.2.sp
                     )
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(if (syncProgress.busy) Color.White.copy(alpha = 0.16f) else SumoColors.RefreshGreen)
-                            .border(0.8.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(18.dp))
-                            .clickable(enabled = !syncProgress.busy) {
-                                app.startUnifiedRefresh()
-                            }
-                            .padding(horizontal = 11.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        if (syncProgress.busy) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(12.dp),
-                                strokeWidth = 1.6.dp,
-                                color = SumoColors.Gold
-                            )
-                            Text("更新中...", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                        } else {
-                            Text("最新取得", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
+                    HomeSyncActionButton(app = app)
                 }
                 if (!useTwoPaneDashboard) {
                     bashoDigestCard(false)
@@ -552,6 +485,92 @@ fun HomeScreen(
                         archiveGrid(!needsScroll, useThreeColPortrait)
                     }
                 }
+            }
+        }
+    }
+}
+
+private val HOME_CARD_SHAPE_12 = RoundedCornerShape(12.dp)
+private val HOME_CARD_SHAPE_8 = RoundedCornerShape(8.dp)
+private val HOME_CARD_SHAPE_4 = RoundedCornerShape(4.dp)
+private val HOME_PILL_SHAPE_18 = RoundedCornerShape(18.dp)
+
+@Composable
+private fun HomeSyncActionButton(app: GrandSumoApp) {
+    val syncState by app.syncState.collectAsState()
+    val busy = syncState.progress.busy
+    Row(
+        modifier = Modifier
+            .clip(HOME_PILL_SHAPE_18)
+            .background(if (busy) Color.White.copy(alpha = 0.16f) else SumoColors.RefreshGreen)
+            .border(0.8.dp, Color.White.copy(alpha = 0.25f), HOME_PILL_SHAPE_18)
+            .clickable(enabled = !busy) { app.startUnifiedRefresh() }
+            .padding(horizontal = 11.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        if (busy) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(12.dp),
+                strokeWidth = 1.6.dp,
+                color = SumoColors.Gold
+            )
+            Text("更新中...", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+        } else {
+            Text("最新取得", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+@Composable
+private fun HomeSyncBanner(
+    app: GrandSumoApp,
+    onOpenLatestTorikumi: (String, Int) -> Unit
+) {
+    val syncState by app.syncState.collectAsState()
+    val syncProgress = syncState.progress
+    val activeBanner = when {
+        syncProgress.busy -> syncProgress.message.ifBlank { "最新データを取得中..." }
+        !syncState.bannerMessage.isNullOrBlank() -> syncState.bannerMessage
+        else -> null
+    }
+    if (activeBanner.isNullOrBlank()) return
+    val isErr = syncState.bannerError && !syncProgress.busy
+    val jumpTarget = syncState.latestJumpTarget
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(HOME_CARD_SHAPE_8)
+            .background(if (isErr) SumoColors.CrimsonSoft else SumoColors.RankUpSoft)
+            .border(
+                1.dp,
+                (if (isErr) SumoColors.Crimson else SumoColors.RefreshGreen).copy(alpha = 0.35f),
+                HOME_CARD_SHAPE_8
+            )
+            .let { m ->
+                if (jumpTarget != null && !isErr && !syncProgress.busy) {
+                    m.clickable { onOpenLatestTorikumi(jumpTarget.first, jumpTarget.second) }
+                } else m
+            }
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            activeBanner,
+            fontSize = 11.sp,
+            color = if (isErr) SumoColors.Crimson else SumoColors.RefreshGreen,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.weight(1f)
+        )
+        if (jumpTarget != null && !isErr && !syncProgress.busy) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier.padding(start = 6.dp)
+            ) {
+                Text("最新取組へ", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = SumoColors.Indigo, softWrap = false)
+                ChevronGlyph(isLeft = false, color = SumoColors.Indigo, size = 10.dp)
             }
         }
     }

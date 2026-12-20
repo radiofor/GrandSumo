@@ -9,11 +9,9 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -37,6 +35,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -69,6 +70,14 @@ import com.grandsumo.app.ui.theme.LocalSumoWindowLayout
 import com.grandsumo.app.ui.theme.ResultMarkGlyph
 import com.grandsumo.app.ui.theme.SumoColors
 
+private val TORIKUMI_MODE_TABS = listOf(false to "取組一覧", true to "優勝争い")
+private val TORIKUMI_SHAPE_13 = RoundedCornerShape(13.dp)
+private val TORIKUMI_SHAPE_10 = RoundedCornerShape(10.dp)
+private val TORIKUMI_SHAPE_8 = RoundedCornerShape(8.dp)
+private val TORIKUMI_SHAPE_7 = RoundedCornerShape(7.dp)
+private val TORIKUMI_WIN_TINT = Color(0xFFFFFBF0)
+private val TORIKUMI_SPINE_BG = Color(0xFFF6F8FC)
+
 @Composable
 fun TorikumiScreen(
     db: SumoDatabase,
@@ -84,7 +93,7 @@ fun TorikumiScreen(
     val context = LocalContext.current
     val dataRevision = LocalDataRevision.current
 
-    var allBashos by remember { mutableStateOf(db.peekAllBashos().filter { it.bashoId >= "195801" }) }
+    var allBashos by remember { mutableStateOf(db.peekBashosSince1958()) }
     var selectedBashoId by rememberSaveable(initialBashoId) { mutableStateOf(initialBashoId) }
     var selectedDay by rememberSaveable(initialBashoId, initialDay) { mutableIntStateOf(initialDay ?: 15) }
     var dayResolved by rememberSaveable(initialBashoId, initialDay) { mutableStateOf(initialDay != null) }
@@ -92,19 +101,36 @@ fun TorikumiScreen(
     var showRaceMode by rememberSaveable(initialBashoId) { mutableStateOf(false) }
     var lastScrolledKey by rememberSaveable(initialBashoId) { mutableStateOf("") }
 
-    var hasPlayoffs by remember { mutableStateOf(false) }
-    var bouts by remember { mutableStateOf<List<TorikumiBout>>(emptyList()) }
-    var boutsLoaded by remember { mutableStateOf(false) }
-    var h2hMap by remember { mutableStateOf<Map<Pair<Int, Int>, H2HRecord>>(emptyMap()) }
-    var yushoRace by remember { mutableStateOf<List<YushoRaceEntry>>(emptyList()) }
-    var raceLoaded by remember { mutableStateOf(false) }
+    val initialEffDay = if (selectedDay == 16) 15 else selectedDay
+    val initialPage = remember(selectedBashoId, selectedDay, selectedDiv, dayResolved, dataRevision) {
+        if (selectedBashoId.isNotBlank() && dayResolved) {
+            db.peekTorikumiPage(selectedBashoId, initialEffDay, selectedDiv, selectedDay == 16)
+        } else null
+    }
+    val initialRace = remember(selectedBashoId, selectedDay, selectedDiv, dayResolved, dataRevision) {
+        if (selectedBashoId.isNotBlank() && dayResolved) {
+            db.peekYushoRace(selectedBashoId, initialEffDay, selectedDiv)
+        } else null
+    }
+
+    var hasPlayoffs by remember {
+        mutableStateOf(initialPage?.hasPlayoffs ?: db.peekHasPlayoffs(selectedBashoId) ?: false)
+    }
+    var bouts by remember { mutableStateOf(initialPage?.bouts ?: emptyList()) }
+    var boutsLoaded by remember { mutableStateOf(initialPage != null) }
+    var h2hMap by remember { mutableStateOf(initialPage?.h2hMap ?: emptyMap()) }
+    var yushoRace by remember { mutableStateOf(initialRace ?: emptyList()) }
+    var raceLoaded by remember { mutableStateOf(initialRace != null) }
     var showPicker by remember { mutableStateOf(false) }
     val matchListState = rememberLazyListState()
     val raceListState = rememberLazyListState()
 
     LaunchedEffect(dataRevision) {
-        val loadedBashos = db.getAllBashos().filter { it.bashoId >= "195801" }
-        allBashos = loadedBashos
+        val loadedBashos = db.peekBashosSince1958().ifEmpty {
+            db.getAllBashos()
+            db.peekBashosSince1958()
+        }
+        if (allBashos !== loadedBashos) allBashos = loadedBashos
         if (selectedBashoId.isBlank()) {
             loadedBashos.firstOrNull()?.bashoId?.let { selectedBashoId = it }
         }
@@ -114,7 +140,7 @@ fun TorikumiScreen(
     // and switching away from a playoff basho never strands the user on missing Day 16.
     LaunchedEffect(selectedBashoId, dataRevision) {
         if (selectedBashoId.isBlank()) return@LaunchedEffect
-        val po = db.hasPlayoffs(selectedBashoId)
+        val po = db.peekHasPlayoffs(selectedBashoId) ?: db.hasPlayoffs(selectedBashoId)
         hasPlayoffs = po
         if (!dayResolved) {
             selectedDay = db.getLatestDayWithBouts(selectedBashoId, selectedDiv)
@@ -129,23 +155,36 @@ fun TorikumiScreen(
         val keyNow = "${selectedBashoId}_${selectedDay}_${selectedDiv}_$showRaceMode"
         val effectiveDay = if (selectedDay == 16) 15 else selectedDay
         if (showRaceMode) {
-            raceLoaded = false
-            yushoRace = db.getYushoRace(selectedBashoId, effectiveDay, selectedDiv)
-            raceLoaded = true
+            val cachedRace = db.peekYushoRace(selectedBashoId, effectiveDay, selectedDiv)
+            if (cachedRace != null) {
+                yushoRace = cachedRace
+                raceLoaded = true
+            } else {
+                raceLoaded = false
+                yushoRace = db.getYushoRace(selectedBashoId, effectiveDay, selectedDiv)
+                raceLoaded = true
+            }
             if (lastScrolledKey.isNotEmpty() && lastScrolledKey != keyNow) {
                 raceListState.scrollToItem(0)
             }
         } else {
-            boutsLoaded = false
-            val loaded = db.getTorikumi(
-                bashoId = selectedBashoId,
-                day = effectiveDay,
-                divisionCode = selectedDiv,
-                playoffsOnly = (selectedDay == 16)
-            )
-            bouts = loaded
+            val cachedPage = db.peekTorikumiPage(selectedBashoId, effectiveDay, selectedDiv, selectedDay == 16)
+            val page = if (cachedPage != null) {
+                cachedPage
+            } else {
+                boutsLoaded = false
+                db.getTorikumiPage(
+                    bashoId = selectedBashoId,
+                    day = effectiveDay,
+                    divisionCode = selectedDiv,
+                    playoffsOnly = (selectedDay == 16)
+                )
+            }
+            // Commit bouts + H2H + hasPlayoffs atomically: zero 2-stage layout shift!
+            bouts = page.bouts
+            h2hMap = page.h2hMap
+            hasPlayoffs = page.hasPlayoffs
             boutsLoaded = true
-            h2hMap = db.getBatchH2H(loaded.map { it.eastRikishiId to it.westRikishiId })
             if (lastScrolledKey.isNotEmpty() && lastScrolledKey != keyNow) {
                 matchListState.scrollToItem(0)
             }
@@ -164,9 +203,11 @@ fun TorikumiScreen(
         fromBouts ?: computeBashoDayIsoDate(currentBasho, selectedDay)
     }
     val dayTitleText = if (selectedDay == 16) "優勝決定戦" else "${selectedDay}日目"
-    val topSubtitle = buildString {
-        append(dayTitleText)
-        formatIsoDateJp(displayDateIso)?.let { append("（$it）") }
+    val topSubtitle = remember(dayTitleText, displayDateIso) {
+        buildString {
+            append(dayTitleText)
+            formatIsoDateJp(displayDateIso)?.let { append("（$it）") }
+        }
     }
 
     val layout = LocalSumoWindowLayout.current
@@ -204,7 +245,7 @@ fun TorikumiScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 SegmentedTabGrid(
-                    items = listOf(false to "取組一覧", true to "優勝争い"),
+                    items = TORIKUMI_MODE_TABS,
                     selected = showRaceMode,
                     columnsPerRow = 2,
                     modifier = Modifier.weight(0.32f),
@@ -230,7 +271,7 @@ fun TorikumiScreen(
             }
         } else {
             SegmentedTabGrid(
-                items = listOf(false to "取組一覧", true to "優勝争い"),
+                items = TORIKUMI_MODE_TABS,
                 selected = showRaceMode,
                 columnsPerRow = 2,
                 modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 7.dp, bottom = 5.dp),
@@ -343,18 +384,18 @@ fun TorikumiScreen(
                 }
                 Box(modifier = Modifier.fillMaxSize()) {
                     LazyColumn(state = raceListState, modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        item {
+                        item(key = "race_banner", contentType = "banner") {
                             SectionBanner("${DivisionNames.nameOf(selectedDiv)} 優勝争い", "${if (selectedDay == 16) 15 else selectedDay}日目終了時点")
                         }
                         if (raceLoaded && yushoRace.isEmpty()) {
-                            item {
+                            item(key = "race_empty", contentType = "empty") {
                                 Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
                                     Text("この段位の優勝争いデータはありません", fontSize = 13.sp, color = SumoColors.MutedText)
                                 }
                             }
                         }
                         grouped.forEach { (groupLabel, list) ->
-                            item(key = "hdr_$groupLabel") {
+                            item(key = "hdr_$groupLabel", contentType = "group_hdr") {
                                 Text(
                                     "$groupLabel（${list.size}名）",
                                     fontSize = 12.sp,
@@ -363,16 +404,16 @@ fun TorikumiScreen(
                                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
                                 )
                             }
-                            items(list, key = { "race_${it.rikishiId}" }) { item ->
-                                val shortName = item.shikona.substringBefore(" ")
+                            items(list, key = { "race_${it.rikishiId}" }, contentType = { "race_row" }) { item ->
+                                val shortName = remember(item.shikona) { item.shikona.substringBefore(" ") }
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(horizontal = 12.dp)
                                         .defaultMinSize(minHeight = 44.dp)
-                                        .clip(RoundedCornerShape(10.dp))
+                                        .clip(TORIKUMI_SHAPE_10)
                                         .background(SumoColors.CardBg)
-                                        .border(0.5.dp, SumoColors.TableBorder, RoundedCornerShape(10.dp))
+                                        .border(0.5.dp, SumoColors.TableBorder, TORIKUMI_SHAPE_10)
                                         .clickable { onOpenRikishi(item.rikishiId) }
                                         .padding(horizontal = 10.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -421,25 +462,30 @@ fun TorikumiScreen(
                                 }
                             }
                         }
-                        item { Spacer(Modifier.height(20.dp)) }
+                        item(key = "race_tail", contentType = "spacer") { Spacer(Modifier.height(20.dp)) }
                     }
                     ScrollToTopFab(raceListState)
                 }
             } else {
                 val boutRows = remember(bouts, boutCols) { bouts.chunked(boutCols) }
+                val openYoutube = remember(context) { { url: String -> openExternalUrl(context, url) } }
                 Box(modifier = Modifier.fillMaxSize()) {
                     LazyColumn(state = matchListState, modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        item {
+                        item(key = "bouts_banner", contentType = "banner") {
                             SectionBanner("${DivisionNames.nameOf(selectedDiv)} $dayTitleText", if (boutsLoaded) "${bouts.size}番" else "")
                         }
                         if (boutsLoaded && bouts.isEmpty()) {
-                            item {
+                            item(key = "bouts_empty", contentType = "empty") {
                                 Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
                                     Text("この日の取組データはありません", fontSize = 13.sp, color = SumoColors.MutedText)
                                 }
                             }
                         }
-                        items(boutRows, key = { row -> row.joinToString("_") { it.id.toString() } }) { rowItems ->
+                        items(
+                            items = boutRows,
+                            key = { row -> row.first().id },
+                            contentType = { "bout_row_$boutCols" }
+                        ) { rowItems ->
                             AdaptiveGridRow(
                                 rowItems = rowItems,
                                 columns = boutCols,
@@ -454,12 +500,12 @@ fun TorikumiScreen(
                                     useOuterHorizontalPadding = false,
                                     onOpenRikishi = onOpenRikishi,
                                     onOpenRikishiBasho = { rid -> onOpenRikishiBasho(rid, b.bashoId) },
-                                    onOpenOpponent = { eId, wId -> onOpenOpponent(eId, wId) },
-                                    onOpenYoutube = { openExternalUrl(context, it) }
+                                    onOpenOpponent = onOpenOpponent,
+                                    onOpenYoutube = openYoutube
                                 )
                             }
                         }
-                        item { Spacer(Modifier.height(20.dp)) }
+                        item(key = "bouts_tail", contentType = "spacer") { Spacer(Modifier.height(20.dp)) }
                     }
                     ScrollToTopFab(matchListState)
                 }
@@ -574,10 +620,12 @@ fun TorikumiBoutRow(
     val nav = LocalSumoNavigator.current
     val eastWon = bout.winnerSide == "east"
     val westWon = bout.winnerSide == "west"
-    val isKinboshi = when {
-        eastWon -> isKinboshiBout(bout.divisionCode, bout.isPlayoff, bout.isFusensho, bout.eastRank, bout.westRank)
-        westWon -> isKinboshiBout(bout.divisionCode, bout.isPlayoff, bout.isFusensho, bout.westRank, bout.eastRank)
-        else -> false
+    val isKinboshi = remember(bout) {
+        when {
+            eastWon -> isKinboshiBout(bout.divisionCode, bout.isPlayoff, bout.isFusensho, bout.eastRank, bout.westRank)
+            westWon -> isKinboshiBout(bout.divisionCode, bout.isPlayoff, bout.isFusensho, bout.westRank, bout.eastRank)
+            else -> false
+        }
     }
     val eastMark = when {
         eastWon -> if (isKinboshi) '★' else if (bout.isFusensho) '□' else '○'
@@ -591,32 +639,40 @@ fun TorikumiBoutRow(
         bout.winnerSide == "draw" -> '△'
         else -> '-'
     }
-    val eastName = bout.eastShikona.substringBefore(" ")
-    val westName = bout.westShikona.substringBefore(" ")
-    val eastRec = cleanRecordRaw(bout.eastRecordRaw)
-    val westRec = cleanRecordRaw(bout.westRecordRaw)
-    val winTint = Color(0xFFFFFBF0)
+    val eastName = remember(bout.eastShikona) { bout.eastShikona.substringBefore(" ") }
+    val westName = remember(bout.westShikona) { bout.westShikona.substringBefore(" ") }
+    val eastRec = remember(bout.eastRecordRaw) { cleanRecordRaw(bout.eastRecordRaw) }
+    val westRec = remember(bout.westRecordRaw) { cleanRecordRaw(bout.westRecordRaw) }
 
+    // Draw the East/Center/West full-height background bands in drawBehind to eliminate IntrinsicSize.Min double-measure!
     Row(
         modifier = modifier
             .fillMaxWidth()
             .then(if (useOuterHorizontalPadding) Modifier.padding(horizontal = 10.dp) else Modifier)
-            .clip(RoundedCornerShape(13.dp))
+            .clip(TORIKUMI_SHAPE_13)
             .background(SumoColors.CardBg)
+            .drawBehind {
+                val centerW = 80.dp.toPx()
+                val sideW = ((size.width - centerW) / 2f).coerceAtLeast(0f)
+                if (eastWon && sideW > 0f) {
+                    drawRect(TORIKUMI_WIN_TINT, Offset.Zero, Size(sideW, size.height))
+                }
+                drawRect(TORIKUMI_SPINE_BG, Offset(sideW, 0f), Size(centerW, size.height))
+                if (westWon && sideW > 0f) {
+                    drawRect(TORIKUMI_WIN_TINT, Offset(sideW + centerW, 0f), Size(sideW, size.height))
+                }
+            }
             .border(
                 width = if (bout.isPlayoff) 1.4.dp else 0.8.dp,
                 color = if (bout.isPlayoff) SumoColors.Gold else SumoColors.TableBorder,
-                shape = RoundedCornerShape(13.dp)
-            )
-            .height(IntrinsicSize.Min),
+                shape = TORIKUMI_SHAPE_13
+            ),
         verticalAlignment = Alignment.CenterVertically
     ) {
         // East Side Half
         Row(
             modifier = Modifier
                 .weight(1f)
-                .fillMaxHeight()
-                .background(if (eastWon) winTint else SumoColors.CardBg)
                 .clickable(enabled = bout.eastRikishiId > 0) { onOpenRikishi(bout.eastRikishiId) }
                 .padding(start = 6.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -629,11 +685,11 @@ fun TorikumiBoutRow(
                 modifier = Modifier
                     .width(40.dp)
                     .height(50.dp)
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(TORIKUMI_SHAPE_8)
                     .border(
                         width = if (eastWon) 1.3.dp else 0.6.dp,
                         color = if (eastWon) SumoColors.Gold else SumoColors.TableBorder,
-                        shape = RoundedCornerShape(8.dp)
+                        shape = TORIKUMI_SHAPE_8
                     ),
                 contentScale = ContentScale.Crop,
                 alignment = Alignment.TopCenter,
@@ -686,8 +742,6 @@ fun TorikumiBoutRow(
         Column(
             modifier = Modifier
                 .width(80.dp)
-                .fillMaxHeight()
-                .background(Color(0xFFF6F8FC))
                 .padding(horizontal = 4.dp, vertical = 7.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterVertically)
@@ -707,7 +761,7 @@ fun TorikumiBoutRow(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(7.dp))
+                    .clip(TORIKUMI_SHAPE_7)
                     .background(kimBg)
                     .let { m -> if (hasKim) m.clickable { nav.openKimariteByName(kim!!) } else m }
                     .padding(horizontal = 4.dp, vertical = 4.dp),
@@ -727,9 +781,9 @@ fun TorikumiBoutRow(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(7.dp))
+                        .clip(TORIKUMI_SHAPE_7)
                         .background(SumoColors.CardBg)
-                        .border(0.8.dp, SumoColors.Indigo.copy(alpha = 0.24f), RoundedCornerShape(7.dp))
+                        .border(0.8.dp, SumoColors.Indigo.copy(alpha = 0.24f), TORIKUMI_SHAPE_7)
                         .clickable { onOpenOpponent(bout.eastRikishiId, bout.westRikishiId) }
                         .padding(horizontal = 4.dp, vertical = 3.dp),
                     contentAlignment = Alignment.Center
@@ -747,7 +801,7 @@ fun TorikumiBoutRow(
             if (!bout.youtubeUrl.isNullOrBlank()) {
                 Row(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(7.dp))
+                        .clip(TORIKUMI_SHAPE_7)
                         .background(SumoColors.Crimson)
                         .clickable { onOpenYoutube(bout.youtubeUrl) }
                         .padding(horizontal = 7.dp, vertical = 3.dp),
@@ -764,8 +818,6 @@ fun TorikumiBoutRow(
         Row(
             modifier = Modifier
                 .weight(1f)
-                .fillMaxHeight()
-                .background(if (westWon) winTint else SumoColors.CardBg)
                 .clickable(enabled = bout.westRikishiId > 0) { onOpenRikishi(bout.westRikishiId) }
                 .padding(start = 4.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -819,11 +871,11 @@ fun TorikumiBoutRow(
                 modifier = Modifier
                     .width(40.dp)
                     .height(50.dp)
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(TORIKUMI_SHAPE_8)
                     .border(
                         width = if (westWon) 1.3.dp else 0.6.dp,
                         color = if (westWon) SumoColors.Gold else SumoColors.TableBorder,
-                        shape = RoundedCornerShape(8.dp)
+                        shape = TORIKUMI_SHAPE_8
                     ),
                 contentScale = ContentScale.Crop,
                 alignment = Alignment.TopCenter,

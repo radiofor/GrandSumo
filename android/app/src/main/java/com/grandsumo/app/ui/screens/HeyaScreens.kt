@@ -98,15 +98,19 @@ fun HeyaListScreen(
                     modifier = Modifier.fillMaxSize(),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    item { Spacer(Modifier.height(6.dp)) }
+                    item(key = "heya_top", contentType = "spacer") { Spacer(Modifier.height(6.dp)) }
                     if (hasLoaded && list.isEmpty()) {
-                        item {
+                        item(key = "heya_empty", contentType = "empty") {
                             Box(Modifier.fillMaxWidth().padding(36.dp), contentAlignment = Alignment.Center) {
                                 Text("部屋データがありません", fontSize = 13.sp, color = SumoColors.MutedText)
                             }
                         }
                     }
-                    items(heyaRows, key = { row -> row.joinToString("_") { it.heyaId.toString() } }) { rowItems ->
+                    items(
+                        items = heyaRows,
+                        key = { row -> row.first().heyaId },
+                        contentType = { "heya_row_$cols" }
+                    ) { rowItems ->
                         AdaptiveGridRow(
                             rowItems = rowItems,
                             columns = cols,
@@ -162,20 +166,24 @@ fun HeyaDetailScreen(
     onOpenRikishi: (Int) -> Unit
 ) {
     val dataRevision = LocalDataRevision.current
-    var heya by remember(heyaId) { mutableStateOf<HeyaItem?>(null) }
-    var staff by remember(heyaId) { mutableStateOf<List<HeyaStaffItem>>(emptyList()) }
-    var roster by remember(heyaId) { mutableStateOf<List<HeyaRosterItem>>(emptyList()) }
-    var hasLoaded by remember(heyaId) { mutableStateOf(false) }
+    val initialDetail = remember(heyaId, dataRevision) { db.peekHeyaDetail(heyaId) }
+    val initialMeta = remember(heyaId, initialDetail) {
+        initialDetail?.first ?: db.peekAllHeya().firstOrNull { it.heyaId == heyaId }
+    }
+    var heya by remember(heyaId, dataRevision) { mutableStateOf(initialMeta) }
+    var staff by remember(heyaId, dataRevision) { mutableStateOf(initialDetail?.second ?: emptyList()) }
+    var roster by remember(heyaId, dataRevision) { mutableStateOf(initialDetail?.third ?: emptyList()) }
+    var hasLoaded by remember(heyaId, dataRevision) { mutableStateOf(initialDetail != null) }
     var selectedStaff by remember { mutableStateOf<HeyaStaffItem?>(null) }
     var fullscreenPhoto by remember { mutableStateOf<Pair<String, String>?>(null) }
     val listState = rememberLazyListState()
     val nav = LocalSumoNavigator.current
 
     LaunchedEffect(heyaId, dataRevision) {
-        val (h, s, r) = db.getHeyaDetail(heyaId)
-        heya = h
-        staff = s
-        roster = r
+        val detail = db.peekHeyaDetail(heyaId) ?: db.getHeyaDetail(heyaId)
+        heya = detail.first
+        staff = detail.second
+        roster = detail.third
         hasLoaded = true
     }
 

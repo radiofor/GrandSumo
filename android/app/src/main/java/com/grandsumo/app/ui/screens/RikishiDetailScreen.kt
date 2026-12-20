@@ -4,7 +4,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -43,6 +42,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -82,10 +82,19 @@ import com.grandsumo.app.ui.theme.LocalDataRevision
 import com.grandsumo.app.ui.theme.LocalSumoImage
 import com.grandsumo.app.ui.theme.LocalSumoWindowLayout
 import com.grandsumo.app.ui.theme.SumoColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.text.Collator
 import java.util.Locale
 
 private val TOKUIWAZA_SPLIT_REGEX = Regex("[・、,/／\\s　]+")
+private val H2H_SORT_TABS = listOf(0 to "対戦回数順", 1 to "最近対戦順", 2 to "勝ち数順", 3 to "名前順")
+private val BANZUKE_GUIDE_FRACS = floatArrayOf(0.04f, 0.25f, 0.54f, 0.72f, 0.90f)
+private val WEIGHT_GUIDE_FRACS = floatArrayOf(0f, 0.5f, 1f)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -101,26 +110,45 @@ fun RikishiDetailScreen(
     onOpenHeya: (Int) -> Unit
 ) {
     val dataRevision = LocalDataRevision.current
-    var profile by remember(rikishiId) { mutableStateOf<RikishiProfile?>(null) }
-    var profileLoaded by remember(rikishiId) { mutableStateOf(false) }
+    val initialProfile = remember(rikishiId, dataRevision) { db.peekRikishiProfile(rikishiId) }
+    val initialBanzuke = remember(rikishiId, dataRevision) { db.peekRikishiBanzukeHistory(rikishiId) }
+    val initialH2H = remember(rikishiId, dataRevision) { db.peekRikishiH2HSummary(rikishiId) }
+    val initialKimPair = remember(rikishiId, dataRevision) { db.peekRikishiKimariteStatsPair(rikishiId) }
+    val initialMeasure = remember(rikishiId, dataRevision) { db.peekRikishiMeasurements(rikishiId) }
+
+    var profile by remember(rikishiId, dataRevision) { mutableStateOf(initialProfile) }
+    var profileLoaded by remember(rikishiId, dataRevision) { mutableStateOf(initialProfile != null) }
     var selectedTab by rememberSaveable(rikishiId) { mutableIntStateOf(0) }
-    var banzukeHist by remember(rikishiId) { mutableStateOf<List<BanzukeRow>>(emptyList()) }
-    var measurements by remember(rikishiId) { mutableStateOf<List<MeasurementPoint>>(emptyList()) }
-    var h2hList by remember(rikishiId) { mutableStateOf<List<H2HOpponentSummary>>(emptyList()) }
-    var winKimarite by remember(rikishiId) { mutableStateOf<List<KimariteCountStat>>(emptyList()) }
-    var loseKimarite by remember(rikishiId) { mutableStateOf<List<KimariteCountStat>>(emptyList()) }
+    var banzukeHist by remember(rikishiId, dataRevision) { mutableStateOf(initialBanzuke ?: emptyList()) }
+    var measurements by remember(rikishiId, dataRevision) { mutableStateOf(initialMeasure ?: emptyList()) }
+    var h2hList by remember(rikishiId, dataRevision) { mutableStateOf(initialH2H ?: emptyList()) }
+    var winKimarite by remember(rikishiId, dataRevision) { mutableStateOf(initialKimPair?.first ?: emptyList()) }
+    var loseKimarite by remember(rikishiId, dataRevision) { mutableStateOf(initialKimPair?.second ?: emptyList()) }
     var questionnaire by remember(rikishiId) { mutableStateOf<List<QuestionnaireItem>>(emptyList()) }
     var related by remember(rikishiId) { mutableStateOf<List<RelatedRikishiItem>>(emptyList()) }
-    var loadedTabs by remember(rikishiId, dataRevision) { mutableStateOf<Set<Int>>(emptySet()) }
+    var loadedTabs by remember(rikishiId, dataRevision) {
+        mutableStateOf(
+            buildSet {
+                if (initialBanzuke != null) add(1)
+                if (initialH2H != null) add(2)
+                if (initialKimPair != null) add(3)
+                if (initialMeasure != null) add(4)
+            }
+        )
+    }
     var fullscreenPhoto by remember(rikishiId) { mutableStateOf<Pair<String, String>?>(null) }
 
     LaunchedEffect(rikishiId, dataRevision) {
-        val p = db.getRikishiProfile(rikishiId)
+        val p = db.peekRikishiProfile(rikishiId) ?: db.getRikishiProfile(rikishiId)
         profile = p
         profileLoaded = true
         if (p?.nskId != null) {
-            questionnaire = db.getRikishiQuestionnaire(p.nskId)
-            related = db.getRikishiRelated(p.nskId)
+            coroutineScope {
+                val qDef = async { db.getRikishiQuestionnaire(p.nskId) }
+                val rDef = async { db.getRikishiRelated(p.nskId) }
+                questionnaire = qDef.await()
+                related = rDef.await()
+            }
         }
     }
 
@@ -130,8 +158,9 @@ fun RikishiDetailScreen(
                 1 -> banzukeHist = db.getRikishiBanzukeHistory(rikishiId)
                 2 -> h2hList = db.getRikishiH2HSummary(rikishiId)
                 3 -> {
-                    winKimarite = db.getRikishiKimariteStats(rikishiId, true)
-                    loseKimarite = db.getRikishiKimariteStats(rikishiId, false)
+                    val pair = db.getRikishiKimariteStatsPair(rikishiId)
+                    winKimarite = pair.first
+                    loseKimarite = pair.second
                 }
                 4 -> measurements = db.getRikishiMeasurements(rikishiId)
             }
@@ -329,7 +358,8 @@ fun RikishiDetailScreen(
                                 .let { m -> if (!mainPhoto.isNullOrBlank()) m.clickable { fullscreenPhoto = mainPhoto to loadedProfile.shikona } else m },
                             contentScale = ContentScale.Crop,
                             alignment = Alignment.TopCenter,
-                            placeholderText = loadedProfile.shikona
+                            placeholderText = loadedProfile.shikona,
+                            maxDecodePx = 960
                         )
                         Box(
                             modifier = Modifier
@@ -387,7 +417,8 @@ fun RikishiDetailScreen(
                                     .let { m -> if (!mainPhoto.isNullOrBlank()) m.clickable { fullscreenPhoto = mainPhoto to loadedProfile.shikona } else m },
                                 contentScale = ContentScale.Crop,
                                 alignment = Alignment.TopCenter,
-                                placeholderText = loadedProfile.shikona
+                                placeholderText = loadedProfile.shikona,
+                                maxDecodePx = 640
                             )
 
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -504,9 +535,10 @@ private fun ProfileBasicTab(
                 if (!p.realNameSumodb.isNullOrBlank() && p.realNameSumodb != p.realName) {
                     InfoKeyValueRow("本名変遷", p.realNameSumodb)
                 }
-                InfoKeyValueRow("生年月日", formatBirthDateJp(p.birthDateRaw, p.birthDate))
+                val birthLabel = remember(p.birthDateRaw, p.birthDate) { formatBirthDateJp(p.birthDateRaw, p.birthDate) }
+                InfoKeyValueRow("生年月日", birthLabel)
                 InfoKeyValueRow("没年月日", deathDate)
-                val bpKey = extractBirthplaceFilterKey(p.shusshin)
+                val bpKey = remember(p.shusshin) { extractBirthplaceFilterKey(p.shusshin) }
                 InfoKeyValueRow(
                     "出身地",
                     p.shusshin,
@@ -519,43 +551,54 @@ private fun ProfileBasicTab(
                 )
                 InfoKeyValueRow(
                     "所属部屋",
-                    formatHeyaName(p.heyaName),
+                    remember(p.heyaName) { formatHeyaName(p.heyaName) },
                     onClick = when {
                         p.heyaId != null -> { { onOpenHeya(p.heyaId) } }
                         !p.heyaName.isNullOrBlank() -> { { nav.openHeyaByName(p.heyaName) } }
                         else -> null
                     }
                 )
-                InfoKeyValueRow("身長・体重", buildString {
-                    p.heightCm?.let { append(String.format(Locale.US, "%.1fcm", it)) }
-                    if (p.heightCm != null && p.weightKg != null) append(" ／ ")
-                    p.weightKg?.let { append(String.format(Locale.US, "%.1fkg", it)) }
-                }.ifBlank { null })
+                InfoKeyValueRow("身長・体重", remember(p.heightCm, p.weightKg) {
+                    buildString {
+                        p.heightCm?.let { append(String.format(Locale.US, "%.1fcm", it)) }
+                        if (p.heightCm != null && p.weightKg != null) append(" ／ ")
+                        p.weightKg?.let { append(String.format(Locale.US, "%.1fkg", it)) }
+                    }.ifBlank { null }
+                })
                 if (tokuiTokens.isNotEmpty()) {
-                    ProfileActionChipRow(
-                        label = "得意技",
-                        chips = tokuiTokens.map { tok ->
-                            val hasKim = db.resolveKimariteIdxSync(tok) != null
+                    val tokuiChips = remember(tokuiTokens, nav) {
+                        tokuiTokens.map { tok ->
+                            val hasKim = db.peekKimariteIdxSync(tok) != null
                             Triple(tok, false, if (hasKim) ({ nav.openKimariteByName(tok) }) else null)
                         }
-                    )
+                    }
+                    ProfileActionChipRow(label = "得意技", chips = tokuiChips)
                 }
                 InfoKeyValueRow("改名歴", p.shikonaHistory ?: p.shikonaHistorySumodb)
                 InfoKeyValueRow("年寄名跡", p.toshiyoriHistory)
             }
 
-            item { SectionBanner("昇進・番付履歴", "場所タップで番付へ") }
-            item {
+            item(key = "sec_promo", contentType = "banner") { SectionBanner("昇進・番付履歴", "場所タップで番付へ") }
+            item(key = "card_promo", contentType = "info_card") {
+                val promoBids = remember(p.id, p.debutBasho, p.debutRaw, p.shinJuryoRaw, p.shinNyumakuRaw, p.shinSanyakuRaw, p.ozekiPromoRaw, p.yokozunaPromoRaw, p.intaiBasho, p.intaiRaw) {
+                    listOf(
+                        p.debutBasho?.ifBlank { null } ?: parseJapaneseBashoId(p.debutRaw),
+                        parseJapaneseBashoId(p.shinJuryoRaw),
+                        parseJapaneseBashoId(p.shinNyumakuRaw),
+                        parseJapaneseBashoId(p.shinSanyakuRaw),
+                        parseJapaneseBashoId(p.ozekiPromoRaw),
+                        parseJapaneseBashoId(p.yokozunaPromoRaw),
+                        p.intaiBasho?.ifBlank { null } ?: parseJapaneseBashoId(p.intaiRaw)
+                    )
+                }
                 InfoKeyValueRow("最高位", p.highestRankSumodb ?: p.highestRank)
-                val debutBid = p.debutBasho?.ifBlank { null } ?: parseJapaneseBashoId(p.debutRaw)
-                InfoKeyValueRow("初土俵", p.debutRaw ?: p.debutBasho?.let(::formatBashoIdJp), onClick = debutBid?.let { bid -> { onOpenBanzuke(bid) } })
-                InfoKeyValueRow("新十両", p.shinJuryoRaw, onClick = parseJapaneseBashoId(p.shinJuryoRaw)?.let { bid -> { onOpenBanzuke(bid) } })
-                InfoKeyValueRow("新入幕", p.shinNyumakuRaw, onClick = parseJapaneseBashoId(p.shinNyumakuRaw)?.let { bid -> { onOpenBanzuke(bid) } })
-                InfoKeyValueRow("新三役", p.shinSanyakuRaw, onClick = parseJapaneseBashoId(p.shinSanyakuRaw)?.let { bid -> { onOpenBanzuke(bid) } })
-                InfoKeyValueRow("大関昇進", p.ozekiPromoRaw, onClick = parseJapaneseBashoId(p.ozekiPromoRaw)?.let { bid -> { onOpenBanzuke(bid) } })
-                InfoKeyValueRow("横綱昇進", p.yokozunaPromoRaw, onClick = parseJapaneseBashoId(p.yokozunaPromoRaw)?.let { bid -> { onOpenBanzuke(bid) } })
-                val intaiBid = p.intaiBasho?.ifBlank { null } ?: parseJapaneseBashoId(p.intaiRaw)
-                InfoKeyValueRow("引退・最終", p.intaiRaw ?: p.intaiBasho?.let(::formatBashoIdJp), onClick = intaiBid?.let { bid -> { onOpenBanzuke(bid) } })
+                InfoKeyValueRow("初土俵", p.debutRaw ?: p.debutBasho?.let(::formatBashoIdJp), onClick = promoBids[0]?.let { bid -> { onOpenBanzuke(bid) } })
+                InfoKeyValueRow("新十両", p.shinJuryoRaw, onClick = promoBids[1]?.let { bid -> { onOpenBanzuke(bid) } })
+                InfoKeyValueRow("新入幕", p.shinNyumakuRaw, onClick = promoBids[2]?.let { bid -> { onOpenBanzuke(bid) } })
+                InfoKeyValueRow("新三役", p.shinSanyakuRaw, onClick = promoBids[3]?.let { bid -> { onOpenBanzuke(bid) } })
+                InfoKeyValueRow("大関昇進", p.ozekiPromoRaw, onClick = promoBids[4]?.let { bid -> { onOpenBanzuke(bid) } })
+                InfoKeyValueRow("横綱昇進", p.yokozunaPromoRaw, onClick = promoBids[5]?.let { bid -> { onOpenBanzuke(bid) } })
+                InfoKeyValueRow("引退・最終", p.intaiRaw ?: p.intaiBasho?.let(::formatBashoIdJp), onClick = promoBids[6]?.let { bid -> { onOpenBanzuke(bid) } })
             }
 
             item { SectionBanner("生涯成績・各賞") }
@@ -614,7 +657,8 @@ private fun ProfileBasicTab(
                                 .height(200.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .clickable { onOpenImage(p.sumodbPhotoLocalPath, "${p.shikona}（歴史写真）") },
-                            contentScale = ContentScale.Fit
+                            contentScale = ContentScale.Fit,
+                            maxDecodePx = 640
                         )
                     }
                 }
@@ -755,40 +799,46 @@ private fun ProfileBanzukeTab(
                                     Text("十両", fontSize = 8.5.sp, color = SumoColors.MutedText)
                                     Text("幕下", fontSize = 8.5.sp, color = SumoColors.MutedText)
                                 }
-                                Canvas(modifier = Modifier.weight(1f).height(124.dp)) {
-                                    val padY = 6.dp.toPx()
-                                    val plotH = (size.height - padY * 2f).coerceAtLeast(1f)
-                                    // Horizontal division guide lines (横綱/三役/前頭/十両/幕下)
-                                    listOf(0.04f, 0.25f, 0.54f, 0.72f, 0.90f).forEachIndexed { i, frac ->
-                                        val gy = padY + frac * plotH
-                                        drawLine(
-                                            color = if (i == 0) SumoColors.Gold.copy(alpha = 0.45f) else SumoColors.TableBorder,
-                                            start = Offset(0f, gy),
-                                            end = Offset(size.width, gy),
-                                            strokeWidth = if (i == 2) 1.2.dp.toPx() else 0.7.dp.toPx()
-                                        )
-                                    }
-                                    val stepX = size.width / (chronoRows.size - 1).coerceAtLeast(1)
-                                    val path = Path()
-                                    var minY = Float.MAX_VALUE
-                                    var peakOffset = Offset.Zero
-                                    chronoRows.forEachIndexed { idx, row ->
-                                        val x = idx * stepX
-                                        val y = padY + banzukeRowNormalizedY(row) * plotH
-                                        if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
-                                        if (y < minY) {
-                                            minY = y
-                                            peakOffset = Offset(x, y)
+                                Spacer(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(124.dp)
+                                        .drawWithCache {
+                                            val padY = 6.dp.toPx()
+                                            val plotH = (size.height - padY * 2f).coerceAtLeast(1f)
+                                            val stepX = size.width / (chronoRows.size - 1).coerceAtLeast(1)
+                                            val path = Path()
+                                            var minY = Float.MAX_VALUE
+                                            var peakOffset = Offset.Zero
+                                            chronoRows.forEachIndexed { idx, row ->
+                                                val x = idx * stepX
+                                                val y = padY + banzukeRowNormalizedY(row) * plotH
+                                                if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                                                if (y < minY) {
+                                                    minY = y
+                                                    peakOffset = Offset(x, y)
+                                                }
+                                            }
+                                            val lineStroke = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                                            val thinW = 0.7.dp.toPx()
+                                            val midW = 1.2.dp.toPx()
+                                            val dotR = 3.5.dp.toPx()
+                                            val goldGuide = SumoColors.Gold.copy(alpha = 0.45f)
+                                            onDrawBehind {
+                                                for (i in BANZUKE_GUIDE_FRACS.indices) {
+                                                    val gy = padY + BANZUKE_GUIDE_FRACS[i] * plotH
+                                                    drawLine(
+                                                        color = if (i == 0) goldGuide else SumoColors.TableBorder,
+                                                        start = Offset(0f, gy),
+                                                        end = Offset(size.width, gy),
+                                                        strokeWidth = if (i == 2) midW else thinW
+                                                    )
+                                                }
+                                                drawPath(path = path, color = SumoColors.Indigo, style = lineStroke)
+                                                drawCircle(color = SumoColors.Gold, radius = dotR, center = peakOffset)
+                                            }
                                         }
-                                    }
-                                    drawPath(
-                                        path = path,
-                                        color = SumoColors.Indigo,
-                                        style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                                    )
-                                    // Peak rank golden dot
-                                    drawCircle(color = SumoColors.Gold, radius = 3.5.dp.toPx(), center = peakOffset)
-                                }
+                                )
                             }
                         }
                     }
@@ -939,39 +989,44 @@ private fun ProfileMeasurementsTab(
                                 color = SumoColors.Heading
                             )
                             Spacer(Modifier.height(8.dp))
-                            Canvas(modifier = Modifier.fillMaxWidth().height(136.dp)) {
-                                val padY = 10.dp.toPx()
-                                val plotH = (size.height - padY * 2f).coerceAtLeast(1f)
-                                // Subtle horizontal gridlines
-                                listOf(0f, 0.5f, 1f).forEach { frac ->
-                                    val gy = padY + frac * plotH
-                                    drawLine(SumoColors.TableBorder, Offset(0f, gy), Offset(size.width, gy), 0.8.dp.toPx())
-                                }
-                                val span = maxW - minW
-                                val stepX = size.width / (weights.size - 1).coerceAtLeast(1)
-                                val path = Path()
-                                var peakPos = Offset.Zero
-                                var peakVal = Double.NEGATIVE_INFINITY
-                                weights.forEachIndexed { idx, (_, w) ->
-                                    val x = idx * stepX
-                                    val y = if (span <= 0.01) {
-                                        size.height / 2f
-                                    } else {
-                                        padY + (1f - ((w - minW) / span).toFloat()) * plotH
+                            Spacer(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(136.dp)
+                                    .drawWithCache {
+                                        val padY = 10.dp.toPx()
+                                        val plotH = (size.height - padY * 2f).coerceAtLeast(1f)
+                                        val span = maxW - minW
+                                        val stepX = size.width / (weights.size - 1).coerceAtLeast(1)
+                                        val path = Path()
+                                        var peakPos = Offset.Zero
+                                        var peakVal = Double.NEGATIVE_INFINITY
+                                        weights.forEachIndexed { idx, (_, w) ->
+                                            val x = idx * stepX
+                                            val y = if (span <= 0.01) {
+                                                size.height / 2f
+                                            } else {
+                                                padY + (1f - ((w - minW) / span).toFloat()) * plotH
+                                            }
+                                            if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                                            if (w > peakVal) {
+                                                peakVal = w
+                                                peakPos = Offset(x, y)
+                                            }
+                                        }
+                                        val gridW = 0.8.dp.toPx()
+                                        val lineStroke = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                                        val dotR = 3.8.dp.toPx()
+                                        onDrawBehind {
+                                            for (frac in WEIGHT_GUIDE_FRACS) {
+                                                val gy = padY + frac * plotH
+                                                drawLine(SumoColors.TableBorder, Offset(0f, gy), Offset(size.width, gy), gridW)
+                                            }
+                                            drawPath(path = path, color = SumoColors.Indigo, style = lineStroke)
+                                            drawCircle(color = SumoColors.Gold, radius = dotR, center = peakPos)
+                                        }
                                     }
-                                    if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
-                                    if (w > peakVal) {
-                                        peakVal = w
-                                        peakPos = Offset(x, y)
-                                    }
-                                }
-                                drawPath(
-                                    path = path,
-                                    color = SumoColors.Indigo,
-                                    style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                                )
-                                drawCircle(color = SumoColors.Gold, radius = 3.8.dp.toPx(), center = peakPos)
-                            }
+                            )
                             Spacer(Modifier.height(4.dp))
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text(formatBashoIdJp(weights.first().first), fontSize = 10.sp, color = SumoColors.MutedText)
@@ -1036,38 +1091,44 @@ private fun ProfileH2HTab(
         Triple(w, l, e)
     }
 
-    val filtered = remember(list, query, sortMode) {
-        val q = query.trim()
-        val qNoSuffix = q.removeSuffix("部屋")
-        val base = if (q.isEmpty()) list else list.filter {
-            it.opponentShikona.contains(q, ignoreCase = true) ||
-                (it.opponentKana?.contains(q, ignoreCase = true) == true) ||
-                (it.opponentHighestRank?.contains(q, ignoreCase = true) == true) ||
-                (it.opponentHeyaName?.contains(qNoSuffix, ignoreCase = true) == true) ||
-                (formatHeyaName(it.opponentHeyaName)?.contains(q, ignoreCase = true) == true)
-        }
-        when (sortMode) {
-            1 -> base.sortedByDescending { it.lastBashoId }
-            2 -> base.sortedWith(compareByDescending<H2HOpponentSummary> { it.wins }.thenByDescending { it.totalBouts })
-            3 -> {
-                val collator = java.text.Collator.getInstance(Locale.JAPAN)
-                base.sortedWith(
-                    Comparator<H2HOpponentSummary> { a, b ->
-                        val keyA = a.opponentKana?.takeIf { it.isNotBlank() } ?: a.opponentShikona
-                        val keyB = b.opponentKana?.takeIf { it.isNotBlank() } ?: b.opponentShikona
-                        val c = collator.compare(keyA, keyB)
-                        if (c != 0) c else collator.compare(a.opponentShikona, b.opponentShikona)
-                    }
-                )
+    // Debounced off-main-thread filtering & Japanese Collator sorting (zero typing/sort jank on 300+ opponents)
+    var filtered by remember(list) { mutableStateOf(list) }
+    LaunchedEffect(list, query, sortMode) {
+        if (query.isNotBlank()) delay(100)
+        val computed = withContext(Dispatchers.Default) {
+            val q = query.trim()
+            val qNoSuffix = q.removeSuffix("部屋")
+            val base = if (q.isEmpty()) list else list.filter {
+                it.opponentShikona.contains(q, ignoreCase = true) ||
+                    (it.opponentKana?.contains(q, ignoreCase = true) == true) ||
+                    (it.opponentHighestRank?.contains(q, ignoreCase = true) == true) ||
+                    (it.opponentHeyaName?.contains(qNoSuffix, ignoreCase = true) == true) ||
+                    (formatHeyaName(it.opponentHeyaName)?.contains(q, ignoreCase = true) == true)
             }
-            else -> base
+            when (sortMode) {
+                1 -> base.sortedByDescending { it.lastBashoId }
+                2 -> base.sortedWith(compareByDescending<H2HOpponentSummary> { it.wins }.thenByDescending { it.totalBouts })
+                3 -> {
+                    val collator = Collator.getInstance(Locale.JAPAN)
+                    base.sortedWith(
+                        Comparator<H2HOpponentSummary> { a, b ->
+                            val keyA = a.opponentKana?.takeIf { it.isNotBlank() } ?: a.opponentShikona
+                            val keyB = b.opponentKana?.takeIf { it.isNotBlank() } ?: b.opponentShikona
+                            val c = collator.compare(keyA, keyB)
+                            if (c != 0) c else collator.compare(a.opponentShikona, b.opponentShikona)
+                        }
+                    )
+                }
+                else -> base
+            }
         }
+        filtered = computed
     }
 
     val listState = rememberLazyListState()
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            item {
+            item(key = "h2h_ctrl", contentType = "h2h_ctrl") {
                 SectionBanner(
                     if (loaded) "対戦相手別成績（全${list.size}名）" else "対戦相手別成績",
                     if (loaded && list.isNotEmpty()) "勝越${winOpps}・負越${loseOpps}・五分${evenOpps}" else "タップで全取組表示"
@@ -1081,7 +1142,7 @@ private fun ProfileH2HTab(
                         .padding(horizontal = 12.dp, vertical = 4.dp)
                 )
                 SegmentedTabGrid(
-                    items = listOf(0 to "対戦回数順", 1 to "最近対戦順", 2 to "勝ち数順", 3 to "名前順"),
+                    items = H2H_SORT_TABS,
                     selected = sortMode,
                     columnsPerRow = 4,
                     useGoldActive = true,
@@ -1307,7 +1368,7 @@ private fun KimariteStatBarRow(
     onClick: () -> Unit
 ) {
     val nav = LocalSumoNavigator.current
-    val hasEncyclopedia = remember(name) { db.resolveKimariteIdxSync(name) != null }
+    val hasEncyclopedia = remember(name) { db.peekKimariteIdxSync(name) != null }
     val pct = (count * 100.0 / totalCount)
     Row(
         modifier = Modifier

@@ -45,6 +45,8 @@ import kotlinx.coroutines.withContext
  * Clean zero-config launch splash. Automatically unpacks bundled offline DB (~1.5s)
  * and enters the app with a retry path if initialization fails.
  */
+private val SPLASH_BG_BRUSH = Brush.verticalGradient(listOf(SumoColors.Indigo, Color(0xFF0E172B)))
+
 @Composable
 fun LaunchSplashScreen(
     syncEngine: SyncEngine,
@@ -73,7 +75,7 @@ fun LaunchSplashScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Brush.verticalGradient(listOf(SumoColors.Indigo, Color(0xFF0E172B)))),
+            .background(SPLASH_BG_BRUSH),
         contentAlignment = Alignment.Center
     ) {
         Column(
