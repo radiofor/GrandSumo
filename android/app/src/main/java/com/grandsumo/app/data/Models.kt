@@ -1,0 +1,537 @@
+package com.grandsumo.app.data
+
+data class BashoItem(
+    val bashoId: String,
+    val year: Int,
+    val month: Int,
+    val nameJp: String,
+    val sumodbLabel: String?,
+    val venueJp: String?,
+    val venueEn: String?,
+    val dateRangeJp: String?,
+    val startDate: String?,
+    val endDate: String?,
+    val torikumiPdfsJson: String?
+)
+
+data class BanzukeRow(
+    val bashoId: String,
+    val rikishiId: Int,
+    val divisionCode: Int,
+    val side: String,
+    val rankName: String,
+    val fullRankName: String,
+    val rankShortJp: String?,
+    val rankOrder: Int,
+    val rankValue: Int,
+    val shikona: String,
+    val shikonaKana: String?,
+    val prefName: String?,
+    val shusshin: String? = null,
+    val heyaNameAtBasho: String?,
+    val heightCm: Double?,
+    val weightKg: Double?,
+    val recordRaw: String?,
+    val wins: Int?,
+    val losses: Int?,
+    val absences: Int?,
+    val hoshiStr: String?,
+    val isNewHighestRank: Boolean,
+    val isDivisionDebut: Boolean,
+    val isRetiredAtBasho: Boolean,
+    val awardMarks: String?,
+    val prevRankJp: String?,
+    val prevRecordRaw: String?,
+    val rankMovement: String?,
+    val rankDelta: Int?,
+    val thumbLocalPath: String? = null
+)
+
+data class BanzukePair(
+    val rankOrder: Int,
+    val rankLabel: String,
+    val east: BanzukeRow?,
+    val west: BanzukeRow?
+)
+
+data class BashoKaimeiItem(
+    val rankJp: String?,
+    val rikishiId: Int?,
+    val newShikona: String,
+    val kana: String?,
+    val oldShikona: String?,
+    val heyaName: String? = null,
+    val shusshin: String? = null,
+    val highestRank: String? = null,
+    val thumbLocalPath: String? = null
+)
+
+data class BashoShindeshiItem(
+    val rikishiId: Int?,
+    val shikona: String,
+    val kana: String?,
+    val heyaName: String?,
+    val shusshin: String?,
+    val birthDateRaw: String?,
+    val highestRank: String? = null,
+    val thumbLocalPath: String? = null
+)
+
+data class BashoIntaiItem(
+    val rankJp: String?,
+    val rikishiId: Int?,
+    val shikona: String,
+    val kana: String?,
+    val heyaName: String?,
+    val shusshin: String?,
+    val highestRank: String?,
+    val debutRaw: String? = null,
+    val careerWins: Int? = null,
+    val careerLosses: Int? = null,
+    val thumbLocalPath: String? = null
+)
+
+data class BashoEvents(
+    val kaimei: List<BashoKaimeiItem>,
+    val shindeshi: List<BashoShindeshiItem>,
+    val intai: List<BashoIntaiItem>
+)
+
+data class TorikumiBout(
+    val id: Long,
+    val bashoId: String,
+    val divisionCode: Int,
+    val day: Int,
+    val boutDate: String?,
+    val isPlayoff: Boolean,
+    val boutOrder: Int,
+    val eastRikishiId: Int,
+    val eastRank: String?,
+    val eastShikona: String,
+    val eastRecordRaw: String?,
+    val westRikishiId: Int,
+    val westRank: String?,
+    val westShikona: String,
+    val westRecordRaw: String?,
+    val winnerSide: String?,
+    val winnerRikishiId: Int?,
+    val isFusensho: Boolean,
+    val kimariteId: Int?,
+    val kimariteName: String?,
+    val youtubeUrl: String?,
+    val eastThumbPath: String? = null,
+    val westThumbPath: String? = null
+)
+
+data class YushoRaceEntry(
+    val rikishiId: Int,
+    val side: String,
+    val rankShortJp: String,
+    val shikona: String,
+    val wins: Int,
+    val losses: Int,
+    val hoshiUntilDay: String
+)
+
+data class RikishiSummary(
+    val id: Int,
+    val nskId: Int?,
+    val sumodbId: Int?,
+    val shikona: String,
+    val shikonaKana: String?,
+    val shikonaEn: String?,
+    val isRetired: Boolean,
+    val currentRank: String?,
+    val highestRank: String?,
+    val heyaName: String?,
+    val shusshin: String?,
+    val university: String?,
+    val thumbLocalPath: String?,
+    val photoLocalPath: String?,
+    val sumodbPhotoLocalPath: String?,
+    val careerWins: Int?,
+    val makuuchiWins: Int?,
+    val yushoMakuuchi: Int?
+)
+
+data class SearchFilterOptions(
+    val heyas: List<String>,
+    val birthplaces: List<String>,
+    val universities: List<String>
+)
+
+data class SearchRikishiPage(
+    val items: List<RikishiSummary>,
+    val totalCount: Int
+)
+
+data class RikishiProfile(
+    val id: Int,
+    val nskId: Int?,
+    val sumodbId: Int?,
+    val sumoApiId: Int?,
+    val isRetired: Boolean,
+    val shikona: String,
+    val shikonaKana: String?,
+    val shikonaEn: String?,
+    val currentRank: String?,
+    val currentRankEn: String?,
+    val realName: String?,
+    val realNameSumodb: String?,
+    val shikonaHistory: String?,
+    val shikonaHistorySumodb: String?,
+    val toshiyoriHistory: String?,
+    val university: String?,
+    val heyaId: Int?,
+    val heyaName: String?,
+    val heyaEn: String?,
+    val birthDateRaw: String?,
+    val birthDate: String?,
+    val shusshin: String?,
+    val shusshinEn: String?,
+    val heightCm: Double?,
+    val weightKg: Double?,
+    val tokuiwaza: String?,
+    val debutRaw: String?,
+    val debutBasho: String?,
+    val shinJuryoRaw: String?,
+    val shinNyumakuRaw: String?,
+    val shinSanyakuRaw: String?,
+    val ozekiPromoRaw: String?,
+    val yokozunaPromoRaw: String?,
+    val highestRank: String?,
+    val highestRankSumodb: String?,
+    val intaiRaw: String?,
+    val intaiBasho: String?,
+    val photoLocalPath: String?,
+    val thumbLocalPath: String?,
+    val sumodbPhotoLocalPath: String?,
+    val tegataLocalPath: String?,
+    val careerRecordRaw: String?,
+    val careerWins: Int?,
+    val careerLosses: Int?,
+    val careerAbsences: Int?,
+    val careerBashoCount: Int?,
+    val makuuchiRecordRaw: String?,
+    val makuuchiWins: Int?,
+    val makuuchiLosses: Int?,
+    val makuuchiAbsences: Int?,
+    val makuuchiBashoCount: Int?,
+    val yushoMakuuchi: Int?,
+    val yushoJuryo: Int?,
+    val yushoMakushita: Int?,
+    val yushoSandanme: Int?,
+    val yushoJonidan: Int?,
+    val yushoJonokuchi: Int?,
+    val junYushoMakuuchi: Int?,
+    val shukunCount: Int?,
+    val kantoCount: Int?,
+    val ginoCount: Int?,
+    val kinboshiCount: Int?,
+    val sumodbCareerBreakdownJson: String?,
+    val sumodbExtraFieldsJson: String?,
+    val youtubeVideosJson: String?
+)
+
+data class MeasurementPoint(
+    val bashoId: String,
+    val heightCm: Double?,
+    val weightKg: Double?
+)
+
+data class ShikonaChangeItem(
+    val bashoId: String,
+    val shikonaJp: String?,
+    val shikonaKana: String?,
+    val shikonaEn: String?,
+    val oldShikonaJp: String?
+)
+
+data class QuestionnaireItem(
+    val sortOrder: Int,
+    val question: String,
+    val answer: String
+)
+
+data class RelatedRikishiItem(
+    val relationType: String,
+    val sectionTitle: String,
+    val targetNskId: Int,
+    val targetRikishiId: Int?,
+    val targetRank: String?,
+    val targetShikona: String,
+    val targetInfo: String?
+)
+
+data class H2HOpponentSummary(
+    val opponentId: Int,
+    val opponentShikona: String,
+    val opponentHighestRank: String?,
+    val opponentHeyaName: String? = null,
+    val opponentThumbPath: String? = null,
+    val wins: Int,
+    val losses: Int,
+    val totalBouts: Int,
+    val lastBashoId: String
+)
+
+data class H2HRecord(
+    val winsFirst: Int,
+    val winsSecond: Int
+) {
+    val total: Int get() = winsFirst + winsSecond
+}
+
+data class RikishiBashoBoutRow(
+    val id: Long,
+    val bashoId: String,
+    val divisionCode: Int,
+    val day: Int,
+    val boutDate: String?,
+    val isPlayoff: Boolean,
+    val mySide: String,
+    val myRank: String?,
+    val myResultMark: Char,
+    val didWin: Boolean?,
+    val isFusensho: Boolean,
+    val kimariteName: String?,
+    val opponentId: Int,
+    val opponentRank: String?,
+    val opponentShikona: String,
+    val opponentRecordRaw: String?,
+    val youtubeUrl: String?,
+    val h2hWins: Int,
+    val h2hLosses: Int,
+    val opponentThumbPath: String? = null
+)
+
+data class RikishiKimariteBoutRow(
+    val id: Long,
+    val bashoId: String,
+    val divisionCode: Int,
+    val day: Int,
+    val boutDate: String?,
+    val isPlayoff: Boolean,
+    val myRank: String?,
+    val myShikona: String,
+    val myResultMark: Char,
+    val opponentId: Int,
+    val opponentRank: String?,
+    val opponentShikona: String,
+    val kimariteName: String,
+    val youtubeUrl: String?,
+    val opponentThumbPath: String? = null
+)
+
+data class RikishiRankTierEntry(
+    val summary: RikishiSummary,
+    val bestRankLabel: String?,
+    val debutBasho: String?,
+    val intaiBasho: String?,
+    val careerBashoCount: Int?,
+    val makuuchiBashoCount: Int?,
+    val sanshoTotal: Int?,
+    val kinboshiCount: Int?,
+    val junYushoMakuuchi: Int?
+)
+
+data class KimariteCountStat(
+    val kimariteName: String,
+    val kimariteId: Int?,
+    val count: Int
+)
+
+data class HeyaItem(
+    val heyaId: Int,
+    val name: String,
+    val shortName: String,
+    val postalCode: String?,
+    val address: String?,
+    val areaGroup: String?,
+    val activeRikishiCount: Int,
+    val staffCount: Int
+)
+
+data class HeyaStaffItem(
+    val id: Int,
+    val role: String,
+    val roleJp: String,
+    val name: String,
+    val nameKana: String?,
+    val titleGrade: String?,
+    val realName: String?,
+    val birthDateRaw: String?,
+    val shusshin: String?,
+    val debutRaw: String?,
+    val hiredDateRaw: String?,
+    val nameHistory: String?,
+    val photoLocalPath: String?,
+    val formerShikona: String?,
+    val formerHighestRank: String?,
+    val careerRecordRaw: String?,
+    val linkedRikishiId: Int?
+)
+
+data class HeyaRosterItem(
+    val nskId: Int,
+    val rikishiId: Int?,
+    val division: String,
+    val rankName: String,
+    val shikona: String,
+    val shikonaKana: String?,
+    val thumbLocalPath: String?
+)
+
+data class KimariteItem(
+    val sekitorikunIdx: Int,
+    val detailId: Int?,
+    val torikumiKimariteId: Int?,
+    val entryType: String,
+    val categoryCode: Int,
+    val categoryJp: String,
+    val name: String,
+    val kana: String,
+    val romaji: String?,
+    val descriptionJp: String?,
+    val rankPosition: Int?,
+    val officialCount: Int?,
+    val officialRatioPct: Double?,
+    val photoLocalPath: String?,
+    val thumbLocalPath: String?,
+    val illustTextLocalPath: String?,
+    val illustActionLocalPath: String?
+)
+
+data class KimariteLeaderItem(
+    val sortOrder: Int,
+    val rankLabel: String?,
+    val shikona: String,
+    val intaiNote: String?,
+    val winCount: Int,
+    val rikishiId: Int?,
+    val heyaName: String? = null,
+    val shusshin: String? = null,
+    val thumbLocalPath: String? = null
+)
+
+data class KimariteRareItem(
+    val boutDateRaw: String,
+    val bashoId: String?,
+    val day: Int?,
+    val rankAtBout: String?,
+    val shikonaAtBout: String,
+    val currentShikona: String?,
+    val rikishiId: Int?
+)
+
+data class RekidaiItem(
+    val profileId: Int,
+    val roleType: String,
+    val listOrder: Int,
+    val generation: Int?,
+    val generationLabel: String?,
+    val eraGroup: String?,
+    val shikona: String,
+    val shikonaKana: String?,
+    val realName: String?,
+    val heyaName: String?,
+    val tenureRaw: String?,
+    val birthDateRaw: String?,
+    val shusshin: String?,
+    val heightCm: Double?,
+    val weightKg: Double?,
+    val tokuiwaza: String?,
+    val thumbLocalPath: String?,
+    val photoLocalPath: String?,
+    val yushoMakuuchi: Int?,
+    val careerRecordRaw: String?,
+    val makuuchiRecordRaw: String?,
+    val debutRaw: String?,
+    val intaiRaw: String?,
+    val linkedRikishiId: Int?
+)
+
+data class AllTimeYushoRow(
+    val bashoId: String,
+    val bashoLabel: String,
+    val divisionCode: Int,
+    val divisionName: String,
+    val rikishiId: Int?,
+    val rankJp: String?,
+    val shikona: String,
+    val countNote: String?,
+    val recordRaw: String?,
+    val hasPlayoff: Boolean,
+    val heyaName: String? = null,
+    val shusshin: String? = null,
+    val thumbLocalPath: String? = null
+)
+
+data class AllTimeSanshoRow(
+    val bashoId: String,
+    val bashoLabel: String,
+    val awardName: String,
+    val rikishiId: Int?,
+    val rankJp: String?,
+    val shikona: String,
+    val countNote: String?,
+    val heyaName: String? = null
+)
+
+data class HomeSanyakuItem(
+    val rikishiId: Int,
+    val rankShortJp: String,
+    val shikona: String,
+    val recordRaw: String?,
+    val thumbLocalPath: String?
+)
+
+data class HomeBashoDigest(
+    val basho: BashoItem,
+    val makuuchiChampion: AllTimeYushoRow?,
+    val championThumbPath: String?,
+    val sanshoWinners: List<AllTimeSanshoRow>,
+    val sanyakuList: List<HomeSanyakuItem>
+)
+
+data class DbOverviewStats(
+    val dbSizeMb: Double,
+    val imageFileCount: Int,
+    val latestBashoId: String?,
+    val totalBasho: Int,
+    val totalRikishi: Int,
+    val totalBanzuke: Int,
+    val totalTorikumi: Int,
+    val lastPatchId: String?,
+    val lastLiveSyncAt: String?
+)
+
+data class SyncProgress(
+    val busy: Boolean = false,
+    val message: String = "",
+    val fraction: Float? = null,
+    val error: String? = null
+)
+
+data class LiveRefreshResult(
+    val bashoId: String,
+    val dayParam: Int,
+    val upsertedCount: Int,
+    val message: String
+)
+
+object DivisionNames {
+    val ALL = listOf(
+        1 to "幕内",
+        2 to "十両",
+        3 to "幕下",
+        4 to "三段目",
+        5 to "序二段",
+        6 to "序ノ口",
+        7 to "前相撲",
+        8 to "番付外"
+    )
+    val TORIKUMI_DIVS = ALL.take(6)
+
+    fun nameOf(code: Int): String = ALL.firstOrNull { it.first == code }?.second ?: "その他"
+}

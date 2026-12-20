@@ -1,0 +1,38 @@
+# Local databases, raw scrapes, and release binary bundles (hosted on GitHub Releases `data-latest`, NOT Git history)
+/data/
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
+*.db.gz
+*.db.bin
+
+# Bundled Android offline assets (regenerated locally before building APK)
+android/app/src/main/assets/sumo_release.db
+android/app/src/main/assets/sumo_release.db.bin
+android/app/src/main/assets/images_pack.zip
+
+# Android & Gradle build outputs
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+.idea/
+android/.idea/
+android/*.iml
+android/app/*.iml
+*.apk
+*.aab
+*.keystore
+*.jks
+
+# Python caches
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# OS / IDE clutter
+.DS_Store
+Thumbs.db
+.vscode/

@@ -1,0 +1,79 @@
+name: Update GrandSumo Data & Publish Patch
+
+on:
+  schedule:
+    # Runs daily at 12:30 UTC (21:30 JST / 20:30 CST, right after daily torikumi concludes)
+    - cron: '30 12 * * *'
+  workflow_dispatch:
+    inputs:
+      basho_id:
+        description: 'Target basho YYYYMM (leave empty to auto-detect latest)'
+        required: false
+        default: ''
+      force_patch:
+        description: 'Force export patch even if no new data changed'
+        required: false
+        type: boolean
+        default: false
+      rebuild_base:
+        description: 'Also re-compress and upload sumo_release.db.gz base package'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  update-and-publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Download latest base DB & manifest from Release (data-latest)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p data/release/patches
+          gh release download data-latest -p "sumo_release.db.gz" -p "manifest.json" -D data/release
+          gunzip -kf data/release/sumo_release.db.gz
+
+      - name: Run incremental update & export grandsumo_patch_v1
+        run: |
+          ARGS="--release-dir data/release"
+          if [ -n "${{ github.event.inputs.basho_id }}" ]; then
+            ARGS="$ARGS --basho ${{ github.event.inputs.basho_id }}"
+          fi
+          if [ "${{ github.event.inputs.force_patch }}" = "true" ]; then
+            ARGS="$ARGS --force"
+          fi
+          # Auto-rebuild base DB every Sunday (day 7) or on explicit manual dispatch
+          DOW=$(date -u +%u)
+          if [ "${{ github.event.inputs.rebuild_base }}" = "true" ] || [ "$DOW" = "7" ]; then
+            ARGS="$ARGS --rebuild-base --include-heya"
+          fi
+          python3 scraper/cloud_update.py $ARGS
+
+      - name: Upload updated manifest & patches to GitHub Release (data-latest)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          shopt -s nullglob
+          PATCH_FILES=(data/release/patches/*.json.gz)
+          if [ ${#PATCH_FILES[@]} -gt 0 ]; then
+            gh release upload data-latest data/release/manifest.json "${PATCH_FILES[@]}" --clobber
+          else
+            gh release upload data-latest data/release/manifest.json --clobber
+          fi
+          DOW=$(date -u +%u)
+          if [ "${{ github.event.inputs.rebuild_base }}" = "true" ] || [ "$DOW" = "7" ]; then
+            if [ -f data/release/sumo_release.db.gz ]; then
+              gh release upload data-latest data/release/sumo_release.db.gz --clobber
+            fi
+          fi

@@ -1,0 +1,582 @@
+package com.grandsumo.app.ui.theme
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+enum class SumoRankTier {
+    YOKOZUNA,
+    OZEKI,
+    SEKIWAKE,
+    KOMUSUBI,
+    MAEGASHIRA,
+    JURYO,
+    MAKUSHITA,
+    SANDANME,
+    JONIDAN,
+    JONOKUCHI,
+    MAEZUMO,
+    BANZUKEGAI
+}
+
+data class RankTierStyle(
+    val tier: SumoRankTier,
+    val cardBgTop: Color,
+    val cardBgBottom: Color,
+    val cardBorderColor: Color,
+    val cardBorderWidth: Dp,
+    val spineBgTop: Color,
+    val spineBgBottom: Color,
+    val spineBorderColor: Color,
+    val spineTextColor: Color,
+    val spineAccentColor: Color,
+    val portraitBorderColor: Color,
+    val portraitBorderWidth: Dp,
+    val ornamentColor: Color,
+    val ornamentSecondaryColor: Color,
+    val rankLabelColor: Color
+)
+
+fun resolveSumoRankTier(divisionCode: Int?, rankLabel: String): SumoRankTier {
+    val s = rankLabel.trim()
+    return when {
+        s.contains("横") -> SumoRankTier.YOKOZUNA
+        s.contains("大関") || (divisionCode == 1 && s.contains("大")) -> SumoRankTier.OZEKI
+        s.contains("関脇") || s.startsWith("関") -> SumoRankTier.SEKIWAKE
+        s.contains("小結") || s.startsWith("小") -> SumoRankTier.KOMUSUBI
+        divisionCode == 1 || s.startsWith("前頭") || s.startsWith("前") && !s.contains("相撲") -> SumoRankTier.MAEGASHIRA
+        divisionCode == 2 || s.startsWith("十") -> SumoRankTier.JURYO
+        divisionCode == 3 || s.startsWith("幕下") || s.startsWith("下") -> SumoRankTier.MAKUSHITA
+        divisionCode == 4 || s.startsWith("三") -> SumoRankTier.SANDANME
+        divisionCode == 5 || s.startsWith("序二") || s.startsWith("二") -> SumoRankTier.JONIDAN
+        divisionCode == 6 || s.startsWith("序ノ") || s.startsWith("口") -> SumoRankTier.JONOKUCHI
+        divisionCode == 7 || s.contains("相撲") -> SumoRankTier.MAEZUMO
+        else -> SumoRankTier.BANZUKEGAI
+    }
+}
+
+fun styleForRankTier(tier: SumoRankTier): RankTierStyle = when (tier) {
+    // 横綱: Imperial Kinpaku Gold & Deep Lacquer Ebony (most prestigious)
+    SumoRankTier.YOKOZUNA -> RankTierStyle(
+        tier = tier,
+        cardBgTop = Color(0xFFFFFDF5),
+        cardBgBottom = Color(0xFFFFF5D8),
+        cardBorderColor = Color(0xFFC5962E),
+        cardBorderWidth = 1.8.dp,
+        spineBgTop = Color(0xFF1F170D),
+        spineBgBottom = Color(0xFF3E2C12),
+        spineBorderColor = Color(0xFFE0B857),
+        spineTextColor = Color(0xFFFFE18A),
+        spineAccentColor = Color(0xFFE0B857),
+        portraitBorderColor = Color(0xFFC89B3C),
+        portraitBorderWidth = 1.8.dp,
+        ornamentColor = Color(0xFFC89B3C),
+        ornamentSecondaryColor = Color(0xFFE6C675),
+        rankLabelColor = Color(0xFF9C7214)
+    )
+    // 大関: Imperial Edo Purple & Antique Gold
+    SumoRankTier.OZEKI -> RankTierStyle(
+        tier = tier,
+        cardBgTop = Color(0xFFFCFAFF),
+        cardBgBottom = Color(0xFFF4ECFC),
+        cardBorderColor = Color(0xFF6B3F91),
+        cardBorderWidth = 1.4.dp,
+        spineBgTop = Color(0xFF3A1D56),
+        spineBgBottom = Color(0xFF5A3180),
+        spineBorderColor = Color(0xFFD5B263),
+        spineTextColor = Color(0xFFF6DC96),
+        spineAccentColor = Color(0xFFD5B263),
+        portraitBorderColor = Color(0xFF6B3F91),
+        portraitBorderWidth = 1.4.dp,
+        ornamentColor = Color(0xFF7B4DA3),
+        ornamentSecondaryColor = Color(0xFFD4AF5A),
+        rankLabelColor = Color(0xFF5D2F86)
+    )
+    // 関脇: Deep Vermilion / Akane Crimson
+    SumoRankTier.SEKIWAKE -> RankTierStyle(
+        tier = tier,
+        cardBgTop = Color(0xFFFFFAFA),
+        cardBgBottom = Color(0xFFFDF0F1),
+        cardBorderColor = Color(0xFFA8323B),
+        cardBorderWidth = 1.25.dp,
+        spineBgTop = Color(0xFF7C1D26),
+        spineBgBottom = Color(0xFFA62C37),
+        spineBorderColor = Color(0xFFE2B47C),
+        spineTextColor = Color(0xFFFFEBD2),
+        spineAccentColor = Color(0xFFE2B47C),
+        portraitBorderColor = Color(0xFFA8323B),
+        portraitBorderWidth = 1.2.dp,
+        ornamentColor = Color(0xFFB53B45),
+        ornamentSecondaryColor = Color(0xFFDCA66B),
+        rankLabelColor = Color(0xFF9E2530)
+    )
+    // 小結: Deep Kachi-iro / Gunjo Ultramarine
+    SumoRankTier.KOMUSUBI -> RankTierStyle(
+        tier = tier,
+        cardBgTop = Color(0xFFF8FBFF),
+        cardBgBottom = Color(0xFFEDF4FD),
+        cardBorderColor = Color(0xFF285091),
+        cardBorderWidth = 1.2.dp,
+        spineBgTop = Color(0xFF173361),
+        spineBgBottom = Color(0xFF275091),
+        spineBorderColor = Color(0xFF8BB2E8),
+        spineTextColor = Color(0xFFEBF3FF),
+        spineAccentColor = Color(0xFF93B8EA),
+        portraitBorderColor = Color(0xFF285091),
+        portraitBorderWidth = 1.1.dp,
+        ornamentColor = Color(0xFF2F5CA3),
+        ornamentSecondaryColor = Color(0xFF8CB0E3),
+        rankLabelColor = Color(0xFF1F4788)
+    )
+    // 前頭: Crisp Makuuchi Slate-Indigo on pure white
+    SumoRankTier.MAEGASHIRA -> RankTierStyle(
+        tier = tier,
+        cardBgTop = Color(0xFFFFFFFF),
+        cardBgBottom = Color(0xFFFAFBFD),
+        cardBorderColor = Color(0xFFBCC9DF),
+        cardBorderWidth = 0.95.dp,
+        spineBgTop = Color(0xFF334B72),
+        spineBgBottom = Color(0xFF476391),
+        spineBorderColor = Color(0xFF6B85B0),
+        spineTextColor = Color(0xFFFFFFFF),
+        spineAccentColor = Color(0xFFA6BCE0),
+        portraitBorderColor = Color(0xFFB5C4DC),
+        portraitBorderWidth = 0.8.dp,
+        ornamentColor = Color(0xFF7D95BA),
+        ornamentSecondaryColor = Color(0xFFB8C8E0),
+        rankLabelColor = Color(0xFF35507A)
+    )
+    // 十両: Tokiwa Evergreen (Sekitori prestige distinct from Makuuchi)
+    SumoRankTier.JURYO -> RankTierStyle(
+        tier = tier,
+        cardBgTop = Color(0xFFFAFDFA),
+        cardBgBottom = Color(0xFFF1F8F3),
+        cardBorderColor = Color(0xFF4B846B),
+        cardBorderWidth = 1.05.dp,
+        spineBgTop = Color(0xFF235A43),
+        spineBgBottom = Color(0xFF34765A),
+        spineBorderColor = Color(0xFF7CB69B),
+        spineTextColor = Color(0xFFECF9F2),
+        spineAccentColor = Color(0xFFB8DEC9),
+        portraitBorderColor = Color(0xFF538E73),
+        portraitBorderWidth = 0.95.dp,
+        ornamentColor = Color(0xFF4C876D),
+        ornamentSecondaryColor = Color(0xFF9AC5B0),
+        rankLabelColor = Color(0xFF256147)
+    )
+    // 幕下: Warm Kohaku Amber / Ochre
+    SumoRankTier.MAKUSHITA -> RankTierStyle(
+        tier = tier,
+        cardBgTop = Color(0xFFFFFEFB),
+        cardBgBottom = Color(0xFFFBF6EC),
+        cardBorderColor = Color(0xFFC6995C),
+        cardBorderWidth = 0.9.dp,
+        spineBgTop = Color(0xFFF7EAD4),
+        spineBgBottom = Color(0xFFEFDAB8),
+        spineBorderColor = Color(0xFFC89B5E),
+        spineTextColor = Color(0xFF6A4415),
+        spineAccentColor = Color(0xFFC89B5E),
+        portraitBorderColor = Color(0xFFD0A971),
+        portraitBorderWidth = 0.8.dp,
+        ornamentColor = Color(0xFFC49454),
+        ornamentSecondaryColor = Color(0xFFE3C493),
+        rankLabelColor = Color(0xFF7C511B)
+    )
+    // 三段目: Asagi Cool Teal
+    SumoRankTier.SANDANME -> RankTierStyle(
+        tier = tier,
+        cardBgTop = Color(0xFFFAFDFF),
+        cardBgBottom = Color(0xFFF1F8FA),
+        cardBorderColor = Color(0xFF6BA0B3),
+        cardBorderWidth = 0.85.dp,
+        spineBgTop = Color(0xFFE5F2F6),
+        spineBgBottom = Color(0xFFD4E9F0),
+        spineBorderColor = Color(0xFF7BB0C3),
+        spineTextColor = Color(0xFF1E5366),
+        spineAccentColor = Color(0xFF7BB0C3),
+        portraitBorderColor = Color(0xFF83B4C5),
+        portraitBorderWidth = 0.75.dp,
+        ornamentColor = Color(0xFF689FB2),
+        ornamentSecondaryColor = Color(0xFFA7CDD9),
+        rankLabelColor = Color(0xFF225C70)
+    )
+    // 序二段: Soft Fuji-nezu Wisteria
+    SumoRankTier.JONIDAN -> RankTierStyle(
+        tier = tier,
+        cardBgTop = Color(0xFFFCFBFD),
+        cardBgBottom = Color(0xFFF5F3FA),
+        cardBorderColor = Color(0xFF978BB5),
+        cardBorderWidth = 0.85.dp,
+        spineBgTop = Color(0xFFF0EDF7),
+        spineBgBottom = Color(0xFFE4DEF0),
+        spineBorderColor = Color(0xFFA498C2),
+        spineTextColor = Color(0xFF493D6B),
+        spineAccentColor = Color(0xFFA498C2),
+        portraitBorderColor = Color(0xFFA99EC5),
+        portraitBorderWidth = 0.7.dp,
+        ornamentColor = Color(0xFF9488B2),
+        ornamentSecondaryColor = Color(0xFFC4BBD9),
+        rankLabelColor = Color(0xFF534578)
+    )
+    // 序ノ口: Fresh Wakakusa Young Leaf Green
+    SumoRankTier.JONOKUCHI -> RankTierStyle(
+        tier = tier,
+        cardBgTop = Color(0xFFFCFDF9),
+        cardBgBottom = Color(0xFFF3F8EC),
+        cardBorderColor = Color(0xFF87AC66),
+        cardBorderWidth = 0.85.dp,
+        spineBgTop = Color(0xFFECF4E2),
+        spineBgBottom = Color(0xFFDFECCF),
+        spineBorderColor = Color(0xFF93B872),
+        spineTextColor = Color(0xFF395820),
+        spineAccentColor = Color(0xFF93B872),
+        portraitBorderColor = Color(0xFF99BC7A),
+        portraitBorderWidth = 0.7.dp,
+        ornamentColor = Color(0xFF81A85F),
+        ornamentSecondaryColor = Color(0xFFB5CFA0),
+        rankLabelColor = Color(0xFF406324)
+    )
+    // 前相撲: Serene Shiracha Warm Linen
+    SumoRankTier.MAEZUMO -> RankTierStyle(
+        tier = tier,
+        cardBgTop = Color(0xFFFDFCFB),
+        cardBgBottom = Color(0xFFF7F4EF),
+        cardBorderColor = Color(0xFFBDB09F),
+        cardBorderWidth = 0.8.dp,
+        spineBgTop = Color(0xFFF3EFE8),
+        spineBgBottom = Color(0xFFE9E2D7),
+        spineBorderColor = Color(0xFFC5B8A7),
+        spineTextColor = Color(0xFF5D5040),
+        spineAccentColor = Color(0xFFC5B8A7),
+        portraitBorderColor = Color(0xFFC8BCAE),
+        portraitBorderWidth = 0.65.dp,
+        ornamentColor = Color(0xFFB5A796),
+        ornamentSecondaryColor = Color(0xFFD7CEC2),
+        rankLabelColor = Color(0xFF635646)
+    )
+    // 番付外: Calm Gin-nezu Silver Slate
+    SumoRankTier.BANZUKEGAI -> RankTierStyle(
+        tier = tier,
+        cardBgTop = Color(0xFFFBFCFD),
+        cardBgBottom = Color(0xFFF3F5F8),
+        cardBorderColor = Color(0xFFB8C1CE),
+        cardBorderWidth = 0.8.dp,
+        spineBgTop = Color(0xFFEDF0F5),
+        spineBgBottom = Color(0xFFE1E6EE),
+        spineBorderColor = Color(0xFFBDC6D4),
+        spineTextColor = Color(0xFF475365),
+        spineAccentColor = Color(0xFFBDC6D4),
+        portraitBorderColor = Color(0xFFC1C9D6),
+        portraitBorderWidth = 0.65.dp,
+        ornamentColor = Color(0xFFAAB4C4),
+        ornamentSecondaryColor = Color(0xFFD0D7E2),
+        rankLabelColor = Color(0xFF525F73)
+    )
+}
+
+/**
+ * Draws progressive traditional Japanese filigree (和柄花辺) inside the card bounds:
+ *  - 横綱: Double-layered gold filigree corner brackets + inner gold hairline frame + centered gold diamond crests
+ *  - 大関: Single-layered royal-purple & gold corner brackets + corner diamonds + top/bottom gold rules
+ *  - 関脇: Crimson beveled corner brackets + crimson-gold center diamond dots
+ *  - 小結: Indigo crisp corner L-brackets + silver-blue corner dots
+ *  - 前頭: Minimal slate-blue corner ticks
+ *  - 十両: Subtle Tokiwa evergreen vertical side sash bars + center micro-rules
+ *  - 幕下〜序ノ口: Light progressive geometric accents
+ */
+@Composable
+fun RankOrnamentOverlay(
+    style: RankTierStyle,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false
+) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val col = style.ornamentColor
+        val col2 = style.ornamentSecondaryColor
+
+        when (style.tier) {
+            SumoRankTier.YOKOZUNA -> {
+                val inset = if (compact) 3.dp.toPx() else 4.dp.toPx()
+                val cr = if (compact) 8.dp.toPx() else 9.dp.toPx()
+                // Inner delicate double-gold hairline frame
+                drawRoundRect(
+                    color = col2.copy(alpha = 0.70f),
+                    topLeft = Offset(inset, inset),
+                    size = Size(w - inset * 2f, h - inset * 2f),
+                    cornerRadius = CornerRadius(cr, cr),
+                    style = Stroke(width = 0.9.dp.toPx())
+                )
+                // Ornate stepped gold corner brackets (紗綾形角飾り) at all 4 corners
+                val arm = if (compact) 11.dp.toPx() else 16.dp.toPx()
+                val step = if (compact) 3.5.dp.toPx() else 4.8.dp.toPx()
+                val cInset = inset + 2.dp.toPx()
+                val strokeMain = Stroke(width = 1.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                drawSteppedCorner(cInset, cInset, 1f, 1f, arm, step, col, strokeMain)
+                drawSteppedCorner(w - cInset, cInset, -1f, 1f, arm, step, col, strokeMain)
+                drawSteppedCorner(cInset, h - cInset, 1f, -1f, arm, step, col, strokeMain)
+                drawSteppedCorner(w - cInset, h - cInset, -1f, -1f, arm, step, col, strokeMain)
+
+                // Top & bottom centered gold diamond crest (菱紋) with flanking gold filigree lines
+                val dR = if (compact) 2.2.dp.toPx() else 2.8.dp.toPx()
+                val wing = if (compact) 10.dp.toPx() else 22.dp.toPx()
+                drawDiamondCrest(w / 2f, inset, dR, wing, col, col2)
+                drawDiamondCrest(w / 2f, h - inset, dR, wing, col, col2)
+            }
+
+            SumoRankTier.OZEKI -> {
+                val inset = if (compact) 3.5.dp.toPx() else 4.5.dp.toPx()
+                val arm = if (compact) 9.dp.toPx() else 13.dp.toPx()
+                val strokeMain = Stroke(width = 1.35.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                drawLCorner(inset, inset, 1f, 1f, arm, col, strokeMain)
+                drawLCorner(w - inset, inset, -1f, 1f, arm, col, strokeMain)
+                drawLCorner(inset, h - inset, 1f, -1f, arm, col, strokeMain)
+                drawLCorner(w - inset, h - inset, -1f, -1f, arm, col, strokeMain)
+                // Gold inner corner dots
+                val dotOff = inset + 4.dp.toPx()
+                val r = 1.5.dp.toPx()
+                drawDiamond(dotOff, dotOff, r, col2)
+                drawDiamond(w - dotOff, dotOff, r, col2)
+                drawDiamond(dotOff, h - dotOff, r, col2)
+                drawDiamond(w - dotOff, h - dotOff, r, col2)
+                // Subtle gold top/bottom center accent bars
+                val bar = if (compact) 12.dp.toPx() else 24.dp.toPx()
+                drawLine(col2.copy(alpha = 0.85f), Offset(w / 2f - bar, inset), Offset(w / 2f + bar, inset), strokeWidth = 1.2.dp.toPx(), cap = StrokeCap.Round)
+                drawLine(col2.copy(alpha = 0.85f), Offset(w / 2f - bar, h - inset), Offset(w / 2f + bar, h - inset), strokeWidth = 1.2.dp.toPx(), cap = StrokeCap.Round)
+            }
+
+            SumoRankTier.SEKIWAKE -> {
+                val inset = if (compact) 3.5.dp.toPx() else 4.5.dp.toPx()
+                val arm = if (compact) 8.dp.toPx() else 11.dp.toPx()
+                val strokeMain = Stroke(width = 1.25.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                drawLCorner(inset, inset, 1f, 1f, arm, col, strokeMain)
+                drawLCorner(w - inset, inset, -1f, 1f, arm, col, strokeMain)
+                drawLCorner(inset, h - inset, 1f, -1f, arm, col, strokeMain)
+                drawLCorner(w - inset, h - inset, -1f, -1f, arm, col, strokeMain)
+                // Top & bottom center crimson-gold diamond pip
+                drawDiamond(w / 2f, inset, 2.dp.toPx(), col2)
+                drawDiamond(w / 2f, h - inset, 2.dp.toPx(), col2)
+            }
+
+            SumoRankTier.KOMUSUBI -> {
+                val inset = if (compact) 3.5.dp.toPx() else 4.5.dp.toPx()
+                val arm = if (compact) 7.dp.toPx() else 9.5.dp.toPx()
+                val strokeMain = Stroke(width = 1.15.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                drawLCorner(inset, inset, 1f, 1f, arm, col.copy(alpha = 0.78f), strokeMain)
+                drawLCorner(w - inset, inset, -1f, 1f, arm, col.copy(alpha = 0.78f), strokeMain)
+                drawLCorner(inset, h - inset, 1f, -1f, arm, col.copy(alpha = 0.78f), strokeMain)
+                drawLCorner(w - inset, h - inset, -1f, -1f, arm, col.copy(alpha = 0.78f), strokeMain)
+                drawCircle(col2, radius = 1.4.dp.toPx(), center = Offset(w / 2f, inset))
+                drawCircle(col2, radius = 1.4.dp.toPx(), center = Offset(w / 2f, h - inset))
+            }
+
+            SumoRankTier.MAEGASHIRA -> {
+                val inset = 4.5.dp.toPx()
+                val arm = 6.dp.toPx()
+                val stroke = Stroke(width = 0.9.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                drawLCorner(inset, inset, 1f, 1f, arm, col.copy(alpha = 0.45f), stroke)
+                drawLCorner(w - inset, inset, -1f, 1f, arm, col.copy(alpha = 0.45f), stroke)
+                drawLCorner(inset, h - inset, 1f, -1f, arm, col.copy(alpha = 0.45f), stroke)
+                drawLCorner(w - inset, h - inset, -1f, -1f, arm, col.copy(alpha = 0.45f), stroke)
+            }
+
+            SumoRankTier.JURYO -> {
+                // Sekitori evergreen side sash accent lines
+                val xOff = 3.dp.toPx()
+                val yPad = 14.dp.toPx()
+                if (h > yPad * 2f) {
+                    drawLine(col.copy(alpha = 0.55f), Offset(xOff, yPad), Offset(xOff, h - yPad), strokeWidth = 1.6.dp.toPx(), cap = StrokeCap.Round)
+                    drawLine(col.copy(alpha = 0.55f), Offset(w - xOff, yPad), Offset(w - xOff, h - yPad), strokeWidth = 1.6.dp.toPx(), cap = StrokeCap.Round)
+                }
+                val bar = 16.dp.toPx()
+                drawLine(col2.copy(alpha = 0.7f), Offset(w / 2f - bar, 3.dp.toPx()), Offset(w / 2f + bar, 3.dp.toPx()), strokeWidth = 1.dp.toPx(), cap = StrokeCap.Round)
+            }
+
+            SumoRankTier.MAKUSHITA -> {
+                val y = 3.2.dp.toPx()
+                drawCircle(col.copy(alpha = 0.65f), radius = 1.3.dp.toPx(), center = Offset(w / 2f - 10.dp.toPx(), y))
+                drawCircle(col.copy(alpha = 0.65f), radius = 1.3.dp.toPx(), center = Offset(w / 2f + 10.dp.toPx(), y))
+            }
+
+            SumoRankTier.SANDANME -> {
+                val bar = 14.dp.toPx()
+                drawLine(col.copy(alpha = 0.45f), Offset(w / 2f - bar, 3.dp.toPx()), Offset(w / 2f + bar, 3.dp.toPx()), strokeWidth = 1.dp.toPx(), cap = StrokeCap.Round)
+                drawLine(col.copy(alpha = 0.45f), Offset(w / 2f - bar, h - 3.dp.toPx()), Offset(w / 2f + bar, h - 3.dp.toPx()), strokeWidth = 1.dp.toPx(), cap = StrokeCap.Round)
+            }
+
+            SumoRankTier.JONIDAN -> {
+                val xOff = 3.5.dp.toPx()
+                drawCircle(col.copy(alpha = 0.5f), radius = 1.4.dp.toPx(), center = Offset(xOff, h / 2f))
+                drawCircle(col.copy(alpha = 0.5f), radius = 1.4.dp.toPx(), center = Offset(w - xOff, h / 2f))
+            }
+
+            SumoRankTier.JONOKUCHI -> {
+                val inset = 5.dp.toPx()
+                val r = 1.2.dp.toPx()
+                drawCircle(col.copy(alpha = 0.55f), radius = r, center = Offset(inset, inset))
+                drawCircle(col.copy(alpha = 0.55f), radius = r, center = Offset(w - inset, inset))
+                drawCircle(col.copy(alpha = 0.55f), radius = r, center = Offset(inset, h - inset))
+                drawCircle(col.copy(alpha = 0.55f), radius = r, center = Offset(w - inset, h - inset))
+            }
+
+            SumoRankTier.MAEZUMO, SumoRankTier.BANZUKEGAI -> Unit
+        }
+    }
+}
+
+private fun DrawScope.drawLCorner(
+    x: Float,
+    y: Float,
+    dx: Float,
+    dy: Float,
+    arm: Float,
+    color: Color,
+    stroke: Stroke
+) {
+    val p = Path().apply {
+        moveTo(x + dx * arm, y)
+        lineTo(x, y)
+        lineTo(x, y + dy * arm)
+    }
+    drawPath(p, color = color, style = stroke)
+}
+
+private fun DrawScope.drawSteppedCorner(
+    x: Float,
+    y: Float,
+    dx: Float,
+    dy: Float,
+    arm: Float,
+    step: Float,
+    color: Color,
+    stroke: Stroke
+) {
+    val outer = Path().apply {
+        moveTo(x + dx * arm, y)
+        lineTo(x, y)
+        lineTo(x, y + dy * arm)
+    }
+    drawPath(outer, color = color, style = stroke)
+    val inner = Path().apply {
+        moveTo(x + dx * (arm - step), y + dy * step)
+        lineTo(x + dx * step, y + dy * step)
+        lineTo(x + dx * step, y + dy * (arm - step))
+    }
+    drawPath(inner, color = color.copy(alpha = 0.72f), style = Stroke(width = stroke.width * 0.72f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+}
+
+private fun DrawScope.drawDiamond(cx: Float, cy: Float, r: Float, color: Color) {
+    val p = Path().apply {
+        moveTo(cx, cy - r)
+        lineTo(cx + r * 1.15f, cy)
+        lineTo(cx, cy + r)
+        lineTo(cx - r * 1.15f, cy)
+        close()
+    }
+    drawPath(p, color = color)
+}
+
+private fun DrawScope.drawDiamondCrest(cx: Float, cy: Float, r: Float, wing: Float, primary: Color, secondary: Color) {
+    drawLine(secondary.copy(alpha = 0.85f), Offset(cx - wing, cy), Offset(cx - r * 2.1f, cy), strokeWidth = 1.dp.toPx(), cap = StrokeCap.Round)
+    drawLine(secondary.copy(alpha = 0.85f), Offset(cx + r * 2.1f, cy), Offset(cx + wing, cy), strokeWidth = 1.dp.toPx(), cap = StrokeCap.Round)
+    drawDiamond(cx, cy, r, primary)
+}
+
+/** Distinct vertical center spine badge in Banzuke cards with tier-specific Japanese ornamental styling. */
+@Composable
+fun RankSpineBadge(
+    style: RankTierStyle,
+    verticalRank: String,
+    modifier: Modifier = Modifier
+) {
+    val shape = RoundedCornerShape(8.dp)
+    Box(
+        modifier = modifier
+            .width(36.dp)
+            .height(76.dp)
+            .clip(shape)
+            .background(Brush.verticalGradient(listOf(style.spineBgTop, style.spineBgBottom)))
+            .border(
+                width = if (style.tier == SumoRankTier.YOKOZUNA) 1.4.dp else 0.9.dp,
+                color = style.spineBorderColor,
+                shape = shape
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        // Subtle ornamental framing inside Sanyaku & Juryo spines
+        if (style.tier == SumoRankTier.YOKOZUNA || style.tier == SumoRankTier.OZEKI || style.tier == SumoRankTier.SEKIWAKE || style.tier == SumoRankTier.KOMUSUBI || style.tier == SumoRankTier.JURYO) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val w = size.width
+                val h = size.height
+                when (style.tier) {
+                    SumoRankTier.YOKOZUNA -> {
+                        val ins = 2.6.dp.toPx()
+                        drawRoundRect(
+                            color = style.spineAccentColor.copy(alpha = 0.55f),
+                            topLeft = Offset(ins, ins),
+                            size = Size(w - ins * 2f, h - ins * 2f),
+                            cornerRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx()),
+                            style = Stroke(width = 0.75.dp.toPx())
+                        )
+                        drawDiamond(w / 2f, 9.dp.toPx(), 2.3.dp.toPx(), style.spineAccentColor)
+                        drawDiamond(w / 2f, h - 9.dp.toPx(), 2.3.dp.toPx(), style.spineAccentColor)
+                    }
+                    SumoRankTier.OZEKI -> {
+                        drawLine(style.spineAccentColor.copy(alpha = 0.85f), Offset(w * 0.24f, 8.dp.toPx()), Offset(w * 0.76f, 8.dp.toPx()), strokeWidth = 1.2.dp.toPx(), cap = StrokeCap.Round)
+                        drawLine(style.spineAccentColor.copy(alpha = 0.85f), Offset(w * 0.24f, h - 8.dp.toPx()), Offset(w * 0.76f, h - 8.dp.toPx()), strokeWidth = 1.2.dp.toPx(), cap = StrokeCap.Round)
+                    }
+                    SumoRankTier.SEKIWAKE -> {
+                        drawDiamond(w / 2f, 8.5.dp.toPx(), 1.8.dp.toPx(), style.spineAccentColor)
+                        drawDiamond(w / 2f, h - 8.5.dp.toPx(), 1.8.dp.toPx(), style.spineAccentColor)
+                    }
+                    SumoRankTier.KOMUSUBI -> {
+                        drawCircle(style.spineAccentColor.copy(alpha = 0.85f), radius = 1.6.dp.toPx(), center = Offset(w / 2f, 8.5.dp.toPx()))
+                        drawCircle(style.spineAccentColor.copy(alpha = 0.85f), radius = 1.6.dp.toPx(), center = Offset(w / 2f, h - 8.5.dp.toPx()))
+                    }
+                    SumoRankTier.JURYO -> {
+                        drawLine(style.spineAccentColor.copy(alpha = 0.65f), Offset(w * 0.28f, 7.dp.toPx()), Offset(w * 0.72f, 7.dp.toPx()), strokeWidth = 1.dp.toPx(), cap = StrokeCap.Round)
+                        drawLine(style.spineAccentColor.copy(alpha = 0.65f), Offset(w * 0.28f, h - 7.dp.toPx()), Offset(w * 0.72f, h - 7.dp.toPx()), strokeWidth = 1.dp.toPx(), cap = StrokeCap.Round)
+                    }
+                    else -> Unit
+                }
+            }
+        }
+        Text(
+            text = verticalRank,
+            fontSize = if (style.tier == SumoRankTier.YOKOZUNA) 13.sp else 12.sp,
+            lineHeight = 14.5.sp,
+            fontWeight = FontWeight.ExtraBold,
+            color = style.spineTextColor,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            modifier = Modifier.padding(horizontal = 1.dp)
+        )
+    }
+}
