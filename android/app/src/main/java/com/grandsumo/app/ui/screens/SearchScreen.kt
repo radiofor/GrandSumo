@@ -298,7 +298,7 @@ fun SearchScreen(
             SumoSearchField(
                 value = query,
                 onValueChange = { query = it },
-                placeholder = "四股名・かな・出身地・大学で検索",
+                placeholder = "四股名・かな・旧四股名・本名で検索",
                 modifier = Modifier.fillMaxWidth()
             )
 

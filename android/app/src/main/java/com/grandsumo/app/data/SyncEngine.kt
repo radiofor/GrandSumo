@@ -188,6 +188,10 @@ class SyncEngine(
                                 swapDatabaseFileAndMarkComplete(tmpFile, sha256 = "bundled")
                             } else {
                                 val mf = fetchManifestOnce()
+                                val remoteSchemaVer = mf.optInt("schema_version", SumoDatabase.REQUIRED_DB_SCHEMA_VERSION)
+                                if (remoteSchemaVer > SumoDatabase.REQUIRED_DB_SCHEMA_VERSION) {
+                                    error("新しいアプリバージョンが必要です（DBスキーマ v$remoteSchemaVer）")
+                                }
                                 val artifacts = mf.optJSONObject("artifacts")
                                 val gzMeta = artifacts?.optJSONObject("sumo_release.db.gz")
                                 val dbMeta = artifacts?.optJSONObject("sumo_release.db")
@@ -265,7 +269,7 @@ class SyncEngine(
                                 }
 
                                 validateTempDatabase(tmpFile, onProgress)
-                                swapDatabaseFileAndMarkComplete(tmpFile, sha256 = actualGzSha)
+                                swapDatabaseFileAndMarkComplete(tmpFile, sha256 = actualGzSha, schemaVersion = remoteSchemaVer)
                                 markBakedPatchesApplied(mf)
                                 clearResumablePart(partFile)
                             }
@@ -503,7 +507,11 @@ class SyncEngine(
         }
     }
 
-    private fun swapDatabaseFileAndMarkComplete(tmpFile: File, sha256: String) {
+    private fun swapDatabaseFileAndMarkComplete(
+        tmpFile: File,
+        sha256: String,
+        schemaVersion: Int = SumoDatabase.REQUIRED_DB_SCHEMA_VERSION
+    ) {
         if (database.dbCompleteMarker.exists()) database.dbCompleteMarker.delete()
         database.close()
         database.deleteDbCompanionFiles()
@@ -513,7 +521,7 @@ class SyncEngine(
             tmpFile.delete()
         }
         database.open()
-        database.dbCompleteMarker.writeText("ok|$sha256|${Instant.now()}")
+        database.writeDbCompleteMarker(sha256 = sha256, schemaVersion = schemaVersion)
     }
 
     private suspend fun unzipIntoImages(input: InputStream, onProgressCount: (Int) -> Unit = {}): Int {
@@ -577,7 +585,7 @@ class SyncEngine(
         }
     }
 
-    private fun checkAndApplyCloudPatchesLocked(
+    private suspend fun checkAndApplyCloudPatchesLocked(
         onProgress: (SyncProgress) -> Unit
     ): CloudPatchResult {
         val root = baseUrl
@@ -586,10 +594,34 @@ class SyncEngine(
 
         onProgress(SyncProgress(true, "更新パッチを確認中..."))
         val mf = JSONObject(fetchText("$root/manifest.json"))
-        val patches = mf.optJSONArray("patches") ?: JSONArray()
-        if (patches.length() == 0) return CloudPatchResult(0, "すでに最新の状態です")
+        val remoteSchemaVer = mf.optInt("schema_version", SumoDatabase.REQUIRED_DB_SCHEMA_VERSION)
+        if (remoteSchemaVer > SumoDatabase.REQUIRED_DB_SCHEMA_VERSION) {
+            return CloudPatchResult(0, "新しいアプリバージョンが必要です（DBスキーマ v$remoteSchemaVer）")
+        }
 
-        val d = database.open()
+        val patches = mf.optJSONArray("patches") ?: JSONArray()
+        val remoteLatestBasho = mf.optString("latest_basho_id", "").trim().ifBlank { null }
+
+        // Detect whether local DB is too old to be bridged by retained incremental patches alone
+        var d = database.open()
+        val localLatestBasho = d.rawQuery("SELECT MAX(basho_id) FROM basho", null).use { c ->
+            if (c.moveToFirst()) c.getString(0)?.trim()?.ifBlank { null } else null
+        }
+        var replacedBase = false
+        if (needsFullBaseRefresh(localLatestBasho, remoteLatestBasho, patches)) {
+            refreshBaseDatabaseFromManifestLocked(mf, remoteSchemaVer, onProgress)
+            replacedBase = true
+            d = database.open()
+        }
+
+        if (patches.length() == 0) {
+            return if (replacedBase) {
+                CloudPatchResult(1, "最新データベース（${remoteLatestBasho ?: ""}）へ更新しました")
+            } else {
+                CloudPatchResult(0, "すでに最新の状態です")
+            }
+        }
+
         val applied = HashSet<String>()
         d.rawQuery("SELECT key FROM scrape_meta WHERE key LIKE 'patch_applied:%'", null).use { c ->
             while (c.moveToNext()) {
@@ -597,7 +629,7 @@ class SyncEngine(
             }
         }
 
-        var appliedCount = 0
+        var appliedCount = if (replacedBase) 1 else 0
         for (i in 0 until patches.length()) {
             val p = patches.getJSONObject(i)
             val patchId = p.getString("patch_id").trim()
@@ -638,8 +670,125 @@ class SyncEngine(
         if (appliedCount > 0) {
             database.invalidateCaches()
         }
-        val msg = if (appliedCount == 0) "すでに最新の状態です" else "増分パッチを${appliedCount}件適用しました"
+        val patchOnlyCount = if (replacedBase) appliedCount - 1 else appliedCount
+        val msg = when {
+            replacedBase && patchOnlyCount > 0 ->
+                "最新ベースDB（${remoteLatestBasho ?: ""}）へ更新し、増分パッチ${patchOnlyCount}件を適用しました"
+            replacedBase ->
+                "古いデータベースを最新ベース（${remoteLatestBasho ?: ""}）へ自動更新しました"
+            appliedCount == 0 ->
+                "すでに最新の状態です"
+            else ->
+                "増分パッチを${appliedCount}件適用しました"
+        }
         return CloudPatchResult(appliedCount, msg)
+    }
+
+    /**
+     * Checks whether the local DB is too old to be brought up to date by the retained incremental
+     * patches in manifest.json alone (i.e. one or more intermediate honbasho are no longer in patches[]).
+     */
+    private fun needsFullBaseRefresh(
+        localLatestBasho: String?,
+        remoteLatestBasho: String?,
+        patches: JSONArray
+    ): Boolean {
+        if (remoteLatestBasho.isNullOrBlank() || !BASHO_ID_REGEX.matches(remoteLatestBasho)) return false
+        if (localLatestBasho.isNullOrBlank() || !BASHO_ID_REGEX.matches(localLatestBasho)) return true
+        if (localLatestBasho >= remoteLatestBasho) return false
+
+        val patchBashos = HashSet<String>()
+        for (i in 0 until patches.length()) {
+            val bid = patches.optJSONObject(i)?.optString("basho_id", "")?.trim().orEmpty()
+            if (BASHO_ID_REGEX.matches(bid)) patchBashos.add(bid)
+        }
+
+        val localYr = localLatestBasho.substring(0, 4).toIntOrNull() ?: return true
+        val localMo = localLatestBasho.substring(4, 6).toIntOrNull() ?: return true
+        val remoteYr = remoteLatestBasho.substring(0, 4).toIntOrNull() ?: return false
+        val remoteMo = remoteLatestBasho.substring(4, 6).toIntOrNull() ?: return false
+
+        var yr = localYr
+        var mo = localMo
+        var steps = 0
+        while (steps < 120) {
+            steps++
+            mo += 2
+            if (mo > 11) {
+                mo = 1
+                yr += 1
+            }
+            if (yr > remoteYr || (yr == remoteYr && mo > remoteMo)) break
+            val expectedBid = String.format(Locale.US, "%04d%02d", yr, mo)
+            if (expectedBid !in patchBashos) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /**
+     * Safely downloads, verifies (SHA-256 + PRAGMA quick_check), and atomically swaps a fresh base DB
+     * when the existing local DB is too far behind for incremental patches alone.
+     * Existing local DB remains completely intact if download is interrupted mid-way.
+     */
+    private suspend fun refreshBaseDatabaseFromManifestLocked(
+        mf: JSONObject,
+        remoteSchemaVer: Int,
+        onProgress: (SyncProgress) -> Unit
+    ) {
+        val artifacts = mf.optJSONObject("artifacts")
+        val gzMeta = artifacts?.optJSONObject("sumo_release.db.gz")
+        val dbMeta = artifacts?.optJSONObject("sumo_release.db")
+        val expectedGzSha = gzMeta?.optString("sha256", "")?.ifBlank { null }
+        val manifestGzBytes = gzMeta?.optLong("size_bytes", 0L) ?: 0L
+        val estUncompressedBytes = (dbMeta?.optLong("size_bytes", 0L) ?: 0L)
+            .takeIf { it > 0L } ?: (320L * 1024 * 1024)
+
+        val partFile = dbPartFile
+        val tmpFile = File(database.dataRootDir, "sumo_release.db.tmp")
+        try {
+            if (tmpFile.exists()) tmpFile.delete()
+            val actualGzSha = downloadFileResumable(
+                urlStr = "$baseUrl/sumo_release.db.gz",
+                partFile = partFile,
+                expectedSha = expectedGzSha,
+                expectedTotalBytes = manifestGzBytes,
+                onDownloading = { done, total, _, _ ->
+                    val frac = if (total > 0L) (done.toFloat() / total.toFloat()).coerceIn(0f, 0.85f) else null
+                    val label = if (total > 0L) {
+                        String.format(Locale.US, "最新ベースDBを取得中... %.1f / %.1f MB", done / 1048576.0, total / 1048576.0)
+                    } else {
+                        String.format(Locale.US, "最新ベースDBを取得中... %.1f MB", done / 1048576.0)
+                    }
+                    onProgress(SyncProgress(true, label, frac))
+                },
+                onVerifying = { _ ->
+                    onProgress(SyncProgress(true, "ベースDBの整合性を検証中...", 0.86f))
+                }
+            )
+            if (expectedGzSha != null && !actualGzSha.equals(expectedGzSha, ignoreCase = true)) {
+                clearResumablePart(partFile)
+                error("ベースDBのSHA-256検証に失敗しました")
+            }
+
+            onProgress(SyncProgress(true, "最新ベースDBを展開中...", 0.88f))
+            FileInputStream(partFile).use { fis ->
+                unpackStreamToTempDb(fis, tmpFile, estUncompressedBytes) { written, est ->
+                    val frac = (0.88f + 0.08f * (written.toFloat() / est.toFloat())).coerceIn(0.88f, 0.96f)
+                    onProgress(SyncProgress(true, "最新ベースDBを展開中...", frac))
+                }
+            }
+
+            validateTempDatabase(tmpFile) {
+                onProgress(SyncProgress(true, "データベース完全性を検証中...", 0.97f))
+            }
+            swapDatabaseFileAndMarkComplete(tmpFile, sha256 = actualGzSha, schemaVersion = remoteSchemaVer)
+            markBakedPatchesApplied(mf)
+            clearResumablePart(partFile)
+        } finally {
+            if (tmpFile.exists()) tmpFile.delete()
+        }
     }
 
     private fun applyPatchJson(d: SQLiteDatabase, patch: JSONObject) {

@@ -407,11 +407,49 @@ class SumoDatabase(private val context: Context) {
     val imagesCompleteMarker: File
         get() = File(imagesDir, ".unpacked_v2")
 
-    /** Fast non-SQLite file check safe on main thread for Frame-0 startup routing. */
-    fun hasDbFileQuick(): Boolean =
-        dbCompleteMarker.exists() && dbFile.exists() && dbFile.length() >= 10L * 1024 * 1024L
+    private val dbDownloadPartFile: File
+        get() = File(dataRootDir, "sumo_release.db.gz.part")
 
-    fun hasImagesReadyQuick(): Boolean = imagesCompleteMarker.exists()
+    private val dbExtractTmpFile: File
+        get() = File(dataRootDir, "sumo_release.db.tmp")
+
+    /**
+     * Reads schema version stored in `.db_complete_v1`.
+     * Format: `ok|v<schema>|<sha>|<iso>` (also accepts v1.0.1 legacy format `ok|<sha>|<iso>` as v1).
+     */
+    fun readMarkerSchemaVersion(): Int? {
+        if (!dbCompleteMarker.exists()) return null
+        val text = runCatching { dbCompleteMarker.readText().trim() }.getOrNull() ?: return null
+        if (!text.startsWith("ok")) return null
+        val parts = text.split("|")
+        val second = parts.getOrNull(1).orEmpty()
+        return if (second.startsWith("v") && second.length > 1) {
+            second.substring(1).toIntOrNull()
+        } else {
+            // Backward compatibility with v1.0.1 marker `ok|<sha>|<iso>`
+            1
+        }
+    }
+
+    fun writeDbCompleteMarker(sha256: String, schemaVersion: Int = REQUIRED_DB_SCHEMA_VERSION) {
+        dataRootDir.mkdirs()
+        dbCompleteMarker.writeText("ok|v$schemaVersion|$sha256|${java.time.Instant.now()}")
+    }
+
+    /**
+     * Fast non-SQLite file check safe on main thread for Frame-0 startup routing.
+     * Supports zero-redownload upgrades from older app versions that had a valid DB before `.db_complete_v1` existed
+     * (when no partial download/extract temp file is present).
+     */
+    fun hasDbFileQuick(): Boolean {
+        if (!dbFile.exists() || dbFile.length() < 10L * 1024 * 1024L) return false
+        val markerVer = readMarkerSchemaVersion()
+        if (markerVer != null) return markerVer == REQUIRED_DB_SCHEMA_VERSION
+        // Legacy pre-marker install: allow quick route ONLY if no interrupted download/temp exists
+        return !dbDownloadPartFile.exists() && !dbExtractTmpFile.exists()
+    }
+
+    fun hasImagesReadyQuick(): Boolean = imagesCompleteMarker.exists() && imagesDir.exists()
 
     fun hasAllInitialDataQuick(): Boolean = hasDbFileQuick() && hasImagesReadyQuick()
 
@@ -422,17 +460,49 @@ class SumoDatabase(private val context: Context) {
         }
     }
 
+    /**
+     * Strict IO readiness & schema compatibility check:
+     *  - Rejects incomplete/corrupted/schema-incompatible DBs.
+     *  - Transparently verifies and adopts complete DBs from older app versions without re-downloading.
+     */
     fun isReady(): Boolean {
-        if (!hasDbFileQuick()) return false
+        if (!dbFile.exists() || dbFile.length() < 10L * 1024 * 1024L) return false
+        val markerVer = readMarkerSchemaVersion()
+        if (markerVer != null && markerVer != REQUIRED_DB_SCHEMA_VERSION) {
+            return false
+        }
+        // If no completion marker exists and a partial download/temp exists, do NOT trust partial state
+        if (markerVer == null && (dbDownloadPartFile.exists() || dbExtractTmpFile.exists())) {
+            return false
+        }
+
         return try {
             val d = open()
-            val tables = arrayOf("basho", "rikishi", "banzuke", "torikumi")
-            for (tbl in tables) {
+            if (markerVer == null) {
+                // One-time strict adoption check for DBs created by older app versions (e.g. v1.0.0)
+                val quickOk = d.rawQuery("PRAGMA quick_check", null).use {
+                    it.moveToFirst() && it.getString(0).equals("ok", ignoreCase = true)
+                }
+                if (!quickOk) return false
+                for (tbl in REQUIRED_CORE_TABLES) {
+                    val exists = d.rawQuery(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                        arrayOf(tbl)
+                    ).use { it.moveToFirst() }
+                    if (!exists) return false
+                }
+            }
+            val hotTables = arrayOf("basho", "rikishi", "banzuke", "torikumi")
+            for (tbl in hotTables) {
                 val hasRow = d.rawQuery("SELECT 1 FROM $tbl LIMIT 1", null).use { it.moveToFirst() }
                 if (!hasRow) {
                     dbCompleteMarker.delete()
                     return false
                 }
+            }
+            if (markerVer == null) {
+                // Adopted cleanly: stamp marker so future launches skip full quick_check & never re-download
+                writeDbCompleteMarker(sha256 = "adopted", schemaVersion = REQUIRED_DB_SCHEMA_VERSION)
             }
             true
         } catch (_: Exception) {
@@ -1900,7 +1970,15 @@ class SumoDatabase(private val context: Context) {
         val filterOptions: SearchFilterOptions
     )
 
-    private companion object SearchNormalization {
+    companion object {
+        const val REQUIRED_DB_SCHEMA_VERSION = 1
+
+        private val REQUIRED_CORE_TABLES = arrayOf(
+            "basho", "rikishi", "banzuke", "torikumi",
+            "heya", "kimarite", "all_time_yusho", "all_time_sansho",
+            "rekidai_yokozuna_ozeki", "scrape_meta"
+        )
+
         private val RANK_TIER_BITS: Map<String, Int> = mapOf(
             "横綱" to (1 shl 0),
             "大関" to (1 shl 1),
@@ -2047,7 +2125,7 @@ class SumoDatabase(private val context: Context) {
                        real_name, real_name_sumodb, shikona_history, shikona_history_sumodb,
                        toshiyori_history, is_retired, current_rank,
                        highest_rank, highest_rank_sumodb,
-                       heya_name, heya_en, shusshin, university,
+                       heya_name, shusshin, university,
                        thumb_local_path, photo_local_path, sumodb_photo_local_path,
                        career_wins, makuuchi_wins, yusho_makuuchi,
                        debut_basho, intai_basho, career_basho_count, makuuchi_basho_count,
@@ -2075,24 +2153,23 @@ class SumoDatabase(private val context: Context) {
                     val hrOfficial = if (c.isNull(14)) null else c.getString(14)
                     val hrSumodb = if (c.isNull(15)) null else c.getString(15)
                     val heyaName = if (c.isNull(16)) null else c.getString(16)
-                    val heyaEn = if (c.isNull(17)) null else c.getString(17)
-                    val shusshin = if (c.isNull(18)) null else c.getString(18)
-                    val university = if (c.isNull(19)) null else c.getString(19)
-                    val thumbPath = if (c.isNull(20)) null else c.getString(20)
-                    val photoPath = if (c.isNull(21)) null else c.getString(21)
-                    val sumodbPhotoPath = if (c.isNull(22)) null else c.getString(22)
-                    val careerWins = if (c.isNull(23)) null else c.getInt(23)
-                    val makuuchiWins = if (c.isNull(24)) null else c.getInt(24)
-                    val yushoMakuuchi = if (c.isNull(25)) null else c.getInt(25)
-                    val debutBasho = if (c.isNull(26)) null else c.getString(26)
-                    val intaiBasho = if (c.isNull(27)) null else c.getString(27)
-                    val careerBashoCount = if (c.isNull(28)) null else c.getInt(28)
-                    val makuuchiBashoCount = if (c.isNull(29)) null else c.getInt(29)
-                    val shukun = if (c.isNull(30)) 0 else c.getInt(30)
-                    val kanto = if (c.isNull(31)) 0 else c.getInt(31)
-                    val gino = if (c.isNull(32)) 0 else c.getInt(32)
-                    val kinboshiCount = if (c.isNull(33)) null else c.getInt(33)
-                    val junYushoMakuuchi = if (c.isNull(34)) null else c.getInt(34)
+                    val shusshin = if (c.isNull(17)) null else c.getString(17)
+                    val university = if (c.isNull(18)) null else c.getString(18)
+                    val thumbPath = if (c.isNull(19)) null else c.getString(19)
+                    val photoPath = if (c.isNull(20)) null else c.getString(20)
+                    val sumodbPhotoPath = if (c.isNull(21)) null else c.getString(21)
+                    val careerWins = if (c.isNull(22)) null else c.getInt(22)
+                    val makuuchiWins = if (c.isNull(23)) null else c.getInt(23)
+                    val yushoMakuuchi = if (c.isNull(24)) null else c.getInt(24)
+                    val debutBasho = if (c.isNull(25)) null else c.getString(25)
+                    val intaiBasho = if (c.isNull(26)) null else c.getString(26)
+                    val careerBashoCount = if (c.isNull(27)) null else c.getInt(27)
+                    val makuuchiBashoCount = if (c.isNull(28)) null else c.getInt(28)
+                    val shukun = if (c.isNull(29)) 0 else c.getInt(29)
+                    val kanto = if (c.isNull(30)) 0 else c.getInt(30)
+                    val gino = if (c.isNull(31)) 0 else c.getInt(31)
+                    val kinboshiCount = if (c.isNull(32)) null else c.getInt(32)
+                    val junYushoMakuuchi = if (c.isNull(33)) null else c.getInt(33)
 
                     val isActive = !isRetired && !currentRank.isNullOrBlank()
                     val heyaTrim = heyaName?.trim().orEmpty()
@@ -2123,6 +2200,7 @@ class SumoDatabase(private val context: Context) {
                         uniCounts[uniTrim] = (uniCounts[uniTrim] ?: 0) + 1
                     }
 
+                    // Match strictly against rikishi name fields (heya / birthplace / university have dedicated dropdown filters)
                     blobSb.setLength(0)
                     fun appendField(v: String?) {
                         if (!v.isNullOrBlank()) {
@@ -2139,10 +2217,6 @@ class SumoDatabase(private val context: Context) {
                     appendField(shikonaHist)
                     if (!shikonaHistSumodb.isNullOrBlank() && shikonaHistSumodb != shikonaHist) appendField(shikonaHistSumodb)
                     appendField(toshiyoriHist)
-                    appendField(heyaName)
-                    appendField(heyaEn)
-                    appendField(shusshin)
-                    appendField(university)
 
                     val summary = RikishiSummary(
                         id = id,
