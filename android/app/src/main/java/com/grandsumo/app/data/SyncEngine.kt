@@ -433,6 +433,11 @@ class SyncEngine(
         val bashoId = patch.optString("basho_id", "")
         val tablesObj = patch.optJSONObject("tables") ?: JSONObject()
 
+        val bashoScopedReplaceTables = setOf(
+            "banzuke", "basho_awards", "basho_kaimei", "basho_shindeshi",
+            "basho_intai", "all_time_yusho", "all_time_sansho"
+        )
+
         d.beginTransaction()
         try {
             val tableNames = tablesObj.keys()
@@ -446,6 +451,36 @@ class SyncEngine(
                     while (c.moveToNext()) validCols.add(c.getString(1))
                 }
                 if (validCols.isEmpty()) continue
+
+                // Prevent duplicate auto-increment rows when both phone live pull & GitHub patch touch the same day,
+                // while preserving any NEWER match day that the phone already pulled ahead of the cloud patch!
+                if (tbl == "torikumi") {
+                    val slices = HashSet<Triple<String, Int, Int>>()
+                    for (i in 0 until rows.length()) {
+                        val r = rows.getJSONObject(i)
+                        val bid = r.optString("basho_id", "")
+                        if (bid.isNotBlank() && r.has("day")) {
+                            slices.add(Triple(bid, r.optInt("day", 0), r.optInt("is_playoff", 0)))
+                        }
+                    }
+                    slices.forEach { (bid, dayVal, poVal) ->
+                        d.execSQL(
+                            "DELETE FROM torikumi WHERE basho_id = ? AND day = ? AND is_playoff = ?",
+                            arrayOf<Any>(bid, dayVal, poVal)
+                        )
+                    }
+                } else if (tbl in bashoScopedReplaceTables) {
+                    val bids = HashSet<String>()
+                    for (i in 0 until rows.length()) {
+                        val bid = rows.getJSONObject(i).optString("basho_id", "")
+                        if (bid.isNotBlank()) bids.add(bid)
+                    }
+                    bids.forEach { bid ->
+                        d.execSQL("DELETE FROM $tbl WHERE basho_id = ?", arrayOf<Any>(bid))
+                    }
+                } else if ((tbl == "heya_rikishi_roster" || tbl == "heya_staff") && rows.length() >= 100) {
+                    d.execSQL("DELETE FROM $tbl")
+                }
 
                 for (i in 0 until rows.length()) {
                     val row = rows.getJSONObject(i)
