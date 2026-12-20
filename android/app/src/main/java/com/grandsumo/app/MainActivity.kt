@@ -8,14 +8,20 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -25,9 +31,19 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
@@ -40,8 +56,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import com.grandsumo.app.ui.components.GrandSumoBottomBar
 import com.grandsumo.app.ui.components.GrandSumoNavigationRail
@@ -153,7 +177,7 @@ class MainActivity : ComponentActivity() {
 
                 LaunchedEffect(dataReady) {
                     if (dataReady && syncEngine.autoCheckOnLaunch && syncEngine.baseUrl.isNotBlank()) {
-                        app.startCloudPatchCheck(silentIfNoChange = true)
+                        app.startLaunchAutoSyncIfNeeded()
                     }
                 }
 
@@ -449,33 +473,43 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
 
-                                if (windowLayout.useNavigationRail) {
-                                    Row(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
-                                        GrandSumoNavigationRail(
-                                            activeTab = activeBottomTab,
-                                            onSelectTab = switchRootTab
-                                        )
-                                        Box(
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .fillMaxHeight()
-                                                .background(SumoColors.Page)
-                                                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.End))
-                                                .navigationBarsPadding()
-                                        ) {
-                                            screenContent()
+                                Box(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
+                                    if (windowLayout.useNavigationRail) {
+                                        Row(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
+                                            GrandSumoNavigationRail(
+                                                activeTab = activeBottomTab,
+                                                onSelectTab = switchRootTab
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .fillMaxHeight()
+                                                    .background(SumoColors.Page)
+                                                    .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.End))
+                                                    .navigationBarsPadding()
+                                            ) {
+                                                screenContent()
+                                            }
+                                        }
+                                    } else {
+                                        Column(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
+                                            Box(modifier = Modifier.weight(1f).background(SumoColors.Page)) {
+                                                screenContent()
+                                            }
+                                            GrandSumoBottomBar(
+                                                activeTab = activeBottomTab,
+                                                onSelectTab = switchRootTab
+                                            )
                                         }
                                     }
-                                } else {
-                                    Column(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
-                                        Box(modifier = Modifier.weight(1f).background(SumoColors.Page)) {
-                                            screenContent()
+
+                                    SyncFeedbackOverlay(
+                                        app = app,
+                                        useNavigationRail = windowLayout.useNavigationRail,
+                                        onOpenLatestTorikumi = { bid, day ->
+                                            push(AppRoute.Torikumi(bid, initialDay = day))
                                         }
-                                        GrandSumoBottomBar(
-                                            activeTab = activeBottomTab,
-                                            onSelectTab = switchRootTab
-                                        )
-                                    }
+                                    )
                                 }
                             }
                         }
@@ -483,5 +517,160 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SyncFeedbackOverlay(
+    app: GrandSumoApp,
+    useNavigationRail: Boolean,
+    onOpenLatestTorikumi: (String, Int) -> Unit
+) {
+    val syncState by app.syncState.collectAsState()
+    val dialog = syncState.completionDialog
+    val toast = syncState.statusToast
+
+    LaunchedEffect(toast?.id) {
+        if (toast != null) {
+            delay(2800L)
+            app.dismissStatusToast()
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .navigationBarsPadding()
+            .padding(bottom = if (useNavigationRail) 18.dp else 76.dp, start = 16.dp, end = 16.dp),
+        contentAlignment = Alignment.BottomCenter
+    ) {
+        AnimatedVisibility(
+            visible = toast != null && dialog == null,
+            enter = fadeIn(tween(220)) + slideInVertically(tween(240)) { it / 2 },
+            exit = fadeOut(tween(220)) + slideOutVertically(tween(220)) { it / 2 }
+        ) {
+            toast?.let { t ->
+                Row(
+                    modifier = Modifier
+                        .shadow(6.dp, RoundedCornerShape(24.dp))
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(SumoColors.Indigo)
+                        .border(1.dp, SumoColors.Gold.copy(alpha = 0.55f), RoundedCornerShape(24.dp))
+                        .clickable { app.dismissStatusToast() }
+                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(18.dp)
+                            .clip(CircleShape)
+                            .background(SumoColors.RefreshGreen),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("✓", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                    }
+                    Text(
+                        text = t.message,
+                        color = Color.White,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+    }
+
+    if (dialog != null) {
+        AlertDialog(
+            onDismissRequest = { app.dismissCompletionDialog() },
+            shape = RoundedCornerShape(18.dp),
+            containerColor = SumoColors.CardBg,
+            title = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(if (dialog.updated) SumoColors.RefreshGreen else SumoColors.Indigo),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("✓", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
+                    }
+                    Text(
+                        text = dialog.title,
+                        color = SumoColors.Indigo,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = dialog.subtitle,
+                        color = SumoColors.Heading,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    if (dialog.detail.isNotBlank() && dialog.detail != dialog.subtitle) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(SumoColors.Page)
+                                .border(1.dp, SumoColors.TableBorder, RoundedCornerShape(10.dp))
+                                .padding(horizontal = 12.dp, vertical = 9.dp)
+                        ) {
+                            Text(
+                                text = dialog.detail,
+                                color = SumoColors.Text,
+                                fontSize = 12.5.sp,
+                                lineHeight = 18.sp
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                val jump = dialog.jumpTarget
+                if (jump != null) {
+                    Button(
+                        onClick = {
+                            app.dismissCompletionDialog()
+                            onOpenLatestTorikumi(jump.first, jump.second)
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = SumoColors.Indigo,
+                            contentColor = Color.White
+                        )
+                    ) {
+                        Text("最新取組を見る", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    }
+                } else {
+                    Button(
+                        onClick = { app.dismissCompletionDialog() },
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = SumoColors.Indigo,
+                            contentColor = Color.White
+                        )
+                    ) {
+                        Text("OK", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            },
+            dismissButton = {
+                if (dialog.jumpTarget != null) {
+                    TextButton(onClick = { app.dismissCompletionDialog() }) {
+                        Text("閉じる", color = SumoColors.MutedText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        )
     }
 }

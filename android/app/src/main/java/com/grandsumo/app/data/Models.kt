@@ -587,9 +587,11 @@ data class LiveRefreshResult(
     val dayParam: Int,
     val upsertedCount: Int,
     val message: String,
-    val patchAppliedCount: Int = 0
+    val patchAppliedCount: Int = 0,
+    val liveChecked: Boolean = true,
+    val liveChanged: Boolean = false
 ) {
-    val changed: Boolean get() = upsertedCount > 0 || patchAppliedCount > 0
+    val changed: Boolean get() = liveChanged || patchAppliedCount > 0
 }
 
 object DivisionNames {

@@ -12,6 +12,7 @@ import com.grandsumo.app.ui.theme.clearLocalBitmapCache
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -19,11 +20,28 @@ import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 
 @Immutable
+data class SyncCompletionDialogData(
+    val title: String,
+    val subtitle: String,
+    val detail: String,
+    val updated: Boolean,
+    val jumpTarget: Pair<String, Int>? = null
+)
+
+@Immutable
+data class SyncStatusToastData(
+    val id: Long,
+    val message: String
+)
+
+@Immutable
 data class SyncUiState(
     val progress: SyncProgress = SyncProgress(),
     val bannerMessage: String? = null,
     val bannerError: Boolean = false,
-    val latestJumpTarget: Pair<String, Int>? = null
+    val latestJumpTarget: Pair<String, Int>? = null,
+    val completionDialog: SyncCompletionDialogData? = null,
+    val statusToast: SyncStatusToastData? = null
 )
 
 class GrandSumoApp : Application() {
@@ -49,6 +67,7 @@ class GrandSumoApp : Application() {
     val syncState: StateFlow<SyncUiState> = _syncState.asStateFlow()
 
     private val syncInFlight = AtomicBoolean(false)
+    private val launchSyncTriggered = AtomicBoolean(false)
 
     override fun onCreate() {
         super.onCreate()
@@ -94,28 +113,57 @@ class GrandSumoApp : Application() {
         }
     }
 
+    fun dismissCompletionDialog() {
+        _syncState.value = _syncState.value.copy(completionDialog = null)
+    }
+
+    fun dismissStatusToast() {
+        _syncState.value = _syncState.value.copy(statusToast = null)
+    }
+
     fun startUnifiedRefresh() {
         if (!syncInFlight.compareAndSet(false, true)) return
         _syncState.value = SyncUiState(
             progress = SyncProgress(true, "最新データを確認中..."),
             bannerMessage = null,
             bannerError = false,
-            latestJumpTarget = null
+            latestJumpTarget = null,
+            completionDialog = null,
+            statusToast = null
         )
         appScope.launch {
             try {
-                val res = syncEngine.syncAllLatest { p ->
+                val res = syncEngine.syncAllLatest(forceLiveCheck = true) { p ->
                     _syncState.value = _syncState.value.copy(progress = p)
                 }
                 res.onSuccess { live ->
                     if (live.changed) {
                         notifyDataUpdated(alsoClearImages = live.patchAppliedCount > 0)
                     }
+                    val jump = live.bashoId.takeIf { it.isNotBlank() }?.let { it to live.dayParam }
+                    val dialog = if (live.changed) {
+                        SyncCompletionDialogData(
+                            title = "データ更新完了",
+                            subtitle = "データベースを最新状態に更新しました。",
+                            detail = live.message,
+                            updated = true,
+                            jumpTarget = jump
+                        )
+                    } else {
+                        SyncCompletionDialogData(
+                            title = "最新データ確認完了",
+                            subtitle = "データはすでに最新状態です。",
+                            detail = live.message,
+                            updated = false,
+                            jumpTarget = jump
+                        )
+                    }
                     _syncState.value = SyncUiState(
                         progress = SyncProgress(),
                         bannerMessage = live.message,
                         bannerError = false,
-                        latestJumpTarget = live.bashoId to live.dayParam
+                        latestJumpTarget = jump,
+                        completionDialog = dialog
                     )
                 }.onFailure { err ->
                     _syncState.value = SyncUiState(
@@ -132,45 +180,54 @@ class GrandSumoApp : Application() {
         }
     }
 
-    fun startCloudPatchCheck(silentIfNoChange: Boolean = false) {
-        if (!syncInFlight.compareAndSet(false, true)) return
-        if (!silentIfNoChange) {
+    /**
+     * Runs once per cold launch in the background:
+     *  1. Checks & applies GitHub incremental patches (or base DB upgrade if far behind)
+     *  2. Checks SumoDB live match-day results (smart-cooldown gated)
+     *  3. Shows a completion dialog if data actually updated, or a brief floating confirmation pill
+     *     when verified already up-to-date. Fails silently when offline.
+     */
+    fun startLaunchAutoSyncIfNeeded() {
+        if (!launchSyncTriggered.compareAndSet(false, true)) return
+        appScope.launch {
+            delay(900L)
+            if (!syncInFlight.compareAndSet(false, true)) return@launch
             _syncState.value = _syncState.value.copy(
-                progress = SyncProgress(true, "増分パッチを確認中..."),
-                bannerMessage = null,
+                progress = SyncProgress(true, "最新データを確認中..."),
                 bannerError = false
             )
-        }
-        appScope.launch {
             try {
-                val res = syncEngine.checkAndApplyCloudPatches { p ->
-                    if (!silentIfNoChange) {
-                        _syncState.value = _syncState.value.copy(progress = p)
-                    }
+                val res = syncEngine.syncAllLatest(forceLiveCheck = false) { p ->
+                    _syncState.value = _syncState.value.copy(progress = p)
                 }
-                res.onSuccess { patchRes ->
-                    if (patchRes.changed) {
-                        notifyDataUpdated(alsoClearImages = true)
+                res.onSuccess { live ->
+                    val jump = live.bashoId.takeIf { it.isNotBlank() }?.let { it to live.dayParam }
+                    if (live.changed) {
+                        notifyDataUpdated(alsoClearImages = live.patchAppliedCount > 0)
                         _syncState.value = SyncUiState(
                             progress = SyncProgress(),
-                            bannerMessage = patchRes.message,
-                            bannerError = false
+                            bannerMessage = live.message,
+                            bannerError = false,
+                            latestJumpTarget = jump,
+                            completionDialog = SyncCompletionDialogData(
+                                title = "データ更新完了",
+                                subtitle = "データベースを最新状態に更新しました。",
+                                detail = live.message,
+                                updated = true,
+                                jumpTarget = jump
+                            )
                         )
-                    } else if (!silentIfNoChange) {
-                        _syncState.value = SyncUiState(
+                    } else {
+                        _syncState.value = _syncState.value.copy(
                             progress = SyncProgress(),
-                            bannerMessage = patchRes.message,
-                            bannerError = false
+                            statusToast = SyncStatusToastData(
+                                id = System.currentTimeMillis(),
+                                message = "最新データ確認済み（すでに最新です）"
+                            )
                         )
                     }
-                }.onFailure { err ->
-                    if (!silentIfNoChange) {
-                        _syncState.value = SyncUiState(
-                            progress = SyncProgress(),
-                            bannerMessage = "パッチ確認失敗: ${err.message ?: "通信エラー"}",
-                            bannerError = true
-                        )
-                    }
+                }.onFailure {
+                    // Fail silently during background launch so offline reading is undisturbed
                 }
             } finally {
                 _syncState.value = _syncState.value.copy(progress = SyncProgress())

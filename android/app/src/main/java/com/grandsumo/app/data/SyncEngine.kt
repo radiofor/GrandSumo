@@ -6,6 +6,7 @@ import android.database.sqlite.SQLiteDatabase
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -24,6 +25,7 @@ import java.net.URL
 import java.security.MessageDigest
 import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
 import java.util.Locale
 import java.util.zip.GZIPInputStream
 import java.util.zip.ZipInputStream
@@ -43,6 +45,13 @@ class SyncEngine(
     companion object {
         const val DEFAULT_RELEASE_BASE_URL =
             "https://github.com/radiofor/GrandSumo/releases/download/data-latest"
+
+        private const val SYNC_PREFS_NAME = "grandsumo_sync_prefs"
+        private const val KEY_LAST_LIVE_CHECK_MS = "last_live_check_epoch_ms"
+        private const val ACTIVE_WINDOW_COOLDOWN_MS = 20L * 60_000L   // 20 min during honbasho / odd-month window
+        private const val OFF_SEASON_COOLDOWN_MS = 6L * 3_600_000L    // 6 hours during off-season
+        private const val MAX_GAP_BACKFILL_DAYS = 2
+        private val TOKYO_ZONE: ZoneId = ZoneId.of("Asia/Tokyo")
 
         private val SAFE_PATCH_ID_REGEX = Regex("^[A-Za-z0-9._-]+$")
         private val BASHO_ID_REGEX = Regex("^\\d{6}$")
@@ -79,6 +88,10 @@ class SyncEngine(
             0x20BB7 to '吉'.code, '鷗'.code to '鴎'.code, '鹽'.code to '塩'.code,
             '黑'.code to '黒'.code, '靑'.code to '青'.code
         )
+    }
+
+    private val syncPrefs by lazy {
+        context.getSharedPreferences(SYNC_PREFS_NAME, Context.MODE_PRIVATE)
     }
 
     val baseUrl: String = DEFAULT_RELEASE_BASE_URL
@@ -818,24 +831,38 @@ class SyncEngine(
                 }
                 if (validCols.isEmpty()) continue
 
+                val skippedTorikumiSlices = HashSet<Triple<String, Int, Int>>()
                 if (tbl == "rikishi") {
                     reconcilePatchedRikishiIds(d, rows)
                 } else if (tbl == "torikumi") {
                     // Replace only the exact (basho_id, day, is_playoff) slices present in this patch,
-                    // preserving any newer match day pulled live on the phone!
-                    val slices = HashSet<Triple<String, Int, Int>>()
+                    // preserving any newer match day OR already-decided live results pulled on the phone!
+                    val sliceDecidedCount = HashMap<Triple<String, Int, Int>, Int>()
                     for (i in 0 until rows.length()) {
                         val r = rows.getJSONObject(i)
                         val bid = r.optString("basho_id", "")
                         if (bid.isNotBlank() && r.has("day")) {
-                            slices.add(Triple(bid, r.optInt("day", 0), r.optInt("is_playoff", 0)))
+                            val key = Triple(bid, r.optInt("day", 0), r.optInt("is_playoff", 0))
+                            val ws = r.optString("winner_side", "").trim().lowercase(Locale.US)
+                            val decidedInc = if (ws.isNotEmpty() && ws != "none") 1 else 0
+                            sliceDecidedCount[key] = (sliceDecidedCount[key] ?: 0) + decidedInc
                         }
                     }
-                    slices.forEach { (bid, dayVal, poVal) ->
-                        d.execSQL(
-                            "DELETE FROM torikumi WHERE basho_id = ? AND day = ? AND is_playoff = ?",
-                            arrayOf<Any>(bid, dayVal, poVal)
-                        )
+                    sliceDecidedCount.forEach { (slice, patchDecided) ->
+                        val (bid, dayVal, poVal) = slice
+                        val localDecided = d.rawQuery(
+                            "SELECT SUM(CASE WHEN winner_side IS NOT NULL AND winner_side != '' AND winner_side != 'none' THEN 1 ELSE 0 END) " +
+                                "FROM torikumi WHERE basho_id = ? AND day = ? AND is_playoff = ?",
+                            arrayOf(bid, dayVal.toString(), poVal.toString())
+                        ).use { c -> if (c.moveToFirst() && !c.isNull(0)) c.getInt(0) else 0 }
+                        if (localDecided > patchDecided) {
+                            skippedTorikumiSlices.add(slice)
+                        } else {
+                            d.execSQL(
+                                "DELETE FROM torikumi WHERE basho_id = ? AND day = ? AND is_playoff = ?",
+                                arrayOf<Any>(bid, dayVal, poVal)
+                            )
+                        }
                     }
                 } else if (tbl in BASHO_SCOPED_REPLACE_TABLES) {
                     val bids = HashSet<String>()
@@ -852,6 +879,14 @@ class SyncEngine(
 
                 for (i in 0 until rows.length()) {
                     val row = rows.getJSONObject(i)
+                    if (tbl == "torikumi" && skippedTorikumiSlices.isNotEmpty()) {
+                        val slice = Triple(
+                            row.optString("basho_id", ""),
+                            row.optInt("day", 0),
+                            row.optInt("is_playoff", 0)
+                        )
+                        if (slice in skippedTorikumiSlices) continue
+                    }
                     val cv = ContentValues()
                     val keys = row.keys()
                     while (keys.hasNext()) {
@@ -988,40 +1023,128 @@ class SyncEngine(
     // 4. Layer B: Live Match-Day Direct Refresh from SumoDB into Local SQLite
     // =========================================================================
 
+    private fun shouldAutoCheckWebsite(d: SQLiteDatabase): Boolean {
+        val lastCheckMs = syncPrefs.getLong(KEY_LAST_LIVE_CHECK_MS, 0L)
+        if (lastCheckMs <= 0L) return true
+
+        val latestBasho = d.rawQuery("SELECT MAX(basho_id) FROM basho", null).use { c ->
+            if (c.moveToFirst()) c.getString(0)?.trim()?.ifBlank { null } else null
+        }
+        val maxDecidedDay = if (!latestBasho.isNullOrBlank()) {
+            d.rawQuery(
+                "SELECT MAX(day) FROM torikumi WHERE basho_id = ? AND is_playoff = 0 " +
+                    "AND winner_side IS NOT NULL AND winner_side != '' AND winner_side != 'none'",
+                arrayOf(latestBasho)
+            ).use { c -> if (c.moveToFirst() && !c.isNull(0)) c.getInt(0) else 0 }
+        } else {
+            0
+        }
+
+        val nowJp = LocalDate.now(TOKYO_ZONE)
+        val currentYm = String.format(Locale.US, "%04d%02d", nowJp.year, nowJp.monthValue)
+        val isOddMonthWindow = (nowJp.monthValue % 2 == 1) &&
+            (latestBasho == null || latestBasho < currentYm || nowJp.dayOfMonth <= 28)
+        val isActiveWindow = (maxDecidedDay < 15) || isOddMonthWindow
+        val cooldownMs = if (isActiveWindow) ACTIVE_WINDOW_COOLDOWN_MS else OFF_SEASON_COOLDOWN_MS
+        return (System.currentTimeMillis() - lastCheckMs) >= cooldownMs
+    }
+
+    private fun recordLiveCheckNow() {
+        syncPrefs.edit().putLong(KEY_LAST_LIVE_CHECK_MS, System.currentTimeMillis()).apply()
+    }
+
+    private fun getLocalLatestBashoAndDay(d: SQLiteDatabase): Pair<String, Int> {
+        val bid = d.rawQuery("SELECT MAX(basho_id) FROM basho", null).use { c ->
+            if (c.moveToFirst()) c.getString(0)?.trim().orEmpty() else ""
+        }
+        if (bid.isBlank()) return "" to 15
+        val day = d.rawQuery(
+            "SELECT MAX(day) FROM torikumi WHERE basho_id = ? AND is_playoff = 0",
+            arrayOf(bid)
+        ).use { c -> if (c.moveToFirst() && !c.isNull(0)) c.getInt(0) else 15 }
+        return bid to day.coerceIn(1, 15)
+    }
+
     /**
-     * Unified 1-tap refresh for the Home screen:
-     *  1. Checks & applies any new Layer A cloud incremental patches (non-torikumi + banzuke + portraits)
-     *  2. Fetches the absolute latest live match day from SumoDB (Layer B)
-     *  3. Invalidates caches and returns the latest (bashoId, dayParam) for instant jump
+     * Unified 2-stage refresh (used by both Home manual refresh and background launch sync):
+     *  1. Layer A: Checks & applies any new GitHub cloud incremental patches / base DB updates first
+     *  2. Layer B: Checks SumoDB live match-day results (always on manual refresh; smart-cooldown gated
+     *     on launch), diffs against local DB so unchanged days perform zero writes, and optionally
+     *     backfills up to 2 earlier missing/undecided days in the current basho.
      */
     suspend fun syncAllLatest(
+        forceLiveCheck: Boolean = true,
         onProgress: (SyncProgress) -> Unit = {}
     ): Result<LiveRefreshResult> = withContext(Dispatchers.IO) {
         writeMutex.withLock {
             runCatching {
                 var patchApplied = 0
                 var patchNote: String? = null
+                var patchFailure: Throwable? = null
                 if (baseUrl.isNotBlank()) {
-                    runCatching { checkAndApplyCloudPatchesLocked(onProgress) }.onSuccess { res ->
-                        patchApplied = res.appliedCount
-                        if (res.changed) patchNote = res.message
-                    }
+                    runCatching { checkAndApplyCloudPatchesLocked(onProgress) }
+                        .onSuccess { res ->
+                            patchApplied = res.appliedCount
+                            if (res.changed) patchNote = res.message
+                        }
+                        .onFailure { err ->
+                            patchFailure = err
+                        }
                 }
-                val liveRes = refreshLatestLiveLocked(onProgress)
-                if (liveRes.upsertedCount > 0 || patchApplied > 0) {
+
+                val d = database.open()
+                val shouldCheckSite = forceLiveCheck || shouldAutoCheckWebsite(d)
+                if (!shouldCheckSite) {
+                    val (localBid, localDay) = getLocalLatestBashoAndDay(d)
+                    if (patchApplied == 0 && patchFailure != null) {
+                        throw patchFailure!!
+                    }
+                    return@runCatching LiveRefreshResult(
+                        bashoId = localBid,
+                        dayParam = localDay,
+                        upsertedCount = 0,
+                        message = patchNote ?: "データはすでに最新状態です",
+                        patchAppliedCount = patchApplied,
+                        liveChecked = false,
+                        liveChanged = false
+                    )
+                }
+
+                val liveAttempt = runCatching { refreshLatestLiveLocked(onProgress) }
+                if (liveAttempt.isFailure) {
+                    if (patchApplied > 0) {
+                        val (localBid, localDay) = getLocalLatestBashoAndDay(database.open())
+                        return@runCatching LiveRefreshResult(
+                            bashoId = localBid,
+                            dayParam = localDay,
+                            upsertedCount = 0,
+                            message = patchNote ?: "増分パッチを適用しました",
+                            patchAppliedCount = patchApplied,
+                            liveChecked = false,
+                            liveChanged = false
+                        )
+                    }
+                    throw liveAttempt.exceptionOrNull()!!
+                }
+
+                val liveRes = liveAttempt.getOrThrow()
+                if (liveRes.liveChanged || patchApplied > 0) {
                     database.invalidateCaches()
                 }
-                val combined = if (patchNote != null) {
-                    "${patchNote} ／ ${liveRes.message}"
-                } else {
-                    liveRes.message
+                val combined = when {
+                    patchNote != null && liveRes.liveChanged -> "$patchNote ／ ${liveRes.message}"
+                    patchNote != null -> "$patchNote（最新取組も確認済み）"
+                    else -> liveRes.message
                 }
-                liveRes.copy(message = combined, patchAppliedCount = patchApplied)
+                liveRes.copy(
+                    message = combined,
+                    patchAppliedCount = patchApplied
+                )
             }
         }
     }
 
-    private fun refreshLatestLiveLocked(
+    private suspend fun refreshLatestLiveLocked(
         onProgress: (SyncProgress) -> Unit
     ): LiveRefreshResult {
         val d = database.open()
@@ -1046,9 +1169,9 @@ class SyncEngine(
             ?: 15
 
         val label = if (latestDayParam == 16) "決定戦" else "${latestDayParam}日目"
-        onProgress(SyncProgress(true, "${latestSumodbLabel ?: latestBashoId} $label を反映中..."))
+        onProgress(SyncProgress(true, "${latestSumodbLabel ?: latestBashoId} $label を確認中..."))
 
-        val (upserted, insertedNewBasho) = upsertResultsDocument(
+        val mainOut = upsertResultsDocument(
             d = d,
             doc = doc,
             bashoId = latestBashoId,
@@ -1057,34 +1180,97 @@ class SyncEngine(
         )
 
         val hasPlayoffOption = doc.selectFirst("select#xday option[value=16]") != null
-        var playoffCount = 0
+        var playoffOut = SliceUpsertOutcome(0, false, false)
         if (latestDayParam == 15 && hasPlayoffOption) {
             runCatching {
+                delay(250)
                 val pDoc = Jsoup.connect("https://sumodb.sumogames.de/Results.aspx?b=$latestBashoId&d=16&l=j")
                     .userAgent("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/124.0 Mobile Safari/537.36")
                     .timeout(15_000)
                     .get()
-                playoffCount = upsertResultsDocument(d, pDoc, latestBashoId, 16, latestSumodbLabel).first
+                playoffOut = upsertResultsDocument(d, pDoc, latestBashoId, 16, latestSumodbLabel)
             }
         }
 
-        if (insertedNewBasho || upserted > 0 || playoffCount > 0) {
+        // Politely backfill up to MAX_GAP_BACKFILL_DAYS recent earlier days if missing or still undecided
+        var backfillBouts = 0
+        var backfillDays = 0
+        val maxCheckDay = minOf(latestDayParam, 15) - 1
+        if (maxCheckDay >= 1) {
+            val gapDays = ArrayList<Int>(MAX_GAP_BACKFILL_DAYS)
+            for (candDay in maxCheckDay downTo 1) {
+                if (gapDays.size >= MAX_GAP_BACKFILL_DAYS) break
+                val needsFetch = d.rawQuery(
+                    "SELECT COUNT(*), SUM(CASE WHEN winner_side IS NULL OR winner_side = '' OR winner_side = 'none' THEN 1 ELSE 0 END) " +
+                        "FROM torikumi WHERE basho_id = ? AND day = ? AND is_playoff = 0",
+                    arrayOf(latestBashoId, candDay.toString())
+                ).use { c ->
+                    if (c.moveToFirst()) {
+                        val cnt = c.getInt(0)
+                        val undecided = if (c.isNull(1)) 0 else c.getInt(1)
+                        cnt == 0 || undecided > 0
+                    } else true
+                }
+                if (needsFetch) gapDays.add(candDay)
+            }
+            for (gapDay in gapDays.reversed()) {
+                runCatching {
+                    delay(300)
+                    onProgress(SyncProgress(true, "${latestSumodbLabel ?: latestBashoId} ${gapDay}日目の未反映分を補完中..."))
+                    val gDoc = Jsoup.connect("https://sumodb.sumogames.de/Results.aspx?b=$latestBashoId&d=$gapDay&l=j")
+                        .userAgent("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/124.0 Mobile Safari/537.36")
+                        .timeout(15_000)
+                        .get()
+                    val gOut = upsertResultsDocument(d, gDoc, latestBashoId, gapDay, latestSumodbLabel)
+                    if (gOut.changed) {
+                        backfillBouts += gOut.writtenCount
+                        backfillDays++
+                    }
+                }
+            }
+        }
+
+        recordLiveCheckNow()
+
+        val anyChanged = mainOut.changed || playoffOut.changed || backfillDays > 0
+        val totalWritten = mainOut.writtenCount + playoffOut.writtenCount + backfillBouts
+        if (anyChanged) {
             database.invalidateCaches()
         }
 
         val displayBasho = latestSumodbLabel ?: latestBashoId
         val msg = when {
-            upserted == 0 -> "$displayBasho $label の取組データはまだ公開されていません"
-            playoffCount > 0 -> "$displayBasho $label（${upserted}番）＋決定戦（${playoffCount}番）を取得しました"
-            else -> "$displayBasho $label の最新取組（${upserted}番）を取得しました"
+            !anyChanged && mainOut.parsedCount == 0 ->
+                "$displayBasho $label の取組データはまだ公開されていません"
+            !anyChanged ->
+                "データはすでに最新状態です（$displayBasho $label）"
+            playoffOut.changed && backfillDays > 0 ->
+                "$displayBasho $label・決定戦および前日までの未反映分（計${totalWritten}番）を更新しました"
+            playoffOut.changed ->
+                "$displayBasho $label（${mainOut.writtenCount}番）＋決定戦（${playoffOut.writtenCount}番）を更新しました"
+            backfillDays > 0 && mainOut.changed ->
+                "$displayBasho $label と未反映${backfillDays}日分（計${totalWritten}番）を更新しました"
+            backfillDays > 0 ->
+                "$displayBasho の未反映${backfillDays}日分（${backfillBouts}番）を補完しました"
+            else ->
+                "$displayBasho $label の最新取組（${mainOut.writtenCount}番）を更新しました"
         }
         return LiveRefreshResult(
             bashoId = latestBashoId,
             dayParam = latestDayParam,
-            upsertedCount = upserted + playoffCount,
-            message = msg
+            upsertedCount = totalWritten,
+            message = msg,
+            liveChecked = true,
+            liveChanged = anyChanged
         )
     }
+
+    private data class SliceUpsertOutcome(
+        val writtenCount: Int,
+        val changed: Boolean,
+        val insertedNewBasho: Boolean,
+        val parsedCount: Int = writtenCount
+    )
 
     private data class ParsedBout(
         val divCode: Int,
@@ -1103,13 +1289,72 @@ class SyncEngine(
         val kimName: String?
     )
 
+    private fun resolveBoutOutcome(pb: ParsedBout, eRid: Int, wRid: Int): Triple<String, Int, Int?> = when {
+        "fusensho" in pb.eGif -> Triple("east", 1, eRid)
+        "fusensho" in pb.wGif -> Triple("west", 1, wRid)
+        "shiro" in pb.eGif || "hansokugachi" in pb.eGif -> Triple("east", 0, eRid)
+        "shiro" in pb.wGif || "hansokugachi" in pb.wGif -> Triple("west", 0, wRid)
+        "hikiwake" in pb.eGif || "itamiwake" in pb.eGif || "azukari" in pb.eGif -> Triple("draw", 0, null)
+        else -> Triple("none", 0, null)
+    }
+
+    private fun isSliceIdenticalToDb(
+        d: SQLiteDatabase,
+        bashoId: String,
+        storeDay: Int,
+        isPlayoff: Int,
+        liveBoutDate: String?,
+        parsed: List<ParsedBout>,
+        sdbToRid: Map<Int, Int>
+    ): Boolean {
+        // Any brand-new rikishi means local DB does not have this slice yet
+        for (pb in parsed) {
+            if (pb.eSdb !in sdbToRid || pb.wSdb !in sdbToRid) return false
+        }
+        val sortedIncoming = parsed.sortedWith(compareBy<ParsedBout> { it.divCode }.thenBy { it.boutOrder })
+        var idx = 0
+        d.rawQuery(
+            "SELECT division_code, bout_order, east_rikishi_id, west_rikishi_id, " +
+                "east_rank, west_rank, east_record_raw, west_record_raw, " +
+                "winner_side, is_fusensho, kimarite_name, youtube_url, bout_date " +
+                "FROM torikumi WHERE basho_id = ? AND day = ? AND is_playoff = ? " +
+                "ORDER BY division_code ASC, bout_order ASC",
+            arrayOf(bashoId, storeDay.toString(), isPlayoff.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                if (idx >= sortedIncoming.size) return false
+                val pb = sortedIncoming[idx++]
+                val eRid = sdbToRid[pb.eSdb] ?: return false
+                val wRid = sdbToRid[pb.wSdb] ?: return false
+                val (winnerSide, isFusen, _) = resolveBoutOutcome(pb, eRid, wRid)
+
+                if (c.getInt(0) != pb.divCode) return false
+                if (c.getInt(1) != pb.boutOrder) return false
+                if (c.getInt(2) != eRid) return false
+                if (c.getInt(3) != wRid) return false
+                if ((c.getString(4)?.trim() ?: "") != (pb.eRank?.trim() ?: "")) return false
+                if ((c.getString(5)?.trim() ?: "") != (pb.wRank?.trim() ?: "")) return false
+                if ((c.getString(6)?.trim() ?: "") != (pb.eRec?.trim() ?: "")) return false
+                if ((c.getString(7)?.trim() ?: "") != (pb.wRec?.trim() ?: "")) return false
+                if ((c.getString(8)?.trim() ?: "none") != winnerSide) return false
+                if (c.getInt(9) != isFusen) return false
+                if ((c.getString(10)?.trim() ?: "") != (pb.kimName?.trim() ?: "")) return false
+                if ((c.getString(11)?.trim() ?: "") != (pb.ytUrl?.trim() ?: "")) return false
+                val dbDate = c.getString(12)?.trim() ?: ""
+                val newDate = liveBoutDate?.trim() ?: ""
+                if (newDate.isNotEmpty() && dbDate != newDate) return false
+            }
+        }
+        return idx == sortedIncoming.size
+    }
+
     private fun upsertResultsDocument(
         d: SQLiteDatabase,
         doc: org.jsoup.nodes.Document,
         bashoId: String,
         dayParam: Int,
         sumodbLabel: String?
-    ): Pair<Int, Boolean> {
+    ): SliceUpsertOutcome {
         val divMap = mapOf("幕内" to 1, "十両" to 2, "幕下" to 3, "三段目" to 4, "序二段" to 5, "序ノ口" to 6)
 
         // 1. Parse all bouts into memory FIRST — never DELETE existing local bouts if HTML changed or is empty!
@@ -1156,7 +1401,7 @@ class SyncEngine(
                 )
             }
         }
-        if (parsed.isEmpty()) return 0 to false
+        if (parsed.isEmpty()) return SliceUpsertOutcome(0, changed = false, insertedNewBasho = false, parsedCount = 0)
 
         val neededSdbs = HashSet<Int>(parsed.size * 2).apply {
             for (pb in parsed) {
@@ -1172,15 +1417,56 @@ class SyncEngine(
                 while (c.moveToNext()) sdbToRid[c.getInt(0)] = c.getInt(1)
             }
         }
+
+        val isPlayoff = if (dayParam == 16) 1 else 0
+        val storeDay = if (dayParam == 16) 15 else dayParam
+
+        // Determine bout_date (existing DB -> basho start/end -> SumoDB <h2> Japanese date)
+        var liveBoutDate: String? = d.rawQuery(
+            "SELECT bout_date FROM torikumi WHERE basho_id = ? AND day = ? AND is_playoff = ? AND bout_date IS NOT NULL AND bout_date != '' LIMIT 1",
+            arrayOf(bashoId, storeDay.toString(), isPlayoff.toString())
+        ).use { c -> if (c.moveToFirst()) c.getString(0) else null }
+
+        if (liveBoutDate.isNullOrBlank()) {
+            liveBoutDate = d.rawQuery(
+                "SELECT start_date, end_date FROM basho WHERE basho_id = ?",
+                arrayOf(bashoId)
+            ).use { c ->
+                if (c.moveToFirst()) {
+                    val st = c.getString(0)?.trim()?.ifBlank { null }
+                    val en = c.getString(1)?.trim()?.ifBlank { null }
+                    when {
+                        isPlayoff == 1 && en != null -> en
+                        isPlayoff == 1 && st != null -> runCatching { LocalDate.parse(st).plusDays(14).toString() }.getOrNull()
+                        st != null && storeDay in 1..15 -> runCatching { LocalDate.parse(st).plusDays((storeDay - 1).toLong()).toString() }.getOrNull()
+                        else -> null
+                    }
+                } else null
+            }
+        }
+        if (liveBoutDate.isNullOrBlank()) {
+            val h2Text = doc.selectFirst("h2")?.text() ?: ""
+            H2_JP_DATE_REGEX.find(h2Text)?.let { m ->
+                val y = m.groupValues[1].toIntOrNull()
+                val mo = m.groupValues[2].toIntOrNull()
+                val da = m.groupValues[3].toIntOrNull()
+                if (y != null && mo in 1..12 && da in 1..31) {
+                    liveBoutDate = String.format(Locale.US, "%04d-%02d-%02d", y, mo, da)
+                }
+            }
+        }
+
+        val bExists = d.rawQuery("SELECT 1 FROM basho WHERE basho_id = ?", arrayOf(bashoId)).use { it.moveToFirst() }
+        if (bExists && isSliceIdenticalToDb(d, bashoId, storeDay, isPlayoff, liveBoutDate, parsed, sdbToRid)) {
+            return SliceUpsertOutcome(writtenCount = 0, changed = false, insertedNewBasho = false, parsedCount = parsed.size)
+        }
+
         val kimNameToId = HashMap<String, Int>()
         d.rawQuery("SELECT name, torikumi_kimarite_id FROM kimarite WHERE torikumi_kimarite_id IS NOT NULL", null).use { c ->
             while (c.moveToNext()) kimNameToId[c.getString(0)] = c.getInt(1)
         }
         kimNameToId["浴びせ倒し"] = kimNameToId["浴びせ倒し"] ?: 3
         kimNameToId["襷反り"] = kimNameToId["襷反り"] ?: 50
-
-        val isPlayoff = if (dayParam == 16) 1 else 0
-        val storeDay = if (dayParam == 16) 15 else dayParam
 
         // Determine if storeDay is >= the latest day already in DB for this basho (so we don't overwrite final records with Day 3!)
         val maxExistingDay = d.rawQuery(
@@ -1193,7 +1479,6 @@ class SyncEngine(
         var insertedNewBasho = false
         d.beginTransactionNonExclusive()
         try {
-            val bExists = d.rawQuery("SELECT 1 FROM basho WHERE basho_id = ?", arrayOf(bashoId)).use { it.moveToFirst() }
             if (!bExists) {
                 val h1 = doc.selectFirst("h1")?.text()?.replace(Regex("\\d+日目|決定戦"), "")?.trim()
                     ?: "${bashoId.take(4)}年${bashoId.drop(4).toIntOrNull() ?: 1}月場所"
@@ -1208,41 +1493,6 @@ class SyncEngine(
                 insertedNewBasho = true
             }
 
-            // Determine bout_date (existing DB -> basho start/end -> SumoDB <h2> Japanese date)
-            var liveBoutDate: String? = d.rawQuery(
-                "SELECT bout_date FROM torikumi WHERE basho_id = ? AND day = ? AND is_playoff = ? AND bout_date IS NOT NULL AND bout_date != '' LIMIT 1",
-                arrayOf(bashoId, storeDay.toString(), isPlayoff.toString())
-            ).use { c -> if (c.moveToFirst()) c.getString(0) else null }
-
-            if (liveBoutDate.isNullOrBlank()) {
-                liveBoutDate = d.rawQuery(
-                    "SELECT start_date, end_date FROM basho WHERE basho_id = ?",
-                    arrayOf(bashoId)
-                ).use { c ->
-                    if (c.moveToFirst()) {
-                        val st = c.getString(0)?.trim()?.ifBlank { null }
-                        val en = c.getString(1)?.trim()?.ifBlank { null }
-                        when {
-                            isPlayoff == 1 && en != null -> en
-                            isPlayoff == 1 && st != null -> runCatching { LocalDate.parse(st).plusDays(14).toString() }.getOrNull()
-                            st != null && storeDay in 1..15 -> runCatching { LocalDate.parse(st).plusDays((storeDay - 1).toLong()).toString() }.getOrNull()
-                            else -> null
-                        }
-                    } else null
-                }
-            }
-            if (liveBoutDate.isNullOrBlank()) {
-                val h2Text = doc.selectFirst("h2")?.text() ?: ""
-                H2_JP_DATE_REGEX.find(h2Text)?.let { m ->
-                    val y = m.groupValues[1].toIntOrNull()
-                    val mo = m.groupValues[2].toIntOrNull()
-                    val da = m.groupValues[3].toIntOrNull()
-                    if (y != null && mo in 1..12 && da in 1..31) {
-                        liveBoutDate = String.format(Locale.US, "%04d-%02d-%02d", y, mo, da)
-                    }
-                }
-            }
-
             d.execSQL(
                 "DELETE FROM torikumi WHERE basho_id = ? AND day = ? AND is_playoff = ?",
                 arrayOf<Any>(bashoId, storeDay, isPlayoff)
@@ -1252,17 +1502,7 @@ class SyncEngine(
                 val eRid = ensureRikishiId(d, sdbToRid, pb.eSdb, pb.eShikona)
                 val wRid = ensureRikishiId(d, sdbToRid, pb.wSdb, pb.wShikona)
                 val kimId = pb.kimName?.let { kimNameToId[it] }
-
-                var winnerSide = "none"
-                var isFusen = 0
-                var winnerRid: Int? = null
-                when {
-                    "fusensho" in pb.eGif -> { winnerSide = "east"; isFusen = 1; winnerRid = eRid }
-                    "fusensho" in pb.wGif -> { winnerSide = "west"; isFusen = 1; winnerRid = wRid }
-                    "shiro" in pb.eGif || "hansokugachi" in pb.eGif -> { winnerSide = "east"; winnerRid = eRid }
-                    "shiro" in pb.wGif || "hansokugachi" in pb.wGif -> { winnerSide = "west"; winnerRid = wRid }
-                    "hikiwake" in pb.eGif || "itamiwake" in pb.eGif || "azukari" in pb.eGif -> { winnerSide = "draw" }
-                }
+                val (winnerSide, isFusen, winnerRid) = resolveBoutOutcome(pb, eRid, wRid)
 
                 val cv = ContentValues().apply {
                     put("basho_id", bashoId)
@@ -1315,7 +1555,7 @@ class SyncEngine(
         } finally {
             d.endTransaction()
         }
-        return upserted to insertedNewBasho
+        return SliceUpsertOutcome(writtenCount = upserted, changed = true, insertedNewBasho = insertedNewBasho, parsedCount = parsed.size)
     }
 
     private fun ensureRikishiId(
