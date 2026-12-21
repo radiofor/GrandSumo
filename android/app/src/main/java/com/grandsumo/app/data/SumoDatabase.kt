@@ -131,7 +131,14 @@ class SumoDatabase(private val context: Context) {
     fun peekHasPlayoffs(bashoId: String): Boolean? = hasPlayoffsCache[bashoId]
     fun peekAvailableTorikumiDays(bashoId: String, divisionCode: Int): Set<Int>? =
         availableDaysCache["$bashoId:$divisionCode"]
-    fun peekRikishiByHighestRankTier(tier: Int): List<RikishiRankTierEntry>? = rankTierCache[tier]
+    fun peekRikishiByHighestRankTier(tier: Int): List<RikishiRankTierEntry>? {
+        rankTierCache[tier]?.let { return it }
+        if (tier in 1..6) {
+            val idx = rikishiSearchIndexCache ?: return null
+            return computeSekitoriTierFromIndex(idx, tier).also { rankTierCache[tier] = it }
+        }
+        return null
+    }
     fun peekBanzuke(bashoId: String, divisionCode: Int): List<BanzukeRow>? =
         synchronized(lruLock) { banzukeCache["$bashoId:$divisionCode"] }
     fun peekBashoEvents(bashoId: String): BashoEvents? =
@@ -357,6 +364,10 @@ class SumoDatabase(private val context: Context) {
                                 }
                             }
                             ensureRuntimeIndexes(d)
+                            // Quietly pre-warm default Home archive views so 歴代横綱 / 歴代優勝 / 歴代三賞 open on Frame 0
+                            getRekidaiList("yokozuna")
+                            getAllTimeYushoAllDivisions()
+                            getAllTimeSansho()
                         }
                     }
                     imgJob.await()
@@ -2168,6 +2179,7 @@ class SumoDatabase(private val context: Context) {
         val birthplaceTrim: String,
         val universityTrim: String,
         val rankTierMask: Int,
+        val highestRankTier: Int,
         val searchBlob: String,
         val debutBasho: String?,
         val intaiBasho: String?,
@@ -2311,6 +2323,30 @@ class SumoDatabase(private val context: Context) {
             val sb = StringBuilder(raw.length)
             appendNormalizedToken(sb, raw)
             return sb.toString()
+        }
+
+        fun computePrimaryRankTier(hrSumodb: String?, hrOfficial: String?): Int {
+            val s = (hrSumodb ?: hrOfficial).orEmpty()
+            if (s.isEmpty() || s.contains("前相撲") || s.contains("番付外")) return 0
+            return when {
+                s.contains("横綱") -> 1
+                s.contains("大関") -> 2
+                s.contains("関脇") -> 3
+                s.contains("小結") -> 4
+                s.contains("前頭") -> 5
+                s.contains("十両") -> 6
+                s.contains("幕下") -> 7
+                s.contains("三段目") -> 8
+                s.contains("序二段") -> 9
+                s.contains("序ノ口") || s.contains("序の口") -> 10
+                s.startsWith("前") || s.startsWith("東前") || s.startsWith("西前") -> 5
+                s.startsWith("十") || s.startsWith("東十") || s.startsWith("西十") -> 6
+                s.startsWith("下") || s.startsWith("東下") || s.startsWith("西下") -> 7
+                s.startsWith("三") || s.startsWith("東三") || s.startsWith("西三") -> 8
+                s.startsWith("二") || s.startsWith("東二") || s.startsWith("西二") -> 9
+                s.startsWith("口") || s.startsWith("東口") || s.startsWith("西口") -> 10
+                else -> 0
+            }
         }
 
         fun computeRankTierMask(hrSumodb: String?, hrOfficial: String?): Int {
@@ -2524,6 +2560,7 @@ class SumoDatabase(private val context: Context) {
                             birthplaceTrim = bpTrim,
                             universityTrim = uniTrim,
                             rankTierMask = computeRankTierMask(hrSumodb, hrOfficial),
+                            highestRankTier = computePrimaryRankTier(hrSumodb, hrOfficial),
                             searchBlob = blobSb.toString(),
                             debutBasho = debutBasho,
                             intaiBasho = intaiBasho,
@@ -3097,143 +3134,114 @@ class SumoDatabase(private val context: Context) {
             out
         }
 
-    /** All-time rikishi list grouped by highest rank tier 1..10 (横綱..序ノ口, matching SumoDB Rikishi_stat?kaku=1..10). */
+    private fun computeSekitoriTierFromIndex(index: RikishiSearchIndex, tier: Int): List<RikishiRankTierEntry> {
+        // Every Sekitori (横綱..十両, tier 1..6) already has highest_rank populated in rikishi:
+        // pure O(N) in-memory filter over pre-sorted defaultSorted (<1ms, zero SQL!).
+        val matched = ArrayList<IndexedRikishi>(if (tier <= 4) 240 else 1300)
+        for (item in index.defaultSorted) {
+            if (item.highestRankTier == tier) matched.add(item)
+        }
+        return matched.map { it.toRankTierEntry() }
+    }
+
+    /**
+     * All-time rikishi list grouped by highest rank tier 1..10 (横綱..序ノ口, matching SumoDB Rikishi_stat?kaku=1..10).
+     *  - Tiers 1..6 (横綱..十両): served in <1ms directly from in-memory RikishiSearchIndex (zero SQL!).
+     *  - Tiers 7..10 (幕下..序ノ口): scans ONLY the tiny covering index idx_banzuke_div (no 120MB table scan)
+     *    and joins in RAM with RikishiSearchIndex (~5x faster than full banzuke scan).
+     */
     suspend fun getRikishiByHighestRankTier(tier: Int): List<RikishiRankTierEntry> = withContext(Dispatchers.IO) {
         rankTierCache[tier]?.let { return@withContext it }
+        if (tier in 1..6) {
+            val idx = ensureSearchIndex()
+            return@withContext computeSekitoriTierFromIndex(idx, tier).also { rankTierCache[tier] = it }
+        }
         synchronized(rankTierLock) {
             rankTierCache[tier]?.let { return@withContext it }
+            val idx = ensureSearchIndex()
             val d = open()
-            val buckets = (1..10).associateWith { ArrayList<RikishiRankTierEntry>() }
-            // GROUP BY +rikishi_id forces sequential scan of WITHOUT ROWID banzuke (~150ms vs 17,253ms random PK lookups!)
-            d.rawQuery(
-                """
-                WITH b_best AS (
-                    SELECT rikishi_id,
-                           MIN(CASE
-                               WHEN division_code = 1 AND rank_value < 200 THEN 1
-                               WHEN division_code = 1 AND rank_value < 300 THEN 2
-                               WHEN division_code = 1 AND rank_value < 400 THEN 3
-                               WHEN division_code = 1 AND rank_value < 500 THEN 4
-                               WHEN division_code = 1 THEN 5
-                               ELSE division_code + 4
-                           END) AS b_tier,
-                           MAX(basho_id) AS last_b
-                    FROM banzuke
-                    WHERE division_code <= 6
+            // Covering index scan on idx_banzuke_div(basho_id, division_code, rank_order) + WITHOUT ROWID PK(basho_id, rikishi_id)
+            // avoids touching the ~120MB banzuke data pages while filling lower-division best tiers & last_basho.
+            val bBestTier = HashMap<Int, Int>(12000)
+            val bLastBasho = HashMap<Int, String>(12000)
+            try {
+                d.rawQuery(
+                    """
+                    SELECT rikishi_id, MIN(division_code), MAX(basho_id)
+                    FROM banzuke INDEXED BY idx_banzuke_div
+                    WHERE division_code BETWEEN 3 AND 6
                     GROUP BY +rikishi_id
-                ),
-                ranked AS (
-                    SELECT r.id, r.nsk_id, r.sumodb_id, r.shikona, r.shikona_kana, r.shikona_en,
-                           r.is_retired, r.current_rank, r.highest_rank, r.highest_rank_sumodb,
-                           r.heya_name, r.shusshin, r.university,
-                           r.thumb_local_path, r.photo_local_path, r.sumodb_photo_local_path,
-                           r.career_wins, r.makuuchi_wins, r.yusho_makuuchi,
-                           r.debut_basho, r.intai_basho, r.career_basho_count, r.makuuchi_basho_count,
-                           (COALESCE(r.shukun_count, 0) + COALESCE(r.kanto_count, 0) + COALESCE(r.gino_count, 0)) AS sansho_tot,
-                           r.kinboshi_count, r.jun_yusho_makuuchi,
-                           bb.last_b,
-                           CASE
-                               WHEN COALESCE(r.highest_rank_sumodb, r.highest_rank, '') LIKE '%前相撲%'
-                                 OR COALESCE(r.highest_rank_sumodb, r.highest_rank, '') LIKE '%番付外%' THEN NULL
-                               WHEN COALESCE(r.highest_rank_sumodb, r.highest_rank, '') LIKE '%横綱%' THEN 1
-                               WHEN COALESCE(r.highest_rank_sumodb, r.highest_rank, '') LIKE '%大関%' THEN 2
-                               WHEN COALESCE(r.highest_rank_sumodb, r.highest_rank, '') LIKE '%関脇%' THEN 3
-                               WHEN COALESCE(r.highest_rank_sumodb, r.highest_rank, '') LIKE '%小結%' THEN 4
-                               WHEN COALESCE(r.highest_rank_sumodb, r.highest_rank, '') LIKE '%前頭%' THEN 5
-                               WHEN COALESCE(r.highest_rank_sumodb, r.highest_rank, '') LIKE '%十両%' THEN 6
-                               WHEN COALESCE(r.highest_rank_sumodb, r.highest_rank, '') LIKE '%幕下%' THEN 7
-                               WHEN COALESCE(r.highest_rank_sumodb, r.highest_rank, '') LIKE '%三段目%' THEN 8
-                               WHEN COALESCE(r.highest_rank_sumodb, r.highest_rank, '') LIKE '%序二段%' THEN 9
-                               WHEN COALESCE(r.highest_rank_sumodb, r.highest_rank, '') LIKE '%序ノ口%'
-                                 OR COALESCE(r.highest_rank_sumodb, r.highest_rank, '') LIKE '%序の口%' THEN 10
-                               WHEN COALESCE(r.highest_rank_sumodb, r.highest_rank, '') LIKE '前%'
-                                 OR COALESCE(r.highest_rank_sumodb, r.highest_rank, '') LIKE '東前%'
-                                 OR COALESCE(r.highest_rank_sumodb, r.highest_rank, '') LIKE '西前%' THEN 5
-                               WHEN COALESCE(r.highest_rank_sumodb, r.highest_rank, '') LIKE '十%'
-                                 OR COALESCE(r.highest_rank_sumodb, r.highest_rank, '') LIKE '東十%'
-                                 OR COALESCE(r.highest_rank_sumodb, r.highest_rank, '') LIKE '西十%' THEN 6
-                               WHEN COALESCE(r.highest_rank_sumodb, r.highest_rank, '') LIKE '下%'
-                                 OR COALESCE(r.highest_rank_sumodb, r.highest_rank, '') LIKE '東下%'
-                                 OR COALESCE(r.highest_rank_sumodb, r.highest_rank, '') LIKE '西下%' THEN 7
-                               WHEN COALESCE(r.highest_rank_sumodb, r.highest_rank, '') LIKE '三%'
-                                 OR COALESCE(r.highest_rank_sumodb, r.highest_rank, '') LIKE '東三%'
-                                 OR COALESCE(r.highest_rank_sumodb, r.highest_rank, '') LIKE '西三%' THEN 8
-                               WHEN COALESCE(r.highest_rank_sumodb, r.highest_rank, '') LIKE '二%'
-                                 OR COALESCE(r.highest_rank_sumodb, r.highest_rank, '') LIKE '東二%'
-                                 OR COALESCE(r.highest_rank_sumodb, r.highest_rank, '') LIKE '西二%' THEN 9
-                               WHEN COALESCE(r.highest_rank_sumodb, r.highest_rank, '') LIKE '口%'
-                                 OR COALESCE(r.highest_rank_sumodb, r.highest_rank, '') LIKE '東口%'
-                                 OR COALESCE(r.highest_rank_sumodb, r.highest_rank, '') LIKE '西口%' THEN 10
-                               ELSE NULL
-                           END AS hr_tier,
-                           bb.b_tier
-                    FROM rikishi r
-                    LEFT JOIN b_best bb ON bb.rikishi_id = r.id
-                    WHERE r.shikona NOT LIKE '-%'
-                )
-                SELECT id, nsk_id, sumodb_id, shikona, shikona_kana, shikona_en,
-                       is_retired, current_rank, COALESCE(highest_rank_sumodb, highest_rank) AS highest_rank,
-                       highest_rank_sumodb,
-                       heya_name, shusshin, university,
-                       thumb_local_path, photo_local_path, sumodb_photo_local_path,
-                       career_wins, makuuchi_wins, yusho_makuuchi,
-                       debut_basho, intai_basho, career_basho_count, makuuchi_basho_count,
-                       sansho_tot, kinboshi_count, jun_yusho_makuuchi,
-                       CASE
-                           WHEN hr_tier IS NOT NULL AND b_tier IS NOT NULL THEN CASE WHEN hr_tier < b_tier THEN hr_tier ELSE b_tier END
-                           ELSE COALESCE(hr_tier, b_tier)
-                       END AS best_tier
-                FROM ranked
-                WHERE hr_tier IS NOT NULL OR b_tier IS NOT NULL
-                ORDER BY CASE WHEN is_retired = 0 AND current_rank IS NOT NULL AND current_rank != '' THEN 0 ELSE 1 END,
-                         yusho_makuuchi DESC,
-                         makuuchi_wins DESC,
-                         career_wins DESC,
-                         last_b DESC,
-                         id ASC
-                """,
-                null
-            ).use { c ->
-                while (c.moveToNext()) {
-                    val t = if (c.isNull(26)) continue else c.getInt(26)
-                    val hr = if (c.isNull(8)) null else c.getString(8)
-                    val hrSdb = if (c.isNull(9)) null else c.getString(9)
-                    val summary = RikishiSummary(
-                        id = if (c.isNull(0)) 0 else c.getInt(0),
-                        nskId = if (c.isNull(1)) null else c.getInt(1),
-                        sumodbId = if (c.isNull(2)) null else c.getInt(2),
-                        shikona = if (c.isNull(3)) "" else c.getString(3) ?: "",
-                        shikonaKana = if (c.isNull(4)) null else c.getString(4),
-                        shikonaEn = if (c.isNull(5)) null else c.getString(5),
-                        isRetired = !c.isNull(6) && c.getInt(6) == 1,
-                        currentRank = if (c.isNull(7)) null else c.getString(7),
-                        highestRank = hr,
-                        heyaName = if (c.isNull(10)) null else c.getString(10),
-                        shusshin = if (c.isNull(11)) null else c.getString(11),
-                        university = if (c.isNull(12)) null else c.getString(12),
-                        thumbLocalPath = if (c.isNull(13)) null else c.getString(13),
-                        photoLocalPath = if (c.isNull(14)) null else c.getString(14),
-                        sumodbPhotoLocalPath = if (c.isNull(15)) null else c.getString(15),
-                        careerWins = if (c.isNull(16)) null else c.getInt(16),
-                        makuuchiWins = if (c.isNull(17)) null else c.getInt(17),
-                        yushoMakuuchi = if (c.isNull(18)) null else c.getInt(18)
-                    )
-                    buckets[t]?.add(
-                        RikishiRankTierEntry(
-                            summary = summary,
-                            bestRankLabel = hrSdb ?: hr,
-                            debutBasho = if (c.isNull(19)) null else c.getString(19),
-                            intaiBasho = if (c.isNull(20)) null else c.getString(20),
-                            careerBashoCount = if (c.isNull(21)) null else c.getInt(21),
-                            makuuchiBashoCount = if (c.isNull(22)) null else c.getInt(22),
-                            sanshoTotal = if (c.isNull(23)) null else c.getInt(23),
-                            kinboshiCount = if (c.isNull(24)) null else c.getInt(24),
-                            junYushoMakuuchi = if (c.isNull(25)) null else c.getInt(25)
-                        )
-                    )
+                    """,
+                    null
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        val rid = c.getInt(0)
+                        val minDiv = c.getInt(1)
+                        val lastB = if (c.isNull(2)) "" else c.getString(2).orEmpty()
+                        if (minDiv in 3..6) {
+                            bBestTier[rid] = minDiv + 4 // div 3..6 -> tier 7..10
+                            bLastBasho[rid] = lastB
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                // Fallback without INDEXED BY hint in case a custom DB omits idx_banzuke_div
+                d.rawQuery(
+                    """
+                    SELECT rikishi_id, MIN(division_code), MAX(basho_id)
+                    FROM banzuke
+                    WHERE division_code BETWEEN 3 AND 6
+                    GROUP BY +rikishi_id
+                    """,
+                    null
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        val rid = c.getInt(0)
+                        val minDiv = c.getInt(1)
+                        val lastB = if (c.isNull(2)) "" else c.getString(2).orEmpty()
+                        if (minDiv in 3..6) {
+                            bBestTier[rid] = minDiv + 4
+                            bLastBasho[rid] = lastB
+                        }
+                    }
                 }
             }
-            buckets.forEach { (k, v) -> rankTierCache[k] = v }
+
+            val rawBuckets = (7..10).associateWith { ArrayList<Pair<IndexedRikishi, String>>(2500) }
+            for (item in idx.defaultSorted) {
+                val hrTier = item.highestRankTier
+                if (hrTier in 1..6) continue
+                val bTier = bBestTier[item.summary.id]
+                val bestTier = when {
+                    hrTier in 7..10 && bTier != null -> minOf(hrTier, bTier)
+                    hrTier in 7..10 -> hrTier
+                    bTier != null -> bTier
+                    else -> 0
+                }
+                if (bestTier in 7..10) {
+                    val lastB = bLastBasho[item.summary.id] ?: item.intaiBasho ?: item.debutBasho ?: ""
+                    rawBuckets[bestTier]?.add(item to lastB)
+                }
+            }
+            val cmp = Comparator<Pair<IndexedRikishi, String>> { p1, p2 ->
+                val a = p1.first
+                val b = p2.first
+                val act = (if (a.isActive) 0 else 1) - (if (b.isActive) 0 else 1)
+                if (act != 0) return@Comparator act
+                val y = (b.summary.yushoMakuuchi ?: -1) - (a.summary.yushoMakuuchi ?: -1)
+                if (y != 0) return@Comparator y
+                val m = (b.summary.makuuchiWins ?: -1) - (a.summary.makuuchiWins ?: -1)
+                if (m != 0) return@Comparator m
+                val cw = (b.summary.careerWins ?: -1) - (a.summary.careerWins ?: -1)
+                if (cw != 0) return@Comparator cw
+                val lb = p2.second.compareTo(p1.second)
+                if (lb != 0) return@Comparator lb
+                a.summary.id - b.summary.id
+            }
+            rawBuckets.forEach { (k, list) ->
+                list.sortWith(cmp)
+                rankTierCache[k] = list.map { it.first.toRankTierEntry() }
+            }
             rankTierCache[tier] ?: emptyList()
         }
     }

@@ -692,7 +692,6 @@ fun RekidaiScreen(
     }
     var selectedTier by rememberSaveable { mutableIntStateOf(1) }
     val initialTierList = remember { db.peekRikishiByHighestRankTier(selectedTier) }
-    var tierRaw by remember { mutableStateOf(initialTierList?.let { selectedTier to it }) }
     var tierByKey by remember {
         mutableStateOf<Map<Int, List<RikishiRankTierEntry>>>(if (initialTierList != null) mapOf(selectedTier to initialTierList) else emptyMap())
     }
@@ -714,35 +713,39 @@ fun RekidaiScreen(
         activeOfficialRole = roleType
         if (roleType == "yokozuna") yokozunaCount = loaded.size
     }
-    LaunchedEffect(mainMode, selectedTier, dataRevision) {
-        if (mainMode == 1) {
-            val loaded = db.peekRikishiByHighestRankTier(selectedTier)
-                ?: db.getRikishiByHighestRankTier(selectedTier)
-            tierRaw = selectedTier to loaded
+    // Quietly pre-warm 歴代大関 + lower-division tiers 7..10 in background as soon as RekidaiScreen opens
+    // (Tiers 1..6 横綱..十両 are already served in <1ms from in-memory RikishiSearchIndex!)
+    LaunchedEffect(dataRevision) {
+        if (db.peekRekidaiList("ozeki") == null) {
+            runCatching { db.getRekidaiList("ozeki") }
+        }
+        if (db.peekRikishiByHighestRankTier(7) == null) {
+            runCatching { db.getRikishiByHighestRankTier(7) }
         }
     }
-
-    // Off-main-thread filtering for lower tiers (up to 5,000+ rikishi); updates map in-place (zero flash on search typing!)
-    LaunchedEffect(tierRaw, debouncedTierQuery) {
-        val raw = tierRaw ?: return@LaunchedEffect
+    // Single-pass load + filter (eliminates 2-hop LaunchedEffect bounce so tier switches render immediately)
+    LaunchedEffect(mainMode, selectedTier, debouncedTierQuery, dataRevision) {
+        if (mainMode != 1) return@LaunchedEffect
+        val loaded = db.peekRikishiByHighestRankTier(selectedTier)
+            ?: db.getRikishiByHighestRankTier(selectedTier)
         val q = debouncedTierQuery.trim()
         val filtered = if (q.isEmpty()) {
-            raw.second
+            loaded
         } else {
             withContext(Dispatchers.Default) {
-                raw.second.filter {
+                loaded.filter {
                     it.summary.shikona.contains(q, ignoreCase = true) ||
                         (it.summary.heyaName?.contains(q, ignoreCase = true) == true) ||
                         (it.summary.shusshin?.contains(q, ignoreCase = true) == true)
                 }
             }
         }
-        val keepPrev = activeTierKey?.takeIf { it != raw.first }
+        val keepPrev = activeTierKey?.takeIf { it != selectedTier }
         tierByKey = buildMap(2) {
             if (keepPrev != null) tierByKey[keepPrev]?.let { put(keepPrev, it) }
-            put(raw.first, filtered)
+            put(selectedTier, filtered)
         }
-        activeTierKey = raw.first
+        activeTierKey = selectedTier
     }
 
     val layout = LocalSumoWindowLayout.current
