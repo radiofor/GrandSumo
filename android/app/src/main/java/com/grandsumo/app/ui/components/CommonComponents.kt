@@ -1,8 +1,5 @@
 package com.grandsumo.app.ui.components
 
-import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -252,27 +249,6 @@ fun ChevronGlyph(
                 }
             }
             onDrawBehind { drawPath(path, color = color, style = stroke) }
-        }
-    )
-}
-
-/** Crisp filled right-pointing play triangle (immune to emoji substitution). */
-@Composable
-fun PlayTriangleGlyph(
-    color: Color = Color.White,
-    size: Dp = 8.5.dp
-) {
-    Spacer(
-        modifier = Modifier.size(size).drawWithCache {
-            val w = this.size.width
-            val h = this.size.height
-            val path = Path().apply {
-                moveTo(w * 0.20f, h * 0.12f)
-                lineTo(w * 0.88f, h * 0.50f)
-                lineTo(w * 0.20f, h * 0.88f)
-                close()
-            }
-            onDrawBehind { drawPath(path, color = color) }
         }
     )
 }
@@ -936,20 +912,6 @@ fun GrandSumoNavigationRail(
     }
 }
 
-fun openExternalUrl(context: Context, url: String) {
-    val clean = url.trim()
-    if (clean.isEmpty()) return
-    try {
-        val full = if (clean.startsWith("http://") || clean.startsWith("https://")) {
-            clean
-        } else {
-            "https://www.sumo.or.jp/" + clean.trimStart('/')
-        }
-        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(full)))
-    } catch (_: Exception) {
-    }
-}
-
 fun formatBashoIdJp(bashoId: String): String {
     if (bashoId.length != 6) return bashoId
     val y = bashoId.take(4).toIntOrNull() ?: return bashoId
@@ -975,10 +937,32 @@ fun formatBashoIdEraJp(bashoId: String): String {
     return "${eraPrefix}${m}月"
 }
 
-/** Strips outer parentheses from bout record strings like "(2勝1敗)" -> "2勝1敗". */
+/** Strips matching outer parentheses only when they enclose the entire string, e.g. "(2勝1敗)" -> "2勝1敗". */
 fun cleanRecordRaw(raw: String?): String? {
-    val s = raw?.trim()?.removePrefix("(")?.removeSuffix(")")?.removePrefix("（")?.removeSuffix("）")?.trim()
-    return s?.ifBlank { null }
+    var s = raw?.trim()?.ifBlank { null } ?: return null
+    while (s.length >= 2) {
+        val open = s.first()
+        val close = s.last()
+        val isPair = (open == '(' && close == ')') || (open == '（' && close == '）')
+        if (!isPair) break
+        var depth = 0
+        var wrapsWhole = true
+        for (i in 0 until s.length - 1) {
+            val ch = s[i]
+            if (ch == open) {
+                depth++
+            } else if (ch == close) {
+                depth--
+                if (depth == 0) {
+                    wrapsWhole = false
+                    break
+                }
+            }
+        }
+        if (!wrapsWhole) break
+        s = s.substring(1, s.length - 1).trim()
+    }
+    return s.ifBlank { null }
 }
 
 /**

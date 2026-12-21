@@ -50,7 +50,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -60,7 +59,6 @@ import com.grandsumo.app.data.H2HRecord
 import com.grandsumo.app.data.SumoDatabase
 import com.grandsumo.app.data.TorikumiBout
 import com.grandsumo.app.ui.components.LocalSumoNavigator
-import com.grandsumo.app.ui.components.PlayTriangleGlyph
 import com.grandsumo.app.ui.components.ScrollToTopFab
 import com.grandsumo.app.ui.components.SectionBanner
 import com.grandsumo.app.ui.components.SegmentedTabGrid
@@ -71,7 +69,6 @@ import com.grandsumo.app.ui.components.sumoOpaqueCrossfade
 import com.grandsumo.app.ui.components.computeBashoDayIsoDate
 import com.grandsumo.app.ui.components.formatIsoDateJp
 import com.grandsumo.app.ui.components.isKinboshiBout
-import com.grandsumo.app.ui.components.openExternalUrl
 import com.grandsumo.app.ui.theme.AdaptiveGridRow
 import com.grandsumo.app.ui.theme.HoshiStrip
 import com.grandsumo.app.ui.theme.LocalDataRevision
@@ -116,7 +113,6 @@ fun TorikumiScreen(
     onOpenBanzuke: (String) -> Unit,
     onRefreshLive: (suspend () -> Unit)? = null
 ) {
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val dataRevision = LocalDataRevision.current
     var isPullRefreshing by remember { mutableStateOf(false) }
@@ -653,7 +649,6 @@ fun TorikumiScreen(
                     alwaysFull = true
                 )
                 val boutRows = remember(snapBouts, boutCols) { snapBouts.chunked(boutCols) }
-                val openYoutube = remember(context) { { url: String -> openExternalUrl(context, url) } }
                 Box(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
                     LazyColumn(state = pageListState, modifier = Modifier.fillMaxSize().captureViewport(boutsCaptureTarget), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         item(key = "bouts_banner", contentType = "banner") {
@@ -710,8 +705,7 @@ fun TorikumiScreen(
                                     useOuterHorizontalPadding = false,
                                     onOpenRikishi = onOpenRikishi,
                                     onOpenRikishiBasho = { rid -> onOpenRikishiBasho(rid, b.bashoId) },
-                                    onOpenOpponent = onOpenOpponent,
-                                    onOpenYoutube = openYoutube
+                                    onOpenOpponent = onOpenOpponent
                                 )
                             }
                         }
@@ -846,8 +840,7 @@ fun TorikumiBoutRow(
     useOuterHorizontalPadding: Boolean = true,
     onOpenRikishi: (Int) -> Unit,
     onOpenRikishiBasho: ((Int) -> Unit)? = null,
-    onOpenOpponent: ((Int, Int) -> Unit)? = null,
-    onOpenYoutube: (String) -> Unit
+    onOpenOpponent: ((Int, Int) -> Unit)? = null
 ) {
     val nav = LocalSumoNavigator.current
     val eastWon = bout.winnerSide == "east"
@@ -1041,20 +1034,6 @@ fun TorikumiBoutRow(
                         maxLines = 1,
                         softWrap = false
                     )
-                }
-            }
-            if (!bout.youtubeUrl.isNullOrBlank()) {
-                Row(
-                    modifier = Modifier
-                        .clip(TORIKUMI_SHAPE_7)
-                        .background(SumoColors.Crimson)
-                        .clickable { onOpenYoutube(bout.youtubeUrl) }
-                        .padding(horizontal = 7.dp, vertical = 3.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                ) {
-                    PlayTriangleGlyph(color = Color.White, size = 8.5.dp)
-                    Text("動画", fontSize = 9.5.sp, color = Color.White, fontWeight = FontWeight.Bold)
                 }
             }
         }

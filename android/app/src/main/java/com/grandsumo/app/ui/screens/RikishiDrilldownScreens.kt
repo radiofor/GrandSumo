@@ -43,7 +43,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -58,7 +57,6 @@ import com.grandsumo.app.data.TorikumiBout
 import com.grandsumo.app.ui.components.ChevronGlyph
 import com.grandsumo.app.ui.components.DropdownArrowGlyph
 import com.grandsumo.app.ui.components.LocalSumoNavigator
-import com.grandsumo.app.ui.components.PlayTriangleGlyph
 import com.grandsumo.app.ui.components.RankDeltaBadge
 import com.grandsumo.app.ui.components.ScrollToTopFab
 import com.grandsumo.app.ui.components.SectionBanner
@@ -72,7 +70,6 @@ import com.grandsumo.app.ui.components.formatBashoIdJp
 import com.grandsumo.app.ui.components.formatHeyaName
 import com.grandsumo.app.ui.components.formatIsoDateShortMd
 import com.grandsumo.app.ui.components.isKinboshiBout
-import com.grandsumo.app.ui.components.openExternalUrl
 import com.grandsumo.app.ui.components.sumoOpaqueCrossfade
 import com.grandsumo.app.ui.theme.HoshiStrip
 import com.grandsumo.app.ui.theme.LocalDataRevision
@@ -99,7 +96,6 @@ fun RikishiBashoScreen(
     onOpenOpponent: (Int, Int) -> Unit,
     onOpenKimariteBouts: (Int, String, Boolean) -> Unit
 ) {
-    val context = LocalContext.current
     val nav = LocalSumoNavigator.current
     val dataRevision = LocalDataRevision.current
     var profile by remember(rikishiId) { mutableStateOf(db.peekRikishiProfile(rikishiId)) }
@@ -571,18 +567,6 @@ fun RikishiBashoScreen(
                                         }
                                     )
                                 }
-                                if (!b.youtubeUrl.isNullOrBlank()) {
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .background(SumoColors.Crimson)
-                                            .clickable { openExternalUrl(context, b.youtubeUrl) }
-                                            .padding(horizontal = 6.dp, vertical = 3.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        PlayTriangleGlyph(color = Color.White, size = 8.5.dp)
-                                    }
-                                }
                             }
                         }
 
@@ -727,11 +711,10 @@ fun RikishiOpponentScreen(
     onOpenRikishi: (Int) -> Unit,
     onOpenTorikumi: (String, Int, Int) -> Unit
 ) {
-    val context = LocalContext.current
     val nav = LocalSumoNavigator.current
     val dataRevision = LocalDataRevision.current
-    var profileA by remember(rikishiId) { mutableStateOf<RikishiProfile?>(null) }
-    var profileB by remember(opponentId) { mutableStateOf<RikishiProfile?>(null) }
+    var profileA by remember(rikishiId) { mutableStateOf(db.peekRikishiProfile(rikishiId)) }
+    var profileB by remember(opponentId) { mutableStateOf(db.peekRikishiProfile(opponentId)) }
     var bouts by remember(rikishiId, opponentId) { mutableStateOf<List<TorikumiBout>>(emptyList()) }
     var boutsLoaded by remember(rikishiId, opponentId) { mutableStateOf(false) }
     var filterDiv by rememberSaveable(rikishiId, opponentId) { mutableStateOf<Int?>(null) }
@@ -1078,36 +1061,20 @@ fun RikishiOpponentScreen(
                                 onOpenTorikumi(b.bashoId, if (b.isPlayoff) 16 else b.day, b.divisionCode)
                             }
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(5.dp))
-                                    .background(SumoColors.CardBg)
-                                    .border(0.6.dp, SumoColors.TableBorder, RoundedCornerShape(5.dp))
-                                    .clickable { nav.openBanzuke(b.bashoId) }
-                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                            ) {
-                                Text(
-                                    "${DivisionNames.nameOf(b.divisionCode)} 番付",
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = SumoColors.Link
-                                )
-                            }
-                            if (!b.youtubeUrl.isNullOrBlank()) {
-                                Row(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(5.dp))
-                                        .background(SumoColors.Crimson)
-                                        .clickable { openExternalUrl(context, b.youtubeUrl) }
-                                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                                ) {
-                                    PlayTriangleGlyph(color = Color.White, size = 8.dp)
-                                    Text("動画", fontSize = 9.5.sp, color = Color.White, fontWeight = FontWeight.Bold)
-                                }
-                            }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(SumoColors.CardBg)
+                                .border(0.6.dp, SumoColors.TableBorder, RoundedCornerShape(5.dp))
+                                .clickable { nav.openBanzuke(b.bashoId) }
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                "${DivisionNames.nameOf(b.divisionCode)} 番付",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = SumoColors.Link
+                            )
                         }
                     }
 
@@ -1242,7 +1209,6 @@ fun RikishiKimariteBoutsScreen(
     onOpenTorikumi: (String, Int, Int) -> Unit,
     onOpenOpponent: (Int, Int) -> Unit
 ) {
-    val context = LocalContext.current
     val nav = LocalSumoNavigator.current
     val dataRevision = LocalDataRevision.current
     var profile by remember(rikishiId) { mutableStateOf(db.peekRikishiProfile(rikishiId)) }
@@ -1374,36 +1340,20 @@ fun RikishiKimariteBoutsScreen(
                                 onOpenTorikumi(b.bashoId, if (b.isPlayoff) 16 else b.day, b.divisionCode)
                             }
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(5.dp))
-                                    .background(SumoColors.CardBg)
-                                    .border(0.6.dp, SumoColors.TableBorder, RoundedCornerShape(5.dp))
-                                    .clickable { nav.openBanzuke(b.bashoId) }
-                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                            ) {
-                                Text(
-                                    "${DivisionNames.nameOf(b.divisionCode)} 番付",
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = SumoColors.Link
-                                )
-                            }
-                            if (!b.youtubeUrl.isNullOrBlank()) {
-                                Row(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(5.dp))
-                                        .background(SumoColors.Crimson)
-                                        .clickable { openExternalUrl(context, b.youtubeUrl) }
-                                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                                ) {
-                                    PlayTriangleGlyph(color = Color.White, size = 8.dp)
-                                    Text("動画", fontSize = 9.5.sp, color = Color.White, fontWeight = FontWeight.Bold)
-                                }
-                            }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(SumoColors.CardBg)
+                                .border(0.6.dp, SumoColors.TableBorder, RoundedCornerShape(5.dp))
+                                .clickable { nav.openBanzuke(b.bashoId) }
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                "${DivisionNames.nameOf(b.divisionCode)} 番付",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = SumoColors.Link
+                            )
                         }
                     }
 
