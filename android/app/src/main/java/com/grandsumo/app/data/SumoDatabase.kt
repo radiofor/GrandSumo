@@ -1462,7 +1462,7 @@ class SumoDatabase(private val context: Context) {
         val rawBouts = ArrayList<TorikumiBout>()
         d.rawQuery(
             """
-            SELECT t.id, t.basho_id, t.division_code, t.day,
+            SELECT t.id, t.basho_id AS basho_id, t.division_code AS division_code, t.day AS day,
                    COALESCE(
                        NULLIF(t.bout_date, ''),
                        CASE
@@ -1471,7 +1471,7 @@ class SumoDatabase(private val context: Context) {
                            ELSE NULL
                        END
                    ) AS bout_date,
-                   t.is_playoff, t.bout_order,
+                   t.is_playoff AS is_playoff, t.bout_order AS bout_order,
                    t.east_rikishi_id, t.east_rank, t.east_shikona, t.east_record_raw,
                    t.west_rikishi_id, t.west_rank, t.west_shikona, t.west_record_raw,
                    t.winner_side, t.winner_rikishi_id, t.is_fusensho, t.kimarite_id, t.kimarite_name, t.youtube_url,
@@ -1483,7 +1483,7 @@ class SumoDatabase(private val context: Context) {
             LEFT JOIN rikishi rw ON rw.id = t.west_rikishi_id
             WHERE t.east_rikishi_id = ? AND t.basho_id = ?
             UNION ALL
-            SELECT t.id, t.basho_id, t.division_code, t.day,
+            SELECT t.id, t.basho_id AS basho_id, t.division_code AS division_code, t.day AS day,
                    COALESCE(
                        NULLIF(t.bout_date, ''),
                        CASE
@@ -1492,7 +1492,7 @@ class SumoDatabase(private val context: Context) {
                            ELSE NULL
                        END
                    ) AS bout_date,
-                   t.is_playoff, t.bout_order,
+                   t.is_playoff AS is_playoff, t.bout_order AS bout_order,
                    t.east_rikishi_id, t.east_rank, t.east_shikona, t.east_record_raw,
                    t.west_rikishi_id, t.west_rank, t.west_shikona, t.west_record_raw,
                    t.winner_side, t.winner_rikishi_id, t.is_fusensho, t.kimarite_id, t.kimarite_name, t.youtube_url,
@@ -1593,7 +1593,7 @@ class SumoDatabase(private val context: Context) {
         val out = ArrayList<RikishiKimariteBoutRow>()
         d.rawQuery(
             """
-            SELECT t.id, t.basho_id, t.division_code, t.day,
+            SELECT t.id, t.basho_id AS basho_id, t.division_code AS division_code, t.day AS day,
                    COALESCE(
                        NULLIF(t.bout_date, ''),
                        CASE
@@ -1602,7 +1602,7 @@ class SumoDatabase(private val context: Context) {
                            ELSE NULL
                        END
                    ) AS bout_date,
-                   t.is_playoff,
+                   t.is_playoff AS is_playoff,
                    t.east_rikishi_id, t.east_rank, t.east_shikona,
                    t.west_rikishi_id, t.west_rank, t.west_shikona,
                    t.winner_rikishi_id, t.is_fusensho, t.kimarite_name, t.youtube_url,
@@ -1612,7 +1612,7 @@ class SumoDatabase(private val context: Context) {
             LEFT JOIN rikishi rw ON rw.id = t.west_rikishi_id
             WHERE t.east_rikishi_id = ? AND t.kimarite_name IN ($kimPlaceholders) AND $winCond
             UNION ALL
-            SELECT t.id, t.basho_id, t.division_code, t.day,
+            SELECT t.id, t.basho_id AS basho_id, t.division_code AS division_code, t.day AS day,
                    COALESCE(
                        NULLIF(t.bout_date, ''),
                        CASE
@@ -1621,7 +1621,7 @@ class SumoDatabase(private val context: Context) {
                            ELSE NULL
                        END
                    ) AS bout_date,
-                   t.is_playoff,
+                   t.is_playoff AS is_playoff,
                    t.east_rikishi_id, t.east_rank, t.east_shikona,
                    t.west_rikishi_id, t.west_rank, t.west_shikona,
                    t.winner_rikishi_id, t.is_fusensho, t.kimarite_name, t.youtube_url,

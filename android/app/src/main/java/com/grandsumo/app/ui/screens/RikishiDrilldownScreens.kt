@@ -102,7 +102,7 @@ fun RikishiBashoScreen(
     val context = LocalContext.current
     val nav = LocalSumoNavigator.current
     val dataRevision = LocalDataRevision.current
-    var profile by remember(rikishiId) { mutableStateOf<RikishiProfile?>(null) }
+    var profile by remember(rikishiId) { mutableStateOf(db.peekRikishiProfile(rikishiId)) }
     var banzukeHist by remember(rikishiId) { mutableStateOf<List<BanzukeRow>>(emptyList()) }
     var histLoaded by remember(rikishiId) { mutableStateOf(false) }
     var selectedBashoId by rememberSaveable(rikishiId, initialBashoId) { mutableStateOf(initialBashoId ?: "") }
@@ -1245,7 +1245,7 @@ fun RikishiKimariteBoutsScreen(
     val context = LocalContext.current
     val nav = LocalSumoNavigator.current
     val dataRevision = LocalDataRevision.current
-    var profile by remember(rikishiId) { mutableStateOf<RikishiProfile?>(null) }
+    var profile by remember(rikishiId) { mutableStateOf(db.peekRikishiProfile(rikishiId)) }
     var asWinner by rememberSaveable(rikishiId, kimariteName, initialAsWinner) { mutableStateOf(initialAsWinner) }
     var winBouts by remember(rikishiId, kimariteName) { mutableStateOf<List<RikishiKimariteBoutRow>>(emptyList()) }
     var loseBouts by remember(rikishiId, kimariteName) { mutableStateOf<List<RikishiKimariteBoutRow>>(emptyList()) }
