@@ -533,10 +533,14 @@ class MainActivity : ComponentActivity() {
                                                 captureController.bindHost(screenLayer, coords.boundsInRoot())
                                             }
                                             .drawWithContent {
-                                                screenLayer.record {
-                                                    this@drawWithContent.drawContent()
+                                                if (captureController.isRecordingLayer) {
+                                                    screenLayer.record {
+                                                        this@drawWithContent.drawContent()
+                                                    }
+                                                    drawLayer(screenLayer)
+                                                } else {
+                                                    drawContent()
                                                 }
-                                                drawLayer(screenLayer)
                                             }
                                     ) {
                                         if (windowLayout.useNavigationRail) {

@@ -8,7 +8,7 @@ import android.graphics.drawable.Drawable
 import android.os.Build
 import android.util.LruCache
 import android.widget.ImageView
-import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -33,15 +33,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.grandsumo.app.data.SumoDatabase
-import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
-import kotlin.coroutines.coroutineContext
 
 /** Incremented once background images_pack.zip finishes extracting or images are re-imported. */
 val LocalImageReloadTick = compositionLocalOf { 0 }
@@ -61,6 +63,14 @@ fun hasPendingLocalImageDecodes(): Boolean =
 @OptIn(ExperimentalCoroutinesApi::class)
 private val ImageDecodeDispatcher = Dispatchers.IO.limitedParallelism(3)
 
+/**
+ * App-scoped supervisor scope for local bitmap decodes.
+ * Decouples disk decoding from individual Composable lifecycles so an outgoing
+ * AnimatedContent / LazyColumn item leaving composition NEVER cancels and poisons
+ * a shared in-flight decode awaited by a visible incoming Composable!
+ */
+private val ImageDecodeScope = CoroutineScope(SupervisorJob() + ImageDecodeDispatcher)
+
 private data class CachedBitmapEntry(
     val bitmap: ImageBitmap,
     val sizeKb: Int
@@ -75,7 +85,7 @@ private object LocalBitmapCache {
         override fun sizeOf(key: String, value: CachedBitmapEntry): Int = value.sizeKb
     }
 
-    private val inFlight = ConcurrentHashMap<String, CompletableDeferred<ImageBitmap?>>()
+    private val inFlight = ConcurrentHashMap<String, Deferred<ImageBitmap?>>()
 
     fun get(key: String): ImageBitmap? = cache.get(key)?.bitmap
 
@@ -87,27 +97,28 @@ private object LocalBitmapCache {
 
     suspend fun getOrDecode(key: String, file: File, maxDimPx: Int): ImageBitmap? {
         cache.get(key)?.let { return it.bitmap }
-        val newDeferred = CompletableDeferred<ImageBitmap?>()
-        val existing = inFlight.putIfAbsent(key, newDeferred)
-        if (existing != null) {
-            return existing.await()
-        }
-        try {
-            val decoded = withContext(ImageDecodeDispatcher) {
-                coroutineContext.ensureActive()
-                decodeSampled(file, maxDimPx)
+        val candidate = ImageDecodeScope.async(start = CoroutineStart.LAZY) {
+            try {
+                cache.get(key)?.let { return@async it.bitmap }
+                val decoded = decodeSampled(file, maxDimPx)
+                if (decoded != null) {
+                    cache.put(key, decoded)
+                }
+                decoded?.bitmap
+            } catch (_: Throwable) {
+                null
             }
-            if (decoded != null) {
-                cache.put(key, decoded)
-            }
-            newDeferred.complete(decoded?.bitmap)
-            return decoded?.bitmap
-        } catch (t: Throwable) {
-            newDeferred.complete(null)
-            throw t
-        } finally {
-            inFlight.remove(key, newDeferred)
         }
+        val existing = inFlight.putIfAbsent(key, candidate)
+        val active = if (existing != null) {
+            candidate.cancel()
+            existing
+        } else {
+            candidate.invokeOnCompletion { inFlight.remove(key, candidate) }
+            candidate.start()
+            candidate
+        }
+        return active.await()
     }
 }
 
@@ -145,8 +156,9 @@ fun LocalSumoImage(
     var resolvedFile by remember(localPath, maxDecodePx, reloadTick) { mutableStateOf(initialPair.first) }
     var bitmap by remember(localPath, maxDecodePx, reloadTick) { mutableStateOf(cachedAtStart) }
     var fileResolved by remember(localPath, maxDecodePx, reloadTick) { mutableStateOf(initialPair.third) }
+    var decodeFailed by remember(localPath, maxDecodePx, reloadTick) { mutableStateOf(false) }
 
-    // Single combined IO hop only on cache miss (resolves file if needed + decodes on bounded 3-thread dispatcher)
+    // Single combined IO hop only on cache miss (resolves file if needed + decodes on app-scoped bounded pool)
     if (cachedAtStart == null && !localPath.isNullOrBlank()) {
         LaunchedEffect(localPath, maxDecodePx, reloadTick) {
             activeImageLoadCount.incrementAndGet()
@@ -164,6 +176,9 @@ fun LocalSumoImage(
                     val loaded = LocalBitmapCache.getOrDecode(cacheKey, f, maxDecodePx)
                     if (loaded != null) {
                         bitmap = loaded
+                        decodeFailed = false
+                    } else {
+                        decodeFailed = true
                     }
                 }
             } finally {
@@ -249,7 +264,16 @@ fun LocalSumoImage(
     }
 
     val bmp = bitmap
-    Box(modifier = modifier.background(SumoColors.IndigoSoft)) {
+    val isCapturing = LocalIsCapturing.current
+    val revealAlpha by animateFloatAsState(
+        targetValue = if (bmp != null) 1f else 0f,
+        animationSpec = tween(durationMillis = if (cachedAtStart != null || isCapturing) 0 else 90),
+        label = "localImgAlpha"
+    )
+    Box(
+        modifier = modifier.background(SumoColors.IndigoSoft),
+        contentAlignment = Alignment.Center
+    ) {
         if (bmp != null) {
             // Portrait/standing photos must crop from TopCenter so heads & faces stay framed.
             val resolvedAlignment = alignment ?: if (
@@ -259,32 +283,24 @@ fun LocalSumoImage(
             } else {
                 Alignment.Center
             }
-            val isCapturing = LocalIsCapturing.current
-            if (cachedAtStart != null || isCapturing) {
-                // Zero-allocation cache hit (or silent capture) path: immediate 100% opacity, no fade recomposition
-                Image(
-                    bitmap = bmp,
-                    contentDescription = contentDescription,
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = contentScale,
-                    alignment = resolvedAlignment
-                )
-            } else {
-                // Draw-phase GPU fade: zero recompositions during 120ms reveal
-                val fadeAnim = remember(localPath, maxDecodePx, reloadTick) { Animatable(0f) }
-                LaunchedEffect(bmp) {
-                    fadeAnim.animateTo(1f, tween(durationMillis = 120))
-                }
-                Image(
-                    bitmap = bmp,
-                    contentDescription = contentDescription,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer { alpha = fadeAnim.value },
-                    contentScale = contentScale,
-                    alignment = resolvedAlignment
-                )
-            }
+            Image(
+                bitmap = bmp,
+                contentDescription = contentDescription,
+                modifier = if (cachedAtStart != null || isCapturing || revealAlpha >= 0.999f) {
+                    Modifier.fillMaxSize()
+                } else {
+                    Modifier.fillMaxSize().graphicsLayer { alpha = revealAlpha }
+                },
+                contentScale = contentScale,
+                alignment = resolvedAlignment
+            )
+        } else if (decodeFailed && placeholderText.isNotEmpty()) {
+            Text(
+                placeholderText.take(2),
+                color = SumoColors.IndigoMid,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold
+            )
         }
     }
 }

@@ -436,7 +436,7 @@ class SyncEngine(
                         }
                     }
 
-                    database.refreshImageInventory()
+                    database.refreshImageInventory(force = true)
                     onProgress(BootstrapProgress(BootstrapStage.Ready, "準備完了", 1f))
                     Result.success(Unit)
                 } catch (ce: CancellationException) {
@@ -630,7 +630,8 @@ class SyncEngine(
 
     private suspend fun checkAndApplyCloudPatchesLocked(
         onProgress: (SyncProgress) -> Unit,
-        prefetchedManifestJson: String? = null
+        prefetchedManifestJson: String? = null,
+        invalidateOnChange: Boolean = true
     ): CloudPatchResult {
         val root = baseUrl
         if (root.isBlank()) return CloudPatchResult(0, "配信URL未設定（スキップ）")
@@ -719,8 +720,8 @@ class SyncEngine(
             }
         }
 
-        if (appliedCount > 0) {
-            database.invalidateCaches()
+        if (appliedCount > 0 && invalidateOnChange) {
+            database.invalidateCaches(preserveImageInventory = true)
         }
         val patchOnlyCount = if (replacedBase) appliedCount - 1 else appliedCount
         val msg = when {
@@ -996,7 +997,7 @@ class SyncEngine(
             }
         }
         if (downloaded > 0) {
-            database.refreshImageInventory()
+            database.refreshImageInventory(force = true)
         }
     }
 
@@ -1302,7 +1303,8 @@ class SyncEngine(
                         suspendCancellableCatching {
                             checkAndApplyCloudPatchesLocked(
                                 onProgress = onProgress,
-                                prefetchedManifestJson = mfRes?.getOrNull()
+                                prefetchedManifestJson = mfRes?.getOrNull(),
+                                invalidateOnChange = false
                             )
                         }.onSuccess { res ->
                             patchApplied = res.appliedCount
@@ -1345,7 +1347,6 @@ class SyncEngine(
                     if (res != null) {
                         jsaBanzukeUpdatedId = res.first
                         jsaBanzukeNote = res.second
-                        database.invalidateCaches()
                     }
                 }
 
@@ -1398,11 +1399,8 @@ class SyncEngine(
 
                 val liveRes = liveAttempt.getOrThrow()
                 recordSyncCompletedNow()
-                if (patchApplied > 0 || jsaBanzukeUpdatedId != null) {
-                    database.invalidateCaches()
-                } else if (liveRes.liveChanged) {
-                    database.invalidateLiveTorikumiCaches(alsoInvalidateBashos = liveRes.insertedNewBasho)
-                }
+                // Cache invalidation is performed once atomically by GrandSumoApp.notifyDataUpdated()
+                // right before bumping dataRevision, avoiding triple redundant wipes of search/image caches.
                 val combined = buildList {
                     if (jsaBanzukeNote != null) add(jsaBanzukeNote)
                     if (patchNote != null) add(patchNote)

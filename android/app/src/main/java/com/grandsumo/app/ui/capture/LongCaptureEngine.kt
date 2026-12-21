@@ -221,6 +221,10 @@ class LongCaptureController(
     var isCapturing by mutableStateOf(false)
         private set
 
+    /** True only during an active capture so normal browsing pays zero offscreen GraphicsLayer overhead. */
+    var isRecordingLayer by mutableStateOf(false)
+        private set
+
     var progress by mutableStateOf<CaptureProgressState?>(null)
         private set
 
@@ -358,6 +362,10 @@ class LongCaptureController(
         var savedPosition: Any? = null
         var shouldRestoreScroll = false
         try {
+            // Enable offscreen GraphicsLayer recording on-demand for 2 frames so the initial freeze frame is populated
+            isRecordingLayer = true
+            withFrameNanos { }
+            withFrameNanos { }
             // Freeze current viewport immediately so screen stays 100% still to the user's eye
             val frozenImg = layer.toImageBitmap()
             val canStop = mode != CaptureMode.CURRENT_SCREEN_ONLY && target != null
@@ -702,6 +710,7 @@ class LongCaptureController(
                 }
             }
             isCapturing = false
+            isRecordingLayer = false
             progress = null
             stopEarlyRequested = false
         }

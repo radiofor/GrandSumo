@@ -6,6 +6,8 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteDatabaseCorruptException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -34,6 +36,7 @@ class SumoDatabase(private val context: Context) {
     private val kimariteNameLock = Any()
     private val rankTierLock = Any()
     private val searchIndexLock = Any()
+    private val imageInventoryLock = Any()
     private val lruLock = Any()
     private val warmUpMutex = Mutex()
 
@@ -90,6 +93,7 @@ class SumoDatabase(private val context: Context) {
     private var latestTorikumiBashoCache: String? = null
 
     private val cacheGeneration = AtomicLong(0L)
+    private val searchIndexGeneration = AtomicLong(0L)
 
     @Volatile
     private var allBashosByIdCache: Map<String, BashoItem>? = null
@@ -156,29 +160,37 @@ class SumoDatabase(private val context: Context) {
     }
 
     /** Scans imagesDir once in background into an O(1) HashSet (~250KB) to eliminate per-row File.exists() syscalls. */
-    fun refreshImageInventory(): Int {
-        val root = imagesDir
-        if (!root.exists()) {
-            existingImagesSet = emptySet()
-            imageFileCache.clear()
-            return 0
+    fun refreshImageInventory(force: Boolean = false): Int {
+        if (!force) {
+            existingImagesSet?.let { return it.size }
         }
-        val rootPrefix = root.absolutePath.replace('\\', '/').trimEnd('/') + "/"
-        val found = HashSet<String>(4096)
-        try {
-            root.walkTopDown().forEach { f ->
-                if (f.isFile && !f.name.startsWith(".") && f.length() > 0L) {
-                    val abs = f.absolutePath.replace('\\', '/')
-                    if (abs.startsWith(rootPrefix)) {
-                        found.add(abs.substring(rootPrefix.length))
+        synchronized(imageInventoryLock) {
+            if (!force) {
+                existingImagesSet?.let { return it.size }
+            }
+            val root = imagesDir
+            if (!root.exists()) {
+                existingImagesSet = emptySet()
+                imageFileCache.clear()
+                return 0
+            }
+            val rootPrefix = root.absolutePath.replace('\\', '/').trimEnd('/') + "/"
+            val found = HashSet<String>(4096)
+            try {
+                root.walkTopDown().forEach { f ->
+                    if (f.isFile && !f.name.startsWith(".") && f.length() > 0L) {
+                        val abs = f.absolutePath.replace('\\', '/')
+                        if (abs.startsWith(rootPrefix)) {
+                            found.add(abs.substring(rootPrefix.length))
+                        }
                     }
                 }
+            } catch (_: Exception) {
             }
-        } catch (_: Exception) {
+            existingImagesSet = found
+            imageFileCache.clear()
+            return found.size
         }
-        existingImagesSet = found
-        imageFileCache.clear()
-        return found.size
     }
 
     /** Releases secondary LRU caches under memory pressure while keeping lightweight core metadata warm. */
@@ -229,8 +241,9 @@ class SumoDatabase(private val context: Context) {
         }
     }
 
-    fun invalidateCaches() {
+    fun invalidateCaches(preserveImageInventory: Boolean = false) {
         cacheGeneration.incrementAndGet()
+        searchIndexGeneration.incrementAndGet()
         allBashosCache = null
         allBashosByIdCache = null
         allBashosSince1958Cache = null
@@ -251,8 +264,10 @@ class SumoDatabase(private val context: Context) {
         allTimeYushoCache.clear()
         hasPlayoffsCache.clear()
         availableDaysCache.clear()
-        imageFileCache.clear()
-        existingImagesSet = null
+        if (!preserveImageInventory) {
+            imageFileCache.clear()
+            existingImagesSet = null
+        }
         synchronized(lruLock) {
             banzukeCache.clear()
             bashoEventsCache.clear()
@@ -267,53 +282,88 @@ class SumoDatabase(private val context: Context) {
         }
     }
 
-    /** Pre-warms lightweight core metadata caches in background (deduplicated via warmUpMutex) so tab switches render on frame 0. */
+    /**
+     * Pre-warms core caches in parallel across WAL reader connections (deduplicated via warmUpMutex)
+     * so Home, Banzuke, Torikumi, Search, and Records all render on Frame 0 right after startup/sync.
+     */
     suspend fun warmUpCoreCaches() = withContext(Dispatchers.IO) {
         warmUpMutex.withLock {
             try {
-                // Build O(1) image inventory FIRST (~15ms) so portraits render instantly even if user taps Banzuke right away
-                if (existingImagesSet == null && imagesCompleteMarker.exists()) {
-                    refreshImageInventory()
-                }
-                val bashos = getAllBashos()
-                bashos.firstOrNull()?.bashoId?.let { latest ->
-                    getHomeBashoDigest(latest)
-                    // Pre-warm default views of Banzuke & Torikumi bottom tabs (~25ms total) so tab switches render full content on Frame 0
-                    getBanzuke(latest, 1)
-                    getBashoEvents(latest)
-                    val toriBasho = getLatestTorikumiBashoId() ?: latest
-                    val days = getAvailableTorikumiDays(toriBasho, 1)
-                    val defaultDay = days.filter { it <= 15 }.maxOrNull() ?: getLatestDayWithBouts(toriBasho, 1)
-                    if (defaultDay in 1..15) {
-                        getTorikumiPage(toriBasho, defaultDay, 1, playoffsOnly = false)
-                    }
-                }
-                val heyas = getAllHeya()
-                if (heyas.isNotEmpty() && heyaIdByNameCache == null) {
-                    heyaIdByNameCache = buildMap(heyas.size * 2) {
-                        for (h in heyas) {
-                            val s = h.shortName.trim().removeSuffix("部屋")
-                            val f = h.name.trim().removeSuffix("部屋")
-                            if (s.isNotEmpty()) put(s, h.heyaId)
-                            if (f.isNotEmpty()) put(f, h.heyaId)
+                // Open DB handle once upfront before fanning out parallel WAL readers
+                val d = open()
+                coroutineScope {
+                    val imgJob = async(Dispatchers.IO) {
+                        runCatching {
+                            if (existingImagesSet == null && imagesCompleteMarker.exists()) {
+                                refreshImageInventory(force = false)
+                            }
                         }
                     }
-                }
-                val kims = getAllKimarite()
-                if (kims.isNotEmpty() && kimariteIdxByNameCache == null) {
-                    kimariteIdxByNameCache = buildMap(kims.size) {
-                        for (k in kims) {
-                            val n = k.name.trim()
-                            if (n.isNotEmpty()) put(n, k.sekitorikunIdx)
+                    // Start RikishiSearchIndex immediately in parallel (no longer blocked behind images/banzuke/torikumi!)
+                    val searchJob = async(Dispatchers.IO) {
+                        runCatching {
+                            ensureSearchIndex()
+                            getRecordsLeaderboard("makuuchi")
                         }
                     }
+                    val coreTabsJob = async(Dispatchers.IO) {
+                        runCatching {
+                            val bashos = getAllBashos()
+                            val latest = bashos.firstOrNull()?.bashoId ?: return@runCatching
+                            coroutineScope {
+                                val homeSub = async(Dispatchers.IO) { runCatching { getHomeBashoDigest(latest) } }
+                                val banzukeSub = async(Dispatchers.IO) {
+                                    runCatching {
+                                        getBanzuke(latest, 1)
+                                        getBashoEvents(latest)
+                                    }
+                                }
+                                val torikumiSub = async(Dispatchers.IO) {
+                                    runCatching {
+                                        val toriBasho = getLatestTorikumiBashoId() ?: latest
+                                        val days = getAvailableTorikumiDays(toriBasho, 1)
+                                        val defaultDay = days.filter { it <= 15 }.maxOrNull() ?: getLatestDayWithBouts(toriBasho, 1)
+                                        if (defaultDay in 1..15) {
+                                            getTorikumiPage(toriBasho, defaultDay, 1, playoffsOnly = false)
+                                        }
+                                    }
+                                }
+                                homeSub.await()
+                                banzukeSub.await()
+                                torikumiSub.await()
+                            }
+                        }
+                    }
+                    val metaJob = async(Dispatchers.IO) {
+                        runCatching {
+                            val heyas = getAllHeya()
+                            if (heyas.isNotEmpty() && heyaIdByNameCache == null) {
+                                heyaIdByNameCache = buildMap(heyas.size * 2) {
+                                    for (h in heyas) {
+                                        val s = h.shortName.trim().removeSuffix("部屋")
+                                        val f = h.name.trim().removeSuffix("部屋")
+                                        if (s.isNotEmpty()) put(s, h.heyaId)
+                                        if (f.isNotEmpty()) put(f, h.heyaId)
+                                    }
+                                }
+                            }
+                            val kims = getAllKimarite()
+                            if (kims.isNotEmpty() && kimariteIdxByNameCache == null) {
+                                kimariteIdxByNameCache = buildMap(kims.size) {
+                                    for (k in kims) {
+                                        val n = k.name.trim()
+                                        if (n.isNotEmpty()) put(n, k.sekitorikunIdx)
+                                    }
+                                }
+                            }
+                            ensureRuntimeIndexes(d)
+                        }
+                    }
+                    imgJob.await()
+                    searchJob.await()
+                    coreTabsJob.await()
+                    metaJob.await()
                 }
-                // Build the ~1.9MB in-memory search + records index + filter options in one single slim scan (~45ms)
-                ensureSearchIndex()
-                // Pre-warm default Records bottom tab leaderboard (uses in-memory search index, <3ms)
-                getRecordsLeaderboard("makuuchi")
-                // Run secondary torikumi/yusho index creation quietly in background so open() never blocks
-                ensureRuntimeIndexes(open())
             } catch (ce: CancellationException) {
                 throw ce
             } catch (_: Exception) {
@@ -2142,11 +2192,43 @@ class SumoDatabase(private val context: Context) {
 
     private class RikishiSearchIndex(
         val defaultSorted: List<IndexedRikishi>,
-        val makuuchiSorted: List<IndexedRikishi>,
-        val careerSorted: List<IndexedRikishi>,
-        val yushoSorted: List<IndexedRikishi>,
         val filterOptions: SearchFilterOptions
-    )
+    ) {
+        // Secondary sort orders are computed lazily on first use (cuts initial index build sorting work by 75%)
+        val makuuchiSorted: List<IndexedRikishi> by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+            defaultSorted.sortedWith(
+                Comparator { a, b ->
+                    val m = (b.summary.makuuchiWins ?: -1) - (a.summary.makuuchiWins ?: -1)
+                    if (m != 0) return@Comparator m
+                    val cw = (b.summary.careerWins ?: -1) - (a.summary.careerWins ?: -1)
+                    if (cw != 0) return@Comparator cw
+                    a.summary.id - b.summary.id
+                }
+            )
+        }
+        val careerSorted: List<IndexedRikishi> by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+            defaultSorted.sortedWith(
+                Comparator { a, b ->
+                    val cw = (b.summary.careerWins ?: -1) - (a.summary.careerWins ?: -1)
+                    if (cw != 0) return@Comparator cw
+                    val m = (b.summary.makuuchiWins ?: -1) - (a.summary.makuuchiWins ?: -1)
+                    if (m != 0) return@Comparator m
+                    a.summary.id - b.summary.id
+                }
+            )
+        }
+        val yushoSorted: List<IndexedRikishi> by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+            defaultSorted.sortedWith(
+                Comparator { a, b ->
+                    val y = (b.summary.yushoMakuuchi ?: -1) - (a.summary.yushoMakuuchi ?: -1)
+                    if (y != 0) return@Comparator y
+                    val m = (b.summary.makuuchiWins ?: -1) - (a.summary.makuuchiWins ?: -1)
+                    if (m != 0) return@Comparator m
+                    a.summary.id - b.summary.id
+                }
+            )
+        }
+    }
 
     companion object {
         const val REQUIRED_DB_SCHEMA_VERSION = 1
@@ -2268,7 +2350,7 @@ class SumoDatabase(private val context: Context) {
         rikishiSearchIndexCache?.let { return it }
         synchronized(searchIndexLock) {
             rikishiSearchIndexCache?.let { return it }
-            val genAtStart = cacheGeneration.get()
+            val genAtStart = searchIndexGeneration.get()
             val d = open()
             // Load structured shikona change history in one slim scan so renamed wrestlers remain searchable by old shikona
             val kaimeiNamesByRid = HashMap<Int, ArrayList<String>>(512)
@@ -2466,7 +2548,7 @@ class SumoDatabase(private val context: Context) {
             val filterOpts = SearchFilterOptions(heyaList.toList(), birthplaceList, uniList)
             searchFilterCache = filterOpts
 
-            // Pre-sort 4 lightweight reference lists so every sort mode is a pure O(N) linear scan (<3ms)
+            // Eagerly sort ONLY defaultSorted so Search becomes ready ~3x faster; secondary sort modes build lazily on demand
             val defaultSorted = entries.sortedWith(
                 Comparator { a, b ->
                     val act = (if (a.isActive) 0 else 1) - (if (b.isActive) 0 else 1)
@@ -2480,42 +2562,12 @@ class SumoDatabase(private val context: Context) {
                     a.summary.id - b.summary.id
                 }
             )
-            val makuuchiSorted = entries.sortedWith(
-                Comparator { a, b ->
-                    val m = (b.summary.makuuchiWins ?: -1) - (a.summary.makuuchiWins ?: -1)
-                    if (m != 0) return@Comparator m
-                    val cw = (b.summary.careerWins ?: -1) - (a.summary.careerWins ?: -1)
-                    if (cw != 0) return@Comparator cw
-                    a.summary.id - b.summary.id
-                }
-            )
-            val careerSorted = entries.sortedWith(
-                Comparator { a, b ->
-                    val cw = (b.summary.careerWins ?: -1) - (a.summary.careerWins ?: -1)
-                    if (cw != 0) return@Comparator cw
-                    val m = (b.summary.makuuchiWins ?: -1) - (a.summary.makuuchiWins ?: -1)
-                    if (m != 0) return@Comparator m
-                    a.summary.id - b.summary.id
-                }
-            )
-            val yushoSorted = entries.sortedWith(
-                Comparator { a, b ->
-                    val y = (b.summary.yushoMakuuchi ?: -1) - (a.summary.yushoMakuuchi ?: -1)
-                    if (y != 0) return@Comparator y
-                    val m = (b.summary.makuuchiWins ?: -1) - (a.summary.makuuchiWins ?: -1)
-                    if (m != 0) return@Comparator m
-                    a.summary.id - b.summary.id
-                }
-            )
 
             val built = RikishiSearchIndex(
                 defaultSorted = defaultSorted,
-                makuuchiSorted = makuuchiSorted,
-                careerSorted = careerSorted,
-                yushoSorted = yushoSorted,
                 filterOptions = filterOpts
             )
-            if (cacheGeneration.get() == genAtStart) {
+            if (searchIndexGeneration.get() == genAtStart) {
                 searchFilterCache = filterOpts
                 rikishiSearchIndexCache = built
             }
@@ -3187,20 +3239,26 @@ class SumoDatabase(private val context: Context) {
     }
 
     private fun computeRecordsFromIndex(index: RikishiSearchIndex, mode: String): List<RikishiRankTierEntry> {
-        // Fast paths using already pre-sorted views in RikishiSearchIndex (<0.2ms, zero SQL!)
+        // Filter positive entries BEFORE sorting so Top-100 leaderboards never trigger unnecessary full 12,794-item sorts
         return when (mode) {
-            "makuuchi" -> index.makuuchiSorted
-                .asSequence()
+            "makuuchi" -> index.defaultSorted
                 .filter { (it.summary.makuuchiWins ?: 0) > 0 }
+                .sortedWith(
+                    compareByDescending<IndexedRikishi> { it.summary.makuuchiWins ?: 0 }
+                        .thenByDescending { it.summary.careerWins ?: 0 }
+                        .thenBy { it.summary.id }
+                )
                 .take(100)
                 .map { it.toRankTierEntry() }
-                .toList()
-            "yusho" -> index.yushoSorted
-                .asSequence()
+            "yusho" -> index.defaultSorted
                 .filter { (it.summary.yushoMakuuchi ?: 0) > 0 }
+                .sortedWith(
+                    compareByDescending<IndexedRikishi> { it.summary.yushoMakuuchi ?: 0 }
+                        .thenByDescending { it.summary.makuuchiWins ?: 0 }
+                        .thenBy { it.summary.id }
+                )
                 .take(100)
                 .map { it.toRankTierEntry() }
-                .toList()
             "career" -> index.careerSorted
                 .asSequence()
                 .filter { (it.summary.careerWins ?: 0) > 0 }

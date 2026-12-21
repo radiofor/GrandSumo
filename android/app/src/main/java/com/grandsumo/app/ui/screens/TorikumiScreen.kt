@@ -207,6 +207,8 @@ fun TorikumiScreen(
         mutableStateOf<Map<String, TorikumiViewSnapshot>>(if (initSnap != null) mapOf(initSnap.key to initSnap) else emptyMap())
     }
     var activePageKey by remember { mutableStateOf(initSnap?.key) }
+    var lastLoadedKey by remember { mutableStateOf(initSnap?.key) }
+    var lastLoadedRev by remember { mutableIntStateOf(if (initSnap != null) dataRevision else -1) }
     var showPicker by remember { mutableStateOf(false) }
 
     LaunchedEffect(dataRevision) {
@@ -220,29 +222,36 @@ fun TorikumiScreen(
         }
     }
 
-    // Sequenced resolution of available days + playoffs + initial day per (basho, division)
-    // so unavailable future days / missing playoffs render grey & disabled and never strand the user.
-    LaunchedEffect(selectedBashoId, selectedDiv, dataRevision) {
+    // Single-pass resolution of available days + default day + page data in one coroutine
+    // so cold-cache switches render immediately without bouncing through a second recomposition hop.
+    LaunchedEffect(selectedBashoId, selectedDay, selectedDiv, showRaceMode, dataRevision) {
         if (selectedBashoId.isBlank()) return@LaunchedEffect
-        val days = db.getAvailableTorikumiDays(selectedBashoId, selectedDiv)
+        val days = db.peekAvailableTorikumiDays(selectedBashoId, selectedDiv)
+            ?: db.getAvailableTorikumiDays(selectedBashoId, selectedDiv)
         availableDays = days
         hasPlayoffs = (16 in days)
-        if (!dayResolved) {
+
+        val resolvedDay = if (!dayResolved) {
             val bashoObj = allBashos.firstOrNull { it.bashoId == selectedBashoId } ?: db.getBasho(selectedBashoId)
             val todayInBasho = (1..15).firstOrNull { d -> computeBashoDayIsoDate(bashoObj, d) == todayJstIso }
             val todayDay = todayInBasho?.takeIf { it in days }
             // Pre-basho (days empty): default to today's day if basho has started (so Day-1 Pull-to-Refresh works!), else Day 1 (初日)
-            selectedDay = todayDay ?: days.filter { it <= 15 }.maxOrNull() ?: (todayInBasho ?: 1)
-            dayResolved = true
+            todayDay ?: days.filter { it <= 15 }.maxOrNull() ?: (todayInBasho ?: 1)
         } else if (days.isNotEmpty() && selectedDay !in days) {
-            selectedDay = days.filter { it <= 15 }.maxOrNull() ?: days.max()
+            days.filter { it <= 15 }.maxOrNull() ?: days.max()
+        } else {
+            selectedDay
         }
-    }
 
-    LaunchedEffect(selectedBashoId, selectedDay, selectedDiv, showRaceMode, dayResolved, dataRevision) {
-        if (selectedBashoId.isBlank() || !dayResolved) return@LaunchedEffect
-        val keyNow = "${selectedBashoId}_${selectedDay}_${selectedDiv}_$showRaceMode"
-        val effectiveDay = if (selectedDay == 16) 15 else selectedDay
+        val keyNow = "${selectedBashoId}_${resolvedDay}_${selectedDiv}_$showRaceMode"
+        if (lastLoadedKey == keyNow && lastLoadedRev == dataRevision && snapshotsByKey.containsKey(keyNow)) {
+            if (!dayResolved) dayResolved = true
+            if (resolvedDay != selectedDay) selectedDay = resolvedDay
+            activePageKey = keyNow
+            return@LaunchedEffect
+        }
+
+        val effectiveDay = if (resolvedDay == 16) 15 else resolvedDay
         val nextSnap = if (showRaceMode) {
             val loadedRace = db.peekYushoRace(selectedBashoId, effectiveDay, selectedDiv)
                 ?: db.getYushoRace(selectedBashoId, effectiveDay, selectedDiv)
@@ -250,13 +259,13 @@ fun TorikumiScreen(
                 bashoId = selectedBashoId,
                 divisionCode = selectedDiv,
                 day = effectiveDay,
-                playoffsOnly = (selectedDay == 16)
+                playoffsOnly = (resolvedDay == 16)
             )
             currentDayHasUndecided = undecided
             TorikumiViewSnapshot(
                 key = keyNow,
                 bashoId = selectedBashoId,
-                day = selectedDay,
+                day = resolvedDay,
                 div = selectedDiv,
                 raceMode = true,
                 bouts = emptyList(),
@@ -264,12 +273,12 @@ fun TorikumiScreen(
                 yushoRace = loadedRace
             )
         } else {
-            val page = db.peekTorikumiPage(selectedBashoId, effectiveDay, selectedDiv, selectedDay == 16)
+            val page = db.peekTorikumiPage(selectedBashoId, effectiveDay, selectedDiv, resolvedDay == 16)
                 ?: db.getTorikumiPage(
                     bashoId = selectedBashoId,
                     day = effectiveDay,
                     divisionCode = selectedDiv,
-                    playoffsOnly = (selectedDay == 16)
+                    playoffsOnly = (resolvedDay == 16)
                 )
             bouts = page.bouts
             currentDayHasUndecided = page.bouts.isEmpty() ||
@@ -277,7 +286,7 @@ fun TorikumiScreen(
             TorikumiViewSnapshot(
                 key = keyNow,
                 bashoId = selectedBashoId,
-                day = selectedDay,
+                day = resolvedDay,
                 div = selectedDiv,
                 raceMode = false,
                 bouts = page.bouts,
@@ -285,14 +294,18 @@ fun TorikumiScreen(
                 yushoRace = emptyList()
             )
         }
-        // Keep only the current + previous page snapshots in map; advancing activePageKey ONLY on real page change
-        // avoids Compose AnimatedContent same-contentKey blank flash on Pull-to-Refresh / live updates!
+        // Keep only the current + previous page snapshots in map; commit day + snapshot atomically
+        // so AnimatedContent never flashes blank and re-triggering on selectedDay update is an O(1) no-op.
         val keepPrev = activePageKey?.takeIf { it != keyNow }
         snapshotsByKey = buildMap(2) {
             if (keepPrev != null) snapshotsByKey[keepPrev]?.let { put(keepPrev, it) }
             put(keyNow, nextSnap)
         }
         activePageKey = keyNow
+        lastLoadedKey = keyNow
+        lastLoadedRev = dataRevision
+        if (!dayResolved) dayResolved = true
+        if (resolvedDay != selectedDay) selectedDay = resolvedDay
     }
 
     val currentBasho = remember(allBashos, selectedBashoId) { allBashos.firstOrNull { it.bashoId == selectedBashoId } }

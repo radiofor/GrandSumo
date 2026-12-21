@@ -69,7 +69,7 @@ class GrandSumoApp : Application() {
         _syncState.value = SyncUiState(lastSyncEpochMs = syncEngine.getLastSyncCompletedEpochMs())
         if (database.hasImagesReadyQuick()) {
             appScope.launch(Dispatchers.IO) {
-                if (database.refreshImageInventory() > 0) {
+                if (database.refreshImageInventory(force = false) > 0) {
                     _imageReloadTick.update { it + 1 }
                 }
                 if (database.hasAllInitialDataQuick()) {
@@ -84,11 +84,21 @@ class GrandSumoApp : Application() {
         }
     }
 
+    @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
-            clearLocalBitmapCache()
-            database.trimMemoryCaches()
+        // Do NOT wipe caches on TRIM_MEMORY_UI_HIDDEN (fires every time user glances at another app or locks screen).
+        // Only shed memory under genuine system pressure so returning to the app stays instant.
+        when {
+            level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE ||
+                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> {
+                clearLocalBitmapCache()
+                database.trimMemoryCaches()
+            }
+            level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
+                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> {
+                clearLocalBitmapCache()
+            }
         }
     }
 
@@ -102,7 +112,7 @@ class GrandSumoApp : Application() {
         if (liveTorikumiOnly && !alsoClearImages) {
             database.invalidateLiveTorikumiCaches(alsoInvalidateBashos = alsoInvalidateBashos)
         } else {
-            database.invalidateCaches()
+            database.invalidateCaches(preserveImageInventory = !alsoClearImages)
         }
         if (alsoClearImages) {
             clearLocalBitmapCache()
@@ -114,7 +124,7 @@ class GrandSumoApp : Application() {
     fun notifyImagesUpdated() {
         clearLocalBitmapCache()
         appScope.launch(Dispatchers.IO) {
-            database.refreshImageInventory()
+            database.refreshImageInventory(force = true)
             _imageReloadTick.update { it + 1 }
         }
     }
