@@ -61,6 +61,10 @@ import com.grandsumo.app.ui.theme.AdaptiveGridRow
 import com.grandsumo.app.ui.theme.LocalDataRevision
 import com.grandsumo.app.ui.theme.LocalSumoImage
 import com.grandsumo.app.ui.theme.LocalSumoWindowLayout
+import com.grandsumo.app.ui.capture.LongCaptureController
+import com.grandsumo.app.ui.capture.captureViewport
+import com.grandsumo.app.ui.capture.rememberLazyCaptureTarget
+import com.grandsumo.app.ui.theme.LocalIsCapturing
 import com.grandsumo.app.ui.theme.SumoColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -223,9 +227,11 @@ fun SearchScreen(
     val layout = LocalSumoWindowLayout.current
     val gridCols = layout.listColumns
     val isWideFilterBar = layout.contentWidthDp >= 780.dp
+    val isCapturing = LocalIsCapturing.current
 
-    // Race-free infinite scroll: only emits when nearBottom flips true (no per-frame Triple emissions)
-    LaunchedEffect(listState, gridCols, query, retiredFilter, selectedHeya, selectedBirthplace, selectedRankTier, selectedUni, sortMode, dataRevision) {
+    // Race-free infinite scroll: paused while LongCaptureEngine scrolls so capture respects current page batch
+    LaunchedEffect(listState, gridCols, query, retiredFilter, selectedHeya, selectedBirthplace, selectedRankTier, selectedUni, sortMode, dataRevision, isCapturing) {
+        if (isCapturing) return@LaunchedEffect
         snapshotFlow {
             val loaded = results.size
             val total = totalCount
@@ -525,8 +531,46 @@ fun SearchScreen(
         }
 
         val resultRows = remember(results, gridCols) { results.chunked(gridCols) }
+        val searchCaptureTarget = rememberLazyCaptureTarget(
+            listState = listState,
+            title = "力士検索",
+            itemCount = totalCount,
+            loadedCount = results.size,
+            alwaysFull = false,
+            largeListThreshold = 20,
+            maxSelectableCount = 150,
+            countUnit = "名",
+            countPresets = LongCaptureController.DEFAULT_COUNT_PRESETS,
+            defaultCount = 50,
+            headerItemCount = 0,
+            itemsPerRow = gridCols,
+            ensureLoadedCount = { needed ->
+                val targetCap = needed.coerceAtMost(totalCount)
+                if (results.size < targetCap) {
+                    val extraNeeded = (targetCap - results.size).coerceAtMost(240)
+                    val extra = db.searchRikishi(
+                        query = query,
+                        retiredFilter = retiredFilter,
+                        heya = selectedHeya,
+                        birthplace = selectedBirthplace,
+                        highestRankTier = selectedRankTier,
+                        university = selectedUni,
+                        sortMode = sortMode,
+                        limit = extraNeeded,
+                        offset = results.size
+                    )
+                    if (extra.items.isNotEmpty()) {
+                        val existingIds = results.mapTo(HashSet(results.size + extra.items.size)) { it.id }
+                        val merged = results + extra.items.filter { existingIds.add(it.id) }
+                        results = merged
+                        totalCount = extra.totalCount
+                        hasMore = merged.size < extra.totalCount
+                    }
+                }
+            }
+        )
         Box(modifier = Modifier.weight(1f)) {
-            LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            LazyColumn(state = listState, modifier = Modifier.fillMaxSize().captureViewport(searchCaptureTarget), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (!hasLoaded && isInitialLoading) {
                     item(key = "srch_loading", contentType = "loading") {
                         Box(Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) {

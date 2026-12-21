@@ -70,6 +70,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.grandsumo.app.data.BashoItem
 import com.grandsumo.app.data.SumoDatabase
+import com.grandsumo.app.ui.theme.LocalIsCapturing
 import com.grandsumo.app.ui.theme.LocalSumoImage
 import com.grandsumo.app.ui.theme.LocalSumoWindowLayout
 import com.grandsumo.app.ui.theme.SumoColors
@@ -123,6 +124,36 @@ fun HomeIconGlyph(color: Color, modifier: Modifier = Modifier.size(16.dp)) {
             onDrawBehind {
                 drawPath(roof, color = color, style = stroke)
                 drawPath(walls, color = color, style = stroke)
+            }
+        }
+    )
+}
+
+/** Crisp minimalist camera/frame vector icon for the bottom-bar long-capture action button. */
+@Composable
+fun CaptureIconGlyph(color: Color, modifier: Modifier = Modifier.size(16.dp)) {
+    Spacer(
+        modifier = modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
+            val sw = (w * 0.12f).coerceAtLeast(1.5.dp.toPx())
+            val stroke = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            val body = Path().apply {
+                moveTo(w * 0.12f, h * 0.30f)
+                lineTo(w * 0.31f, h * 0.30f)
+                lineTo(w * 0.38f, h * 0.18f)
+                lineTo(w * 0.62f, h * 0.18f)
+                lineTo(w * 0.69f, h * 0.30f)
+                lineTo(w * 0.88f, h * 0.30f)
+                lineTo(w * 0.88f, h * 0.82f)
+                lineTo(w * 0.12f, h * 0.82f)
+                close()
+            }
+            val lensCenter = androidx.compose.ui.geometry.Offset(w * 0.50f, h * 0.56f)
+            val lensR = w * 0.17f
+            onDrawBehind {
+                drawPath(body, color = color, style = stroke)
+                drawCircle(color = color, radius = lensR, center = lensCenter, style = stroke)
             }
         }
     )
@@ -661,11 +692,13 @@ private val BottomBarTabs = listOf(
     4 to ("記録" to "記")
 )
 
-/** Persistent sleek 5-tab bottom navigation bar for phones & portrait 8.8" tablets. */
+/** Persistent sleek 5-tab bottom navigation bar + right-edge long-capture action button. */
 @Composable
 fun GrandSumoBottomBar(
     activeTab: Int,
-    onSelectTab: (Int) -> Unit
+    isCapturing: Boolean = false,
+    onSelectTab: (Int) -> Unit,
+    onCapture: () -> Unit = {}
 ) {
     Box(
         modifier = Modifier
@@ -679,7 +712,7 @@ fun GrandSumoBottomBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .widthIn(max = 640.dp)
+                .widthIn(max = 680.dp)
                 .padding(vertical = 6.dp, horizontal = 6.dp),
             horizontalArrangement = Arrangement.SpaceAround,
             verticalAlignment = Alignment.CenterVertically
@@ -726,6 +759,45 @@ fun GrandSumoBottomBar(
                     )
                 }
             }
+
+            // Hairline separator between navigation tabs and the screenshot action
+            Box(
+                modifier = Modifier
+                    .padding(horizontal = 3.dp)
+                    .width(0.8.dp)
+                    .height(26.dp)
+                    .background(SumoColors.TableBorder)
+            )
+
+            Column(
+                modifier = Modifier
+                    .weight(0.95f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(enabled = !isCapturing, onClick = onCapture)
+                    .padding(vertical = 5.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .padding(horizontal = 9.dp, vertical = 3.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CaptureIconGlyph(
+                        color = SumoColors.Indigo,
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
+                Text(
+                    text = "スクショ",
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = SumoColors.Indigo,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
         }
     }
 }
@@ -737,7 +809,9 @@ fun GrandSumoBottomBar(
 @Composable
 fun GrandSumoNavigationRail(
     activeTab: Int,
-    onSelectTab: (Int) -> Unit
+    isCapturing: Boolean = false,
+    onSelectTab: (Int) -> Unit,
+    onCapture: () -> Unit = {}
 ) {
     val layout = LocalSumoWindowLayout.current
     val compactRail = layout.isShortHeight
@@ -811,6 +885,46 @@ fun GrandSumoNavigationRail(
                         color = if (selected) SumoColors.Indigo else SumoColors.MutedText
                     )
                 }
+            }
+
+            if (!compactRail) {
+                Spacer(modifier = Modifier.weight(1f))
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                    .height(0.8.dp)
+                    .background(SumoColors.TableBorder)
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(enabled = !isCapturing, onClick = onCapture)
+                    .padding(vertical = if (compactRail) 4.dp else 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .padding(horizontal = 10.dp, vertical = 3.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CaptureIconGlyph(
+                        color = SumoColors.Indigo,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+                Text(
+                    text = "スクショ",
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = SumoColors.Indigo,
+                    maxLines = 1,
+                    softWrap = false
+                )
             }
         }
         Box(
@@ -1105,8 +1219,9 @@ fun BoxScope.ScrollToTopFab(listState: LazyListState) {
         }
     }
 
+    val isCapturing = LocalIsCapturing.current
     AnimatedVisibility(
-        visible = visible,
+        visible = visible && !isCapturing,
         enter = fadeIn(),
         exit = fadeOut(),
         modifier = Modifier

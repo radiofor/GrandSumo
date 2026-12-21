@@ -38,6 +38,8 @@ import com.grandsumo.app.ui.components.formatBashoIdJp
 import com.grandsumo.app.ui.theme.LocalDataRevision
 import com.grandsumo.app.ui.theme.LocalImageReloadTick
 import com.grandsumo.app.ui.theme.LocalSumoWindowLayout
+import com.grandsumo.app.ui.capture.captureViewport
+import com.grandsumo.app.ui.capture.rememberScrollCaptureTarget
 import com.grandsumo.app.ui.theme.SumoColors
 import java.time.Instant
 import java.time.ZoneId
@@ -104,11 +106,14 @@ fun DataSyncScreen(
     ) {
         SumoTopBar(title = "収録データ状況", onBack = onBack)
 
+        val scrollState = rememberScrollState()
+        val captureTarget = rememberScrollCaptureTarget(scrollState, "収録データ状況")
         Column(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState()),
+                .captureViewport(captureTarget)
+                .verticalScroll(scrollState),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
         Column(

@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.displayCutout
@@ -57,6 +58,10 @@ import com.grandsumo.app.ui.theme.LocalDataRevision
 import com.grandsumo.app.ui.theme.LocalSumoImage
 import com.grandsumo.app.ui.theme.LocalSumoWindowLayout
 import com.grandsumo.app.ui.theme.RankOrnamentOverlay
+import com.grandsumo.app.data.HomeSanyakuItem
+import com.grandsumo.app.ui.capture.captureViewport
+import com.grandsumo.app.ui.capture.rememberScrollCaptureTarget
+import com.grandsumo.app.ui.theme.LocalIsCapturing
 import com.grandsumo.app.ui.theme.SumoColors
 import com.grandsumo.app.ui.theme.resolveSumoRankTier
 import com.grandsumo.app.ui.theme.styleForRankTier
@@ -107,6 +112,9 @@ fun HomeScreen(
         }
     }
 
+    val isCapturing = LocalIsCapturing.current
+    val captureScrollState = rememberScrollState()
+    val homeCaptureTarget = rememberScrollCaptureTarget(captureScrollState, "ホーム")
     val useTwoPaneDashboard = layout.contentWidthDp >= 740.dp
     val hPad = layout.horizontalPadding
 
@@ -390,78 +398,109 @@ fun HomeScreen(
         } else if (!sanyaku.isNullOrEmpty()) {
             val bashoId = d.basho.bashoId
             HomeSectionTitle("今場所の三役", "${sanyaku.size}名")
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                sanyaku.forEach { r ->
-                    val rankStyle = remember(r.rankShortJp) {
-                        styleForRankTier(resolveSumoRankTier(1, r.rankShortJp))
-                    }
-                    val cardShape = HOME_CARD_SHAPE_12
-                    Box(
+            val sanyakuCard: @Composable (HomeSanyakuItem, Modifier) -> Unit = { r, cardMod ->
+                val rankStyle = remember(r.rankShortJp) {
+                    styleForRankTier(resolveSumoRankTier(1, r.rankShortJp))
+                }
+                val cardShape = HOME_CARD_SHAPE_12
+                Box(
+                    modifier = cardMod
+                        .clip(cardShape)
+                        .background(rankStyle.cardBgBrush)
+                        .border(rankStyle.cardBorderWidth, rankStyle.cardBorderColor, cardShape)
+                        .clickable { onOpenRikishi(r.rikishiId) }
+                ) {
+                    RankOrnamentOverlay(
+                        style = rankStyle,
+                        modifier = Modifier.matchParentSize(),
+                        compact = true
+                    )
+                    Column(
                         modifier = Modifier
-                            .width(if (layout.isTabletOrWide) 94.dp else 86.dp)
-                            .clip(cardShape)
-                            .background(rankStyle.cardBgBrush)
-                            .border(rankStyle.cardBorderWidth, rankStyle.cardBorderColor, cardShape)
-                            .clickable { onOpenRikishi(r.rikishiId) }
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp, horizontal = 6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
-                        RankOrnamentOverlay(
-                            style = rankStyle,
-                            modifier = Modifier.matchParentSize(),
-                            compact = true
-                        )
-                        Column(
+                        LocalSumoImage(
+                            db = db,
+                            localPath = r.thumbLocalPath,
+                            contentDescription = r.shikona,
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 8.dp, horizontal = 6.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(3.dp)
-                        ) {
-                            LocalSumoImage(
-                                db = db,
-                                localPath = r.thumbLocalPath,
-                                contentDescription = r.shikona,
-                                modifier = Modifier
-                                    .width(if (layout.isTabletOrWide) 48.dp else 44.dp)
-                                    .height(if (layout.isTabletOrWide) 60.dp else 55.dp)
-                                    .clip(HOME_CARD_SHAPE_8)
-                                    .border(rankStyle.portraitBorderWidth, rankStyle.portraitBorderColor, HOME_CARD_SHAPE_8),
-                                contentScale = ContentScale.Crop,
-                                alignment = Alignment.TopCenter,
-                                placeholderText = r.shikona
-                            )
-                            Text(r.rankShortJp, fontSize = 10.sp, color = rankStyle.rankLabelColor, fontWeight = FontWeight.ExtraBold, softWrap = false)
-                            val shortSanyaku = remember(r.shikona) { r.shikona.substringBefore(" ") }
+                                .width(if (layout.isTabletOrWide) 48.dp else 44.dp)
+                                .height(if (layout.isTabletOrWide) 60.dp else 55.dp)
+                                .clip(HOME_CARD_SHAPE_8)
+                                .border(rankStyle.portraitBorderWidth, rankStyle.portraitBorderColor, HOME_CARD_SHAPE_8),
+                            contentScale = ContentScale.Crop,
+                            alignment = Alignment.TopCenter,
+                            placeholderText = r.shikona
+                        )
+                        Text(r.rankShortJp, fontSize = 10.sp, color = rankStyle.rankLabelColor, fontWeight = FontWeight.ExtraBold, softWrap = false)
+                        val shortSanyaku = remember(r.shikona) { r.shikona.substringBefore(" ") }
+                        Text(
+                            shortSanyaku,
+                            fontSize = when {
+                                shortSanyaku.length >= 6 -> 10.5.sp
+                                shortSanyaku.length == 5 -> 11.5.sp
+                                else -> 12.5.sp
+                            },
+                            fontWeight = FontWeight.Bold,
+                            color = SumoColors.Heading,
+                            softWrap = false
+                        )
+                        if (!r.recordRaw.isNullOrBlank()) {
+                            val cleanRec = remember(r.recordRaw) { r.recordRaw.replace(AWARD_STRIP_REGEX, "") }
                             Text(
-                                shortSanyaku,
-                                fontSize = when {
-                                    shortSanyaku.length >= 6 -> 10.5.sp
-                                    shortSanyaku.length == 5 -> 11.5.sp
-                                    else -> 12.5.sp
-                                },
-                                fontWeight = FontWeight.Bold,
-                                color = SumoColors.Heading,
-                                softWrap = false
+                                cleanRec,
+                                fontSize = 10.5.sp,
+                                color = SumoColors.Link,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .clip(HOME_CARD_SHAPE_4)
+                                    .clickable { onOpenRikishiBasho(r.rikishiId, bashoId) }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
                             )
-                            if (!r.recordRaw.isNullOrBlank()) {
-                                val cleanRec = remember(r.recordRaw) { r.recordRaw.replace(AWARD_STRIP_REGEX, "") }
-                                Text(
-                                    cleanRec,
-                                    fontSize = 10.5.sp,
-                                    color = SumoColors.Link,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    modifier = Modifier
-                                        .clip(HOME_CARD_SHAPE_4)
-                                        .clickable { onOpenRikishiBasho(r.rikishiId, bashoId) }
-                                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                                )
+                        }
+                    }
+                }
+            }
+
+            if (isCapturing) {
+                // During screenshot capture: expand Sanyaku into a balanced multi-row grid so every wrestler is visible
+                val sanyakuCols = when {
+                    layout.contentWidthDp >= 720.dp -> 6
+                    layout.contentWidthDp >= 560.dp -> 5
+                    else -> 4
+                }
+                val sanyakuRows = remember(sanyaku, sanyakuCols) { sanyaku.chunked(sanyakuCols) }
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    sanyakuRows.forEach { rowItems ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            rowItems.forEach { r ->
+                                sanyakuCard(r, Modifier.weight(1f))
+                            }
+                            repeat(sanyakuCols - rowItems.size) {
+                                Spacer(Modifier.weight(1f))
                             }
                         }
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    sanyaku.forEach { r ->
+                        sanyakuCard(r, Modifier.width(if (layout.isTabletOrWide) 94.dp else 86.dp))
                     }
                 }
             }
@@ -550,13 +589,13 @@ fun HomeScreen(
                     )
                     HomeSyncControls(app = app)
                 }
-                if (!useTwoPaneDashboard) {
+                if (!useTwoPaneDashboard || isCapturing) {
                     bashoDigestCard(false)
                 }
             }
         }
 
-        if (useTwoPaneDashboard) {
+        if (useTwoPaneDashboard && !isCapturing) {
             // Wide Tablet Landscape (Redmi K Pad landscape / 11"-13" tablets) & Landscape Phone Dashboard
             BoxWithConstraints(
                 modifier = Modifier
@@ -604,13 +643,14 @@ fun HomeScreen(
                     .fillMaxWidth(),
                 contentAlignment = Alignment.TopCenter
             ) {
-                val needsScroll = maxHeight < 390.dp
+                val needsScroll = maxHeight < 390.dp || isCapturing
                 val useThreeColPortrait = layout.contentWidthDp >= 600.dp
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .widthIn(max = 780.dp)
-                        .let { if (needsScroll) it.verticalScroll(rememberScrollState()) else it }
+                        .widthIn(max = if (useTwoPaneDashboard) 1180.dp else 780.dp)
+                        .captureViewport(homeCaptureTarget)
+                        .let { if (needsScroll) it.verticalScroll(captureScrollState) else it }
                         .padding(horizontal = hPad, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(if (useThreeColPortrait) 12.dp else 8.dp)
                 ) {
@@ -618,6 +658,9 @@ fun HomeScreen(
                     HomeSectionTitle("図鑑・アーカイブ")
                     Box(modifier = if (needsScroll) Modifier.fillMaxWidth() else Modifier.weight(1f).fillMaxWidth()) {
                         archiveGrid(!needsScroll, useThreeColPortrait)
+                    }
+                    if (isCapturing) {
+                        Spacer(Modifier.height(6.dp))
                     }
                 }
             }

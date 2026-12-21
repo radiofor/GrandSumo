@@ -57,6 +57,8 @@ import com.grandsumo.app.ui.theme.AdaptiveGridRow
 import com.grandsumo.app.ui.theme.LocalDataRevision
 import com.grandsumo.app.ui.theme.LocalSumoImage
 import com.grandsumo.app.ui.theme.LocalSumoWindowLayout
+import com.grandsumo.app.ui.capture.captureViewport
+import com.grandsumo.app.ui.capture.rememberLazyCaptureTarget
 import com.grandsumo.app.ui.theme.SumoColors
 
 @Composable
@@ -91,9 +93,15 @@ fun HeyaListScreen(
         Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
             Box(modifier = Modifier.fillMaxSize().widthIn(max = 1160.dp)) {
                 val heyaRows = remember(list, cols) { list.chunked(cols) }
+                val heyaListCaptureTarget = rememberLazyCaptureTarget(
+                    listState = listState,
+                    title = "相撲部屋一覧",
+                    itemCount = list.size,
+                    alwaysFull = true
+                )
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().captureViewport(heyaListCaptureTarget),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     item(key = "heya_top", contentType = "spacer") { Spacer(Modifier.height(6.dp)) }
@@ -202,9 +210,15 @@ fun HeyaDetailScreen(
                 }
             }
         )
+        val heyaDetailCaptureTarget = rememberLazyCaptureTarget(
+            listState = listState,
+            title = heya?.name ?: "部屋詳細",
+            itemCount = roster.size + staff.size,
+            alwaysFull = true
+        )
         Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
         Box(modifier = Modifier.fillMaxSize().widthIn(max = 900.dp)) {
-            LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+            LazyColumn(state = listState, modifier = Modifier.fillMaxSize().captureViewport(heyaDetailCaptureTarget)) {
                 if (hasLoaded && heya == null) {
                     item {
                         Box(Modifier.fillMaxWidth().padding(36.dp), contentAlignment = Alignment.Center) {

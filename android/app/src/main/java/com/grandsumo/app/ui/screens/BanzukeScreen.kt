@@ -90,6 +90,8 @@ import com.grandsumo.app.ui.theme.RankOrnamentOverlay
 import com.grandsumo.app.ui.theme.RankSpineBadge
 import com.grandsumo.app.ui.theme.RankTierStyle
 import com.grandsumo.app.ui.theme.ResultMarkGlyph
+import com.grandsumo.app.ui.capture.captureViewport
+import com.grandsumo.app.ui.capture.rememberLazyCaptureTarget
 import com.grandsumo.app.ui.theme.SumoColors
 import com.grandsumo.app.ui.theme.resolveSumoRankTier
 import com.grandsumo.app.ui.theme.styleForRankTier
@@ -554,10 +556,16 @@ fun BanzukeScreen(
                 { rid -> onOpenRikishiBasho(rid, snapBashoId) }
             }
             val pageListState = rememberLazyListState()
+            val captureTarget = rememberLazyCaptureTarget(
+                listState = pageListState,
+                title = "番付_${snapBashoId}_${DivisionNames.nameOf(snapDiv)}",
+                itemCount = snapFilteredRows.size,
+                alwaysFull = true
+            )
         Box(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
         LazyColumn(
             state = pageListState,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().captureViewport(captureTarget),
             verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             if (snapDiv <= 6) {

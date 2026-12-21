@@ -78,6 +78,8 @@ import com.grandsumo.app.ui.theme.LocalDataRevision
 import com.grandsumo.app.ui.theme.LocalSumoImage
 import com.grandsumo.app.ui.theme.LocalSumoWindowLayout
 import com.grandsumo.app.ui.theme.ResultMarkGlyph
+import com.grandsumo.app.ui.capture.captureViewport
+import com.grandsumo.app.ui.capture.rememberLazyCaptureTarget
 import com.grandsumo.app.ui.theme.SumoColors
 
 private val TORIKUMI_MODE_TABS = listOf(false to "取組一覧", true to "優勝争い")
@@ -528,6 +530,12 @@ fun TorikumiScreen(
                 val snapDay = snap.day
                 val snapBashoId = snap.bashoId
                 val pageListState = rememberLazyListState()
+                val raceCaptureTarget = rememberLazyCaptureTarget(
+                    listState = pageListState,
+                    title = "優勝争い_${snapBashoId}_${DivisionNames.nameOf(snapDiv)}",
+                    itemCount = snapRace.size,
+                    alwaysFull = true
+                )
                 val grouped = remember(snapRace, snapDiv) {
                     if (snapDiv <= 2) {
                         snapRace.groupBy { "${it.wins}勝" }
@@ -536,7 +544,7 @@ fun TorikumiScreen(
                     }
                 }
                 Box(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
-                    LazyColumn(state = pageListState, modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    LazyColumn(state = pageListState, modifier = Modifier.fillMaxSize().captureViewport(raceCaptureTarget), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         item(key = "race_banner", contentType = "banner") {
                             SectionBanner("${DivisionNames.nameOf(snapDiv)} 優勝争い", "${if (snapDay == 16) 15 else snapDay}日目終了時点")
                         }
@@ -625,10 +633,16 @@ fun TorikumiScreen(
                 val snapDiv = snap.div
                 val snapDayTitle = if (snap.day == 16) "優勝決定戦" else "${snap.day}日目"
                 val pageListState = rememberLazyListState()
+                val boutsCaptureTarget = rememberLazyCaptureTarget(
+                    listState = pageListState,
+                    title = "取組_${snap.bashoId}_${DivisionNames.nameOf(snapDiv)}_${snapDayTitle}",
+                    itemCount = snapBouts.size,
+                    alwaysFull = true
+                )
                 val boutRows = remember(snapBouts, boutCols) { snapBouts.chunked(boutCols) }
                 val openYoutube = remember(context) { { url: String -> openExternalUrl(context, url) } }
                 Box(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
-                    LazyColumn(state = pageListState, modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    LazyColumn(state = pageListState, modifier = Modifier.fillMaxSize().captureViewport(boutsCaptureTarget), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         item(key = "bouts_banner", contentType = "banner") {
                             SectionBanner("${DivisionNames.nameOf(snapDiv)} $snapDayTitle", "${snapBouts.size}番")
                         }

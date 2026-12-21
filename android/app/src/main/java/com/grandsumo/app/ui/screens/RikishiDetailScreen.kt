@@ -83,6 +83,9 @@ import com.grandsumo.app.ui.theme.HoshiStrip
 import com.grandsumo.app.ui.theme.LocalDataRevision
 import com.grandsumo.app.ui.theme.LocalSumoImage
 import com.grandsumo.app.ui.theme.LocalSumoWindowLayout
+import com.grandsumo.app.ui.capture.LongCaptureController
+import com.grandsumo.app.ui.capture.captureViewport
+import com.grandsumo.app.ui.capture.rememberLazyCaptureTarget
 import com.grandsumo.app.ui.theme.SumoColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -590,8 +593,14 @@ private fun ProfileBasicTab(
             ?: emptyList()
     }
 
+    val captureTarget = rememberLazyCaptureTarget(
+        listState = listState,
+        title = "${p.shikona}_基本情報",
+        alwaysFull = true
+    )
+
     Box(modifier = Modifier.fillMaxSize()) {
-        LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+        LazyColumn(state = listState, modifier = Modifier.fillMaxSize().captureViewport(captureTarget)) {
             item { SectionBanner("基本プロフィール") }
             item {
                 InfoKeyValueRow("四股名", listOfNotNull(p.shikona, p.shikonaKana?.let { "（$it）" }).joinToString(" "))
@@ -802,9 +811,22 @@ private fun ProfileBanzukeTab(
 ) {
     val listState = rememberLazyListState()
     val chronoRows = remember(rows) { rows.asReversed() }
+    val captureTarget = rememberLazyCaptureTarget(
+        listState = listState,
+        title = "力士_場所戦績",
+        itemCount = rows.size,
+        alwaysFull = false,
+        largeListThreshold = 30,
+        maxSelectableCount = 150,
+        countUnit = "場所",
+        countPresets = LongCaptureController.RANKING_COUNT_PRESETS,
+        defaultCount = 30,
+        headerItemCount = if (chronoRows.size >= 2) 2 else 1,
+        itemsPerRow = 1
+    )
 
     Box(modifier = Modifier.fillMaxSize()) {
-        LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        LazyColumn(state = listState, modifier = Modifier.fillMaxSize().captureViewport(captureTarget), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             item {
                 SectionBanner(
                     if (loaded) "全場所戦績・星取推移（全${rows.size}場所）" else "全場所戦績・星取推移",
@@ -1001,6 +1023,12 @@ private fun ProfileMeasurementsTab(
     onOpenBanzuke: (String) -> Unit
 ) {
     val listState = rememberLazyListState()
+    val captureTarget = rememberLazyCaptureTarget(
+        listState = listState,
+        title = "力士_体格推移",
+        itemCount = points.size,
+        alwaysFull = true
+    )
     val validPoints = remember(points) { points.filter { it.heightCm != null || it.weightKg != null } }
     val reversedPoints = remember(validPoints) { validPoints.asReversed() }
     val weights = remember(validPoints) { validPoints.mapNotNull { p -> p.weightKg?.let { p.bashoId to it } } }
@@ -1015,7 +1043,7 @@ private fun ProfileMeasurementsTab(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        LazyColumn(state = listState, modifier = Modifier.fillMaxSize().captureViewport(captureTarget), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             item {
                 SectionBanner(
                     if (loaded) "体格推移（全${validPoints.size}記録）" else "体格推移",
@@ -1190,8 +1218,21 @@ private fun ProfileH2HTab(
     }
 
     val listState = rememberLazyListState()
+    val captureTarget = rememberLazyCaptureTarget(
+        listState = listState,
+        title = "力士_対戦相手",
+        itemCount = filtered.size,
+        alwaysFull = false,
+        largeListThreshold = 30,
+        maxSelectableCount = 150,
+        countUnit = "名",
+        countPresets = LongCaptureController.DEFAULT_COUNT_PRESETS,
+        defaultCount = 50,
+        headerItemCount = 1,
+        itemsPerRow = 1
+    )
     Box(modifier = Modifier.fillMaxSize()) {
-        LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        LazyColumn(state = listState, modifier = Modifier.fillMaxSize().captureViewport(captureTarget), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             item(key = "h2h_ctrl", contentType = "h2h_ctrl") {
                 SectionBanner(
                     if (loaded) "対戦相手別成績（全${list.size}名）" else "対戦相手別成績",
@@ -1368,13 +1409,19 @@ private fun ProfileKimariteTab(
     onSelectKimarite: (String, Boolean) -> Unit
 ) {
     val listState = rememberLazyListState()
+    val captureTarget = rememberLazyCaptureTarget(
+        listState = listState,
+        title = "力士_決まり手",
+        itemCount = wins.size + losses.size,
+        alwaysFull = true
+    )
     val maxWin = (wins.firstOrNull()?.count ?: 1).coerceAtLeast(1)
     val maxLose = (losses.firstOrNull()?.count ?: 1).coerceAtLeast(1)
     val totalWins = remember(wins) { wins.sumOf { it.count }.coerceAtLeast(1) }
     val totalLosses = remember(losses) { losses.sumOf { it.count }.coerceAtLeast(1) }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        LazyColumn(state = listState, modifier = Modifier.fillMaxSize().captureViewport(captureTarget), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             if (!loaded) {
                 item {
                     Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {

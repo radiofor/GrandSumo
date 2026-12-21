@@ -19,9 +19,11 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -32,14 +34,23 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
@@ -49,20 +60,32 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import com.grandsumo.app.ui.capture.CaptureMode
+import com.grandsumo.app.ui.capture.CaptureProgressState
+import com.grandsumo.app.ui.capture.CapturePromptState
+import com.grandsumo.app.ui.capture.LocalLongCaptureController
+import com.grandsumo.app.ui.capture.LongCaptureController
 import com.grandsumo.app.ui.components.GrandSumoBottomBar
 import com.grandsumo.app.ui.components.GrandSumoNavigationRail
 import com.grandsumo.app.ui.components.LocalNavigateHome
@@ -89,6 +112,7 @@ import com.grandsumo.app.ui.screens.YushoSanshoScreen
 import com.grandsumo.app.ui.theme.GrandSumoTheme
 import com.grandsumo.app.ui.theme.LocalDataRevision
 import com.grandsumo.app.ui.theme.LocalImageReloadTick
+import com.grandsumo.app.ui.theme.LocalIsCapturing
 import com.grandsumo.app.ui.theme.LocalSumoWindowLayout
 import com.grandsumo.app.ui.theme.SumoColors
 import com.grandsumo.app.ui.theme.SumoWindowLayout
@@ -124,9 +148,11 @@ sealed interface AppRoute {
 class MainActivity : ComponentActivity() {
     private val app: GrandSumoApp get() = application as GrandSumoApp
     private var popHandler: (() -> Unit)? = null
+    private var captureCancelHandler: (() -> Boolean)? = null
 
     private val backCallback = object : OnBackPressedCallback(true) {
         override fun handleOnBackPressed() {
+            if (captureCancelHandler?.invoke() == true) return
             val stack = app.navBackStack
             if (stack.size > 1) {
                 popHandler?.invoke() ?: stack.removeAt(stack.lastIndex)
@@ -294,6 +320,26 @@ class MainActivity : ComponentActivity() {
                         }
 
                         val navigateHome = remember(switchRootTab) { { switchRootTab(0) } }
+                        val captureScope = rememberCoroutineScope()
+                        val captureController = remember(captureScope) {
+                            LongCaptureController(applicationContext, captureScope)
+                        }
+                        SideEffect {
+                            captureCancelHandler = {
+                                when {
+                                    captureController.pendingPrompt != null -> {
+                                        captureController.dismissPrompt()
+                                        true
+                                    }
+                                    captureController.isCapturing -> {
+                                        captureController.cancelCapture()
+                                        true
+                                    }
+                                    else -> false
+                                }
+                            }
+                        }
+                        val screenLayer = rememberGraphicsLayer()
 
                         BoxWithConstraints(
                             modifier = Modifier
@@ -306,7 +352,9 @@ class MainActivity : ComponentActivity() {
                             CompositionLocalProvider(
                                 LocalSumoWindowLayout provides windowLayout,
                                 LocalNavigateHome provides navigateHome,
-                                LocalSumoNavigator provides sumoNavigator
+                                LocalSumoNavigator provides sumoNavigator,
+                                LocalLongCaptureController provides captureController,
+                                LocalIsCapturing provides captureController.isCapturing
                             ) {
                                 val screenContent: @Composable () -> Unit = {
                                     AnimatedContent(
@@ -475,33 +523,61 @@ class MainActivity : ComponentActivity() {
                                 }
 
                                 Box(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
-                                    if (windowLayout.useNavigationRail) {
-                                        Row(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
-                                            GrandSumoNavigationRail(
-                                                activeTab = activeBottomTab,
-                                                onSelectTab = switchRootTab
-                                            )
-                                            Box(
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .fillMaxHeight()
-                                                    .background(SumoColors.Page)
-                                                    .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.End))
-                                                    .navigationBarsPadding()
-                                            ) {
-                                                screenContent()
+                                    // Record the ENTIRE app scaffold (TopBar + Content + BottomBar/NavigationRail)
+                                    // so saved screenshots are 100% complete app pages while FreezeOverlay sits outside.
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(SumoColors.Page)
+                                            .onGloballyPositioned { coords ->
+                                                captureController.bindHost(screenLayer, coords.boundsInRoot())
+                                            }
+                                            .drawWithContent {
+                                                screenLayer.record {
+                                                    this@drawWithContent.drawContent()
+                                                }
+                                                drawLayer(screenLayer)
+                                            }
+                                    ) {
+                                        if (windowLayout.useNavigationRail) {
+                                            Row(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
+                                                GrandSumoNavigationRail(
+                                                    activeTab = activeBottomTab,
+                                                    isCapturing = captureController.isCapturing,
+                                                    onSelectTab = switchRootTab,
+                                                    onCapture = { captureController.requestCapture() }
+                                                )
+                                                Box(
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .fillMaxHeight()
+                                                        .background(SumoColors.Page)
+                                                        .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.End))
+                                                        .navigationBarsPadding()
+                                                ) {
+                                                    screenContent()
+                                                }
+                                            }
+                                        } else {
+                                            Column(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
+                                                Box(modifier = Modifier.weight(1f).background(SumoColors.Page)) {
+                                                    screenContent()
+                                                }
+                                                GrandSumoBottomBar(
+                                                    activeTab = activeBottomTab,
+                                                    isCapturing = captureController.isCapturing,
+                                                    onSelectTab = switchRootTab,
+                                                    onCapture = { captureController.requestCapture() }
+                                                )
                                             }
                                         }
-                                    } else {
-                                        Column(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
-                                            Box(modifier = Modifier.weight(1f).background(SumoColors.Page)) {
-                                                screenContent()
-                                            }
-                                            GrandSumoBottomBar(
-                                                activeTab = activeBottomTab,
-                                                onSelectTab = switchRootTab
-                                            )
-                                        }
+                                    }
+
+                                    captureController.progress?.let { prog ->
+                                        CaptureFreezeOverlay(
+                                            progress = prog,
+                                            onStopEarly = { captureController.requestStopEarly() }
+                                        )
                                     }
 
                                     SyncFeedbackOverlay(
@@ -524,6 +600,19 @@ class MainActivity : ComponentActivity() {
                                             }
                                         }
                                     )
+
+                                    CaptureResultOverlay(
+                                        controller = captureController,
+                                        useNavigationRail = windowLayout.useNavigationRail
+                                    )
+
+                                    captureController.pendingPrompt?.let { prompt ->
+                                        CaptureRangeDialog(
+                                            prompt = prompt,
+                                            onConfirm = { mode, count -> captureController.confirmPrompt(mode, count) },
+                                            onDismiss = { captureController.dismissPrompt() }
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -618,4 +707,526 @@ private fun SyncFeedbackOverlay(
             }
         }
     }
+}
+
+/**
+ * Keeps the viewport visually frozen while LongCaptureController silently renders slices underneath,
+ * preventing dizzying auto-scroll visuals and absorbing stray touches.
+ */
+@Composable
+private fun CaptureFreezeOverlay(
+    progress: CaptureProgressState,
+    onStopEarly: () -> Unit
+) {
+    val noRipple = remember { MutableInteractionSource() }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .clickable(interactionSource = noRipple, indication = null, onClick = {})
+    ) {
+        Image(
+            bitmap = progress.frozenFrame,
+            contentDescription = null,
+            modifier = Modifier.fillMaxSize(),
+            contentScale = ContentScale.FillBounds
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.14f))
+        )
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = 78.dp, start = 16.dp, end = 16.dp)
+                .shadow(8.dp, RoundedCornerShape(24.dp))
+                .clip(RoundedCornerShape(24.dp))
+                .background(SumoColors.Indigo)
+                .border(1.dp, SumoColors.Gold.copy(alpha = 0.65f), RoundedCornerShape(24.dp))
+                .padding(horizontal = 14.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            CircularProgressIndicator(
+                color = SumoColors.Gold,
+                strokeWidth = 2.dp,
+                modifier = Modifier.size(16.dp)
+            )
+            Text(
+                text = progress.statusText,
+                color = Color.White,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                softWrap = false
+            )
+            if (progress.canStopEarly && progress.currentStep >= 2) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(SumoColors.Gold.copy(alpha = 0.22f))
+                        .border(0.8.dp, SumoColors.Gold.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
+                        .clickable(onClick = onStopEarly)
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = "ここまで保存",
+                        color = SumoColors.Gold,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        softWrap = false
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CaptureResultOverlay(
+    controller: LongCaptureController,
+    useNavigationRail: Boolean
+) {
+    val toast = controller.resultToast
+    LaunchedEffect(toast?.id) {
+        if (toast != null) {
+            delay(4800L)
+            controller.dismissResultToast()
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .navigationBarsPadding()
+            .padding(bottom = if (useNavigationRail) 18.dp else 76.dp, start = 16.dp, end = 16.dp),
+        contentAlignment = Alignment.BottomCenter
+    ) {
+        AnimatedVisibility(
+            visible = toast != null,
+            enter = fadeIn(tween(200)) + slideInVertically(tween(220)) { it / 2 },
+            exit = fadeOut(tween(200)) + slideOutVertically(tween(200)) { it / 2 }
+        ) {
+            toast?.let { t ->
+                val bgColor = if (t.isError) SumoColors.Crimson else SumoColors.Indigo
+                val borderColor = if (t.isError) Color.White.copy(alpha = 0.25f) else SumoColors.Gold.copy(alpha = 0.6f)
+                val badgeBg = if (t.isError) Color.White.copy(alpha = 0.22f) else SumoColors.RefreshGreen
+                Row(
+                    modifier = Modifier
+                        .shadow(6.dp, RoundedCornerShape(24.dp))
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(bgColor)
+                        .border(1.dp, borderColor, RoundedCornerShape(24.dp))
+                        .clickable { controller.dismissResultToast() }
+                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(18.dp)
+                            .clip(CircleShape)
+                            .background(badgeBg),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            if (t.isError) "!" else "✓",
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                    Text(
+                        text = t.message,
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (!t.isError && t.savedUri != null) {
+                        Text(
+                            text = "開く",
+                            color = SumoColors.Gold,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            softWrap = false,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color.White.copy(alpha = 0.12f))
+                                .clickable {
+                                    controller.dismissResultToast()
+                                    controller.openSavedImage(t)
+                                }
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                        Text(
+                            text = "共有",
+                            color = SumoColors.Gold,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            softWrap = false,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color.White.copy(alpha = 0.12f))
+                                .clickable {
+                                    controller.dismissResultToast()
+                                    controller.shareSavedImage(t)
+                                }
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CaptureRangeDialog(
+    prompt: CapturePromptState,
+    onConfirm: (CaptureMode, Int?) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val numFmt = remember { java.text.NumberFormat.getNumberInstance(java.util.Locale.US) }
+    val countFmt = remember(prompt.totalCount) { numFmt.format(prompt.totalCount) }
+    var countText by remember(prompt) { mutableStateOf(prompt.defaultCount.toString()) }
+    var startFromCurrent by remember(prompt) { mutableStateOf(false) }
+    var rejectedOutOfRange by remember(prompt) { mutableStateOf(false) }
+
+    val startIdx = if (startFromCurrent && prompt.isScrolledDown) prompt.currentStartItemOneBased else 1
+    val remainingFromStart = (prompt.totalCount - startIdx + 1).coerceAtLeast(1)
+    val effectiveMax = minOf(prompt.maxAllowedCount, remainingFromStart)
+
+    val parsedRaw = countText.toIntOrNull()
+    val inValidRange = parsedRaw != null && parsedRaw in 1..effectiveMax
+    val validCount = if (inValidRange) parsedRaw else null
+    val previewCount = validCount ?: effectiveMax.coerceAtMost(prompt.defaultCount)
+    val endIdx = (startIdx + previewCount - 1).coerceAtMost(prompt.totalCount)
+    val effectiveCount = (endIdx - startIdx + 1).coerceAtLeast(1)
+
+    val canCaptureAll = prompt.totalCount <= prompt.maxAllowedCount
+    val isFullListSelected = canCaptureAll && inValidRange && !startFromCurrent && startIdx == 1 && endIdx >= prompt.totalCount
+    val showRangeError = rejectedOutOfRange || (countText.isNotEmpty() && !inValidRange)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SumoColors.Page,
+        title = {
+            Text(
+                text = "保存する件数を選択",
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                color = SumoColors.Heading
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth().widthIn(max = 420.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "全${countFmt}${prompt.unit}の中から保存する件数を選ぶか、任意の数を入力してください。",
+                    fontSize = 12.5.sp,
+                    color = SumoColors.Text,
+                    lineHeight = 18.sp
+                )
+
+                // Preset item-count selector row:
+                // - When totalCount <= maxAllowedCount (<= 150 / 60): shows presets + 「全件(数量)」
+                // - When totalCount > maxAllowedCount: shows presets + maxAllowedCount (e.g. 20 / 50 / 100 / 150)
+                val numericPresets = remember(prompt.presets, effectiveMax, prompt.totalCount, canCaptureAll) {
+                    buildList {
+                        prompt.presets.forEach { p -> if (p < effectiveMax) add(p) }
+                        if (!canCaptureAll && effectiveMax !in this) {
+                            add(effectiveMax)
+                        }
+                    }
+                }
+                val totalPillCount = numericPresets.size + if (canCaptureAll) 1 else 0
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(SumoColors.TrayBg)
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    numericPresets.forEach { preset ->
+                        val isSel = parsedRaw == preset && !isFullListSelected
+                        val label = "${preset}${prompt.unit}"
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(40.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (isSel) SumoColors.Indigo else SumoColors.CardBg)
+                                .border(
+                                    width = if (isSel) 1.dp else 0.5.dp,
+                                    color = if (isSel) SumoColors.Gold.copy(alpha = 0.8f) else SumoColors.TableBorder,
+                                    shape = RoundedCornerShape(8.dp)
+                                )
+                                .clickable {
+                                    countText = preset.toString()
+                                    rejectedOutOfRange = false
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = label,
+                                fontSize = if (totalPillCount >= 5 && label.length >= 4) 10.5.sp else 11.5.sp,
+                                fontWeight = if (isSel) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                color = if (isSel) Color.White else SumoColors.Heading,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                    if (canCaptureAll) {
+                        val isAllSel = isFullListSelected
+                        Column(
+                            modifier = Modifier
+                                .weight(1.1f)
+                                .height(40.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (isAllSel) SumoColors.Indigo else SumoColors.CardBg)
+                                .border(
+                                    width = if (isAllSel) 1.dp else 0.5.dp,
+                                    color = if (isAllSel) SumoColors.Gold.copy(alpha = 0.8f) else SumoColors.TableBorder,
+                                    shape = RoundedCornerShape(8.dp)
+                                )
+                                .clickable {
+                                    startFromCurrent = false
+                                    countText = prompt.totalCount.toString()
+                                    rejectedOutOfRange = false
+                                },
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Text(
+                                text = "全件",
+                                fontSize = 11.sp,
+                                fontWeight = if (isAllSel) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                color = if (isAllSel) SumoColors.Gold else SumoColors.Heading,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                            Text(
+                                text = "(${prompt.totalCount})",
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = if (isAllSel) Color.White.copy(alpha = 0.9f) else SumoColors.MutedText,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+
+                // Custom count input field: strictly bounded to [1..effectiveMax] with explicit visible range
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    OutlinedTextField(
+                        value = countText,
+                        onValueChange = { raw ->
+                            val digits = raw.filter { it in '0'..'9' }
+                            if (digits.isEmpty()) {
+                                countText = ""
+                                rejectedOutOfRange = false
+                            } else {
+                                val normalized = digits.trimStart('0')
+                                val num = normalized.toIntOrNull()
+                                if (num != null && num in 1..effectiveMax) {
+                                    countText = num.toString()
+                                    rejectedOutOfRange = false
+                                } else {
+                                    rejectedOutOfRange = true
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        isError = showRangeError,
+                        label = {
+                            Text(
+                                "件数を直接入力",
+                                fontSize = 11.5.sp
+                            )
+                        },
+                        placeholder = {
+                            Text(
+                                "1〜${effectiveMax}",
+                                fontSize = 12.5.sp,
+                                color = SumoColors.MutedText
+                            )
+                        },
+                        suffix = {
+                            Text(prompt.unit, fontSize = 12.sp, color = SumoColors.MutedText)
+                        },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        text = if (showRangeError) {
+                            "入力可能範囲：1〜${effectiveMax}${prompt.unit}（範囲内の数値を入力してください）"
+                        } else {
+                            "入力可能範囲：1〜${effectiveMax}${prompt.unit}"
+                        },
+                        fontSize = 11.sp,
+                        fontWeight = if (showRangeError) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (showRangeError) SumoColors.Crimson else SumoColors.MutedText
+                    )
+                }
+
+                // Optional start-point toggle when user has scrolled down into the list
+                if (prompt.isScrolledDown) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(SumoColors.TrayBg)
+                            .padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        val topMax = prompt.maxAllowedCount
+                        val curMax = minOf(prompt.maxAllowedCount, (prompt.totalCount - prompt.currentStartItemOneBased + 1).coerceAtLeast(1))
+                        val topEnd = previewCount.coerceAtMost(topMax)
+                        val curStart = prompt.currentStartItemOneBased
+                        val curEnd = (curStart + previewCount.coerceAtMost(curMax) - 1).coerceAtMost(prompt.totalCount)
+                        listOf(
+                            false to "先頭から（1〜${topEnd}）",
+                            true to "現在位置から（${curStart}〜${curEnd}）"
+                        ).forEach { (fromCur, label) ->
+                            val isSel = startFromCurrent == fromCur
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(32.dp)
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .background(if (isSel) SumoColors.GoldSoft else SumoColors.CardBg)
+                                    .border(
+                                        width = if (isSel) 1.dp else 0.5.dp,
+                                        color = if (isSel) SumoColors.Gold else SumoColors.TableBorder,
+                                        shape = RoundedCornerShape(7.dp)
+                                    )
+                                    .clickable {
+                                        startFromCurrent = fromCur
+                                        rejectedOutOfRange = false
+                                        val nextMax = if (fromCur) curMax else topMax
+                                        val curNum = countText.toIntOrNull()
+                                        if (curNum != null && curNum > nextMax) {
+                                            countText = nextMax.toString()
+                                        }
+                                    }
+                                    .padding(horizontal = 4.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = label,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isSel) SumoColors.AwardGold else SumoColors.Text,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Live range summary pill
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(SumoColors.IndigoSoft)
+                        .border(0.7.dp, SumoColors.Indigo.copy(alpha = 0.25f), RoundedCornerShape(9.dp))
+                        .padding(horizontal = 11.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "収録範囲",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = SumoColors.MutedText
+                    )
+                    Text(
+                        text = when {
+                            !inValidRange -> "1〜${effectiveMax}${prompt.unit}を入力"
+                            isFullListSelected -> "全${countFmt}${prompt.unit}をすべて収録"
+                            else -> "${numFmt.format(startIdx)}〜${numFmt.format(endIdx)}${prompt.unit}（計${effectiveCount}${prompt.unit}）"
+                        },
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (inValidRange) SumoColors.Indigo else SumoColors.MutedText
+                    )
+                }
+
+                // Primary + 1-screen action buttons
+                val canSubmit = inValidRange
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(0.9f)
+                            .height(40.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(SumoColors.CardBg)
+                            .border(0.8.dp, SumoColors.TableBorder, RoundedCornerShape(10.dp))
+                            .clickable { onConfirm(CaptureMode.CURRENT_SCREEN_ONLY, null) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "この画面のみ",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = SumoColors.Heading,
+                            softWrap = false
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1.25f)
+                            .height(40.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (canSubmit) SumoColors.Indigo else SumoColors.TrayBg)
+                            .border(
+                                1.dp,
+                                if (canSubmit) SumoColors.Gold.copy(alpha = 0.8f) else SumoColors.TableBorder,
+                                RoundedCornerShape(10.dp)
+                            )
+                            .clickable(enabled = canSubmit) {
+                                val targetCnt = validCount ?: return@clickable
+                                val mode = when {
+                                    isFullListSelected -> CaptureMode.FULL_FROM_TOP
+                                    startFromCurrent && prompt.isScrolledDown -> CaptureMode.COUNT_FROM_CURRENT
+                                    else -> CaptureMode.COUNT_FROM_TOP
+                                }
+                                onConfirm(mode, if (mode == CaptureMode.FULL_FROM_TOP) null else targetCnt)
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = when {
+                                !canSubmit -> "件数を入力"
+                                isFullListSelected -> "全${countFmt}${prompt.unit}を保存"
+                                else -> "${effectiveCount}${prompt.unit}を保存"
+                            },
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (canSubmit) SumoColors.Gold else SumoColors.MutedText,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("キャンセル", color = SumoColors.MutedText, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    )
 }

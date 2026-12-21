@@ -80,6 +80,9 @@ import com.grandsumo.app.ui.theme.LocalDataRevision
 import com.grandsumo.app.ui.theme.LocalSumoImage
 import com.grandsumo.app.ui.theme.LocalSumoWindowLayout
 import com.grandsumo.app.ui.theme.ResultMarkGlyph
+import com.grandsumo.app.ui.capture.LongCaptureController
+import com.grandsumo.app.ui.capture.captureViewport
+import com.grandsumo.app.ui.capture.rememberLazyCaptureTarget
 import com.grandsumo.app.ui.theme.SumoColors
 import com.grandsumo.app.ui.theme.SumoRankTier
 import com.grandsumo.app.ui.theme.resolveSumoRankTier
@@ -158,11 +161,17 @@ fun KimariteListScreen(
                 }
             }
             val pageListState = rememberLazyListState()
+            val kimCaptureTarget = rememberLazyCaptureTarget(
+                listState = pageListState,
+                title = "決まり手一覧",
+                itemCount = snapFiltered.size,
+                alwaysFull = true
+            )
             val kimRows = remember(snapFiltered, kimCols) { snapFiltered.chunked(kimCols) }
             Box(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
             LazyColumn(
                 state = pageListState,
-                modifier = Modifier.fillMaxSize().padding(top = 4.dp),
+                modifier = Modifier.fillMaxSize().captureViewport(kimCaptureTarget).padding(top = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 if (hasLoaded && snapFiltered.isEmpty()) {
@@ -323,11 +332,17 @@ fun KimariteDetailScreen(
             return
         }
 
+        val kimDetailCaptureTarget = rememberLazyCaptureTarget(
+            listState = listState,
+            title = "決まり手_${k.name}",
+            itemCount = recentBouts.size,
+            alwaysFull = true
+        )
         Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
         Box(modifier = Modifier.fillMaxSize().widthIn(max = 920.dp)) {
             LazyColumn(
                 state = listState,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().captureViewport(kimDetailCaptureTarget),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 // Visual showcase (photo + animated GIF, both fullscreen tappable!)
@@ -779,8 +794,21 @@ fun RekidaiScreen(
             ) { activeRole ->
             val snapItems = activeRole?.let { officialByRole[it] } ?: emptyList()
             val pageListState = rememberLazyListState()
+            val officialCaptureTarget = rememberLazyCaptureTarget(
+                listState = pageListState,
+                title = if (activeRole == "ozeki") "歴代大関" else "歴代横綱",
+                itemCount = snapItems.size,
+                alwaysFull = false,
+                largeListThreshold = 20,
+                maxSelectableCount = 150,
+                countUnit = "名",
+                countPresets = LongCaptureController.RANKING_COUNT_PRESETS,
+                defaultCount = 30,
+                headerItemCount = 0,
+                itemsPerRow = 1
+            )
             Box(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
-                LazyColumn(state = pageListState, modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                LazyColumn(state = pageListState, modifier = Modifier.fillMaxSize().captureViewport(officialCaptureTarget), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(snapItems, key = { it.profileId }) { item ->
                         val style = if (item.roleType == "yokozuna") yokoStyle else ozekiStyle
                         val compactTenure = remember(item.tenureRaw) { formatCompactTenureJp(item.tenureRaw) }
@@ -940,8 +968,21 @@ fun RekidaiScreen(
                 val tierLabel = rankTiers.firstOrNull { it.first == activeTier }?.second ?: ""
                 val tierRows = remember(snapList, rekCols) { snapList.chunked(rekCols) }
                 val pageListState = rememberLazyListState()
+                val tierCaptureTarget = rememberLazyCaptureTarget(
+                    listState = pageListState,
+                    title = "歴代力士_$tierLabel",
+                    itemCount = snapList.size,
+                    alwaysFull = false,
+                    largeListThreshold = 20,
+                    maxSelectableCount = 150,
+                    countUnit = "名",
+                    countPresets = LongCaptureController.DEFAULT_COUNT_PRESETS,
+                    defaultCount = 50,
+                    headerItemCount = 1,
+                    itemsPerRow = rekCols
+                )
                 Box(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
-                    LazyColumn(state = pageListState, modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    LazyColumn(state = pageListState, modifier = Modifier.fillMaxSize().captureViewport(tierCaptureTarget), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         item { SectionBanner("最高位「$tierLabel」歴代力士", "${snapList.size}名") }
                         if (snapList.isEmpty()) {
                             item {
@@ -1288,10 +1329,33 @@ fun YushoSanshoScreen(
             val snapSingleYusho = snap.singleYusho
             val snapGroupedSansho = snap.groupedSansho
             val pageListState = rememberLazyListState()
+            val yushoCount = when {
+                activeTab == 0 && activeDiv == 0 -> snapGroupedYusho.size
+                activeTab == 0 -> snapSingleYusho.size
+                else -> snapGroupedSansho.size
+            }
+            val isSingleDivYusho = activeTab == 0 && activeDiv > 0
+            val yushoCaptureTarget = rememberLazyCaptureTarget(
+                listState = pageListState,
+                title = if (activeTab == 0) {
+                    if (activeDiv == 0) "歴代優勝_全段" else "歴代優勝_${DivisionNames.nameOf(activeDiv)}"
+                } else {
+                    "歴代三賞"
+                },
+                itemCount = yushoCount,
+                alwaysFull = false,
+                largeListThreshold = if (isSingleDivYusho) 20 else 15,
+                maxSelectableCount = if (isSingleDivYusho) 150 else 60,
+                countUnit = if (isSingleDivYusho) "件" else "場所",
+                countPresets = if (isSingleDivYusho) LongCaptureController.DEFAULT_COUNT_PRESETS else LongCaptureController.TALL_CARD_COUNT_PRESETS,
+                defaultCount = if (isSingleDivYusho) 50 else 20,
+                headerItemCount = 1,
+                itemsPerRow = 1
+            )
             Box(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
             LazyColumn(
                 state = pageListState,
-                modifier = Modifier.fillMaxSize().padding(top = 4.dp),
+                modifier = Modifier.fillMaxSize().captureViewport(yushoCaptureTarget).padding(top = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 if (activeTab == 0 && activeDiv == 0) {
@@ -1857,11 +1921,25 @@ fun RecordsScreen(
                 Box(Modifier.fillMaxSize().background(SumoColors.Page))
             } else {
                 val pageListState = rememberLazyListState()
+                val modeTitle = modes.firstOrNull { it.first == activeMode }?.second ?: "記録"
+                val recCaptureTarget = rememberLazyCaptureTarget(
+                    listState = pageListState,
+                    title = "通算記録_$modeTitle",
+                    itemCount = snapList.size,
+                    alwaysFull = false,
+                    largeListThreshold = 20,
+                    maxSelectableCount = 150,
+                    countUnit = "名",
+                    countPresets = LongCaptureController.RANKING_COUNT_PRESETS,
+                    defaultCount = 30,
+                    headerItemCount = 0,
+                    itemsPerRow = recCols
+                )
                 val rankedRows = remember(snapList, recCols) {
                     snapList.mapIndexed { idx, entry -> idx to entry }.chunked(recCols)
                 }
                 Box(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
-                LazyColumn(state = pageListState, modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                LazyColumn(state = pageListState, modifier = Modifier.fillMaxSize().captureViewport(recCaptureTarget), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(
                         items = rankedRows,
                         key = { row -> row.first().second.summary.id },

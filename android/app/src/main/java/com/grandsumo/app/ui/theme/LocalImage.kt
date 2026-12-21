@@ -40,6 +40,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.coroutineContext
 
 /** Incremented once background images_pack.zip finishes extracting or images are re-imported. */
@@ -47,6 +48,15 @@ val LocalImageReloadTick = compositionLocalOf { 0 }
 
 /** Incremented whenever SQLite data is mutated by Layer A cloud patches, Layer B live sync, or DB import. */
 val LocalDataRevision = compositionLocalOf { 0 }
+
+/** True while LongCaptureEngine is silently rendering slices (hides FABs, pauses infinite scroll & image fade-in). */
+val LocalIsCapturing = compositionLocalOf { false }
+
+private val activeImageLoadCount = AtomicInteger(0)
+
+/** Returns true if any LocalSumoImage file resolution or bitmap decode is currently in-flight. */
+fun hasPendingLocalImageDecodes(): Boolean =
+    activeImageLoadCount.get() > 0 || LocalBitmapCache.hasInFlight()
 
 @OptIn(ExperimentalCoroutinesApi::class)
 private val ImageDecodeDispatcher = Dispatchers.IO.limitedParallelism(3)
@@ -68,6 +78,8 @@ private object LocalBitmapCache {
     private val inFlight = ConcurrentHashMap<String, CompletableDeferred<ImageBitmap?>>()
 
     fun get(key: String): ImageBitmap? = cache.get(key)?.bitmap
+
+    fun hasInFlight(): Boolean = inFlight.isNotEmpty()
 
     fun clear() {
         cache.evictAll()
@@ -137,20 +149,25 @@ fun LocalSumoImage(
     // Single combined IO hop only on cache miss (resolves file if needed + decodes on bounded 3-thread dispatcher)
     if (cachedAtStart == null && !localPath.isNullOrBlank()) {
         LaunchedEffect(localPath, maxDecodePx, reloadTick) {
-            val f = if (fileResolved) {
-                resolvedFile
-            } else {
-                val found = withContext(ImageDecodeDispatcher) { db.resolveImageFile(localPath) }
-                resolvedFile = found
-                fileResolved = true
-                found
-            }
-            if (f != null && !f.name.endsWith(".gif", ignoreCase = true)) {
-                val cacheKey = "${f.absolutePath}@$maxDecodePx"
-                val loaded = LocalBitmapCache.getOrDecode(cacheKey, f, maxDecodePx)
-                if (loaded != null) {
-                    bitmap = loaded
+            activeImageLoadCount.incrementAndGet()
+            try {
+                val f = if (fileResolved) {
+                    resolvedFile
+                } else {
+                    val found = withContext(ImageDecodeDispatcher) { db.resolveImageFile(localPath) }
+                    resolvedFile = found
+                    fileResolved = true
+                    found
                 }
+                if (f != null && !f.name.endsWith(".gif", ignoreCase = true)) {
+                    val cacheKey = "${f.absolutePath}@$maxDecodePx"
+                    val loaded = LocalBitmapCache.getOrDecode(cacheKey, f, maxDecodePx)
+                    if (loaded != null) {
+                        bitmap = loaded
+                    }
+                }
+            } finally {
+                activeImageLoadCount.decrementAndGet()
             }
         }
     }
@@ -242,8 +259,9 @@ fun LocalSumoImage(
             } else {
                 Alignment.Center
             }
-            if (cachedAtStart != null) {
-                // Zero-allocation cache hit path: no Animatable, no fade recomposition
+            val isCapturing = LocalIsCapturing.current
+            if (cachedAtStart != null || isCapturing) {
+                // Zero-allocation cache hit (or silent capture) path: immediate 100% opacity, no fade recomposition
                 Image(
                     bitmap = bmp,
                     contentDescription = contentDescription,

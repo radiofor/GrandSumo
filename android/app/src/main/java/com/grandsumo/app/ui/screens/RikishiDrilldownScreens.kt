@@ -79,6 +79,9 @@ import com.grandsumo.app.ui.theme.LocalDataRevision
 import com.grandsumo.app.ui.theme.LocalSumoImage
 import com.grandsumo.app.ui.theme.LocalSumoWindowLayout
 import com.grandsumo.app.ui.theme.ResultMarkGlyph
+import com.grandsumo.app.ui.capture.LongCaptureController
+import com.grandsumo.app.ui.capture.captureViewport
+import com.grandsumo.app.ui.capture.rememberLazyCaptureTarget
 import com.grandsumo.app.ui.theme.SumoColors
 import java.util.Locale
 
@@ -240,10 +243,16 @@ fun RikishiBashoScreen(
                 bashoInfo?.takeIf { it.bashoId == activeBid } ?: db.peekAllBashos().firstOrNull { it.bashoId == activeBid }
             }
             val pageListState = rememberLazyListState()
+            val bashoCaptureTarget = rememberLazyCaptureTarget(
+                listState = pageListState,
+                title = "${profile?.shikona ?: "力士"}_${activeBid}",
+                itemCount = pageBouts.size,
+                alwaysFull = true
+            )
         Box(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
         LazyColumn(
             state = pageListState,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().captureViewport(bashoCaptureTarget),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             // Summary Hero Card for this Basho
@@ -783,11 +792,17 @@ fun RikishiOpponentScreen(
             onBack = onBack
         )
 
+        val h2hCaptureTarget = rememberLazyCaptureTarget(
+            listState = listState,
+            title = "対戦_${nameA}対${nameB}",
+            itemCount = displayed.size,
+            alwaysFull = true
+        )
         Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
         Box(modifier = Modifier.fillMaxSize().widthIn(max = 880.dp)) {
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().captureViewport(h2hCaptureTarget),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             // H2H Hero Card (symmetric tie styling, exact 4:5 TopCenter portraits)
@@ -1284,10 +1299,23 @@ fun RikishiKimariteBoutsScreen(
             val pageBouts = if (activeAsWinner) winBouts else loseBouts
             val pageLoaded = activeAsWinner in loadedModeRevs
             val pageListState = rememberLazyListState()
+            val kimBoutsCaptureTarget = rememberLazyCaptureTarget(
+                listState = pageListState,
+                title = "${kimariteName}_${if (activeAsWinner) "勝ち" else "負け"}",
+                itemCount = pageBouts.size,
+                alwaysFull = false,
+                largeListThreshold = 30,
+                maxSelectableCount = 150,
+                countUnit = "番",
+                countPresets = LongCaptureController.DEFAULT_COUNT_PRESETS,
+                defaultCount = 50,
+                headerItemCount = 1,
+                itemsPerRow = 1
+            )
         Box(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
         LazyColumn(
             state = pageListState,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().captureViewport(kimBoutsCaptureTarget),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             item {
