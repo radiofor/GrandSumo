@@ -164,14 +164,14 @@ fun HeyaDetailScreen(
     onOpenRikishi: (Int) -> Unit
 ) {
     val dataRevision = LocalDataRevision.current
-    val initialDetail = remember(heyaId, dataRevision) { db.peekHeyaDetail(heyaId) }
+    val initialDetail = remember(heyaId) { db.peekHeyaDetail(heyaId) }
     val initialMeta = remember(heyaId, initialDetail) {
         initialDetail?.first ?: db.peekAllHeya().firstOrNull { it.heyaId == heyaId }
     }
-    var heya by remember(heyaId, dataRevision) { mutableStateOf(initialMeta) }
-    var staff by remember(heyaId, dataRevision) { mutableStateOf(initialDetail?.second ?: emptyList()) }
-    var roster by remember(heyaId, dataRevision) { mutableStateOf(initialDetail?.third ?: emptyList()) }
-    var hasLoaded by remember(heyaId, dataRevision) { mutableStateOf(initialDetail != null) }
+    var heya by remember(heyaId) { mutableStateOf(initialMeta) }
+    var staff by remember(heyaId) { mutableStateOf(initialDetail?.second ?: emptyList()) }
+    var roster by remember(heyaId) { mutableStateOf(initialDetail?.third ?: emptyList()) }
+    var hasLoaded by remember(heyaId) { mutableStateOf(initialDetail != null) }
     var selectedStaff by remember { mutableStateOf<HeyaStaffItem?>(null) }
     var fullscreenPhoto by remember { mutableStateOf<Pair<String, String>?>(null) }
     val listState = rememberLazyListState()

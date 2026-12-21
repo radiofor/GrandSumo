@@ -10,6 +10,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -67,6 +68,7 @@ import com.grandsumo.app.ui.components.GrandSumoNavigationRail
 import com.grandsumo.app.ui.components.LocalNavigateHome
 import com.grandsumo.app.ui.components.LocalSumoNavigator
 import com.grandsumo.app.ui.components.SumoNavigator
+import com.grandsumo.app.ui.components.sumoOpaqueCrossfade
 import com.grandsumo.app.ui.screens.BanzukeScreen
 import com.grandsumo.app.ui.screens.DataSyncScreen
 import com.grandsumo.app.ui.screens.HeyaDetailScreen
@@ -154,6 +156,7 @@ class MainActivity : ComponentActivity() {
 
                 var dataReady by remember { mutableStateOf(database.hasAllInitialDataQuick()) }
                 var latestBashoId by remember { mutableStateOf(database.peekAllBashos().firstOrNull()?.bashoId ?: "") }
+                var latestTorikumiBashoId by remember { mutableStateOf(database.peekLatestTorikumiBashoId() ?: latestBashoId) }
 
                 // Verify DB & warm caches off Main Thread so Frame 0 never stalls on SQLite open/WAL switch
                 LaunchedEffect(dataReady, dataRevision) {
@@ -166,6 +169,7 @@ class MainActivity : ComponentActivity() {
                             return@LaunchedEffect
                         }
                         runCatching { database.getLatestBashoId() }.getOrNull()?.let { latestBashoId = it }
+                        runCatching { database.getLatestTorikumiBashoId() }.getOrNull()?.let { latestTorikumiBashoId = it }
                         database.warmUpCoreCaches()
                     }
                 }
@@ -195,11 +199,12 @@ class MainActivity : ComponentActivity() {
                     ) {
                         val stateHolder = rememberSaveableStateHolder()
                         val latestBashoState by rememberUpdatedState(latestBashoId)
+                        val latestTorikumiBashoState by rememberUpdatedState(latestTorikumiBashoId)
 
                         fun rootStateKey(route: AppRoute): String = when (route) {
                             is AppRoute.Home -> "root:Home"
-                            is AppRoute.Banzuke -> "root:Banzuke"
-                            is AppRoute.Torikumi -> "root:Torikumi"
+                            is AppRoute.Banzuke -> "root:Banzuke:${route.bashoId}"
+                            is AppRoute.Torikumi -> "root:Torikumi:${route.bashoId}:${route.initialDay ?: ""}"
                             is AppRoute.Search -> "root:Search"
                             is AppRoute.Records -> "root:Records"
                             else -> "root:$route"
@@ -225,10 +230,11 @@ class MainActivity : ComponentActivity() {
                         val switchRootTab: (Int) -> Unit = remember(backStack, stateHolder) {
                             { tabIdx ->
                                 val bid = latestBashoState
+                                val toriBid = latestTorikumiBashoState.ifBlank { bid }
                                 val target = when (tabIdx) {
                                     0 -> AppRoute.Home
                                     1 -> AppRoute.Banzuke(bid)
-                                    2 -> AppRoute.Torikumi(bid)
+                                    2 -> AppRoute.Torikumi(toriBid)
                                     3 -> AppRoute.Search()
                                     else -> AppRoute.Records
                                 }
@@ -308,25 +314,27 @@ class MainActivity : ComponentActivity() {
                                         transitionSpec = {
                                             val ease = FastOutSlowInEasing
                                             when {
+                                                // Push: incoming slides & fades in ON TOP while outgoing stays 100% opaque underneath (zero white washout)
                                                 targetState.depth > initialState.depth -> (
-                                                    slideInHorizontally(tween(220, easing = ease)) { it / 7 } +
-                                                        fadeIn(tween(200, easing = ease))
-                                                ) togetherWith (
-                                                    slideOutHorizontally(tween(180, easing = ease)) { -it / 16 } +
-                                                        fadeOut(tween(150, easing = ease))
-                                                )
+                                                    slideInHorizontally(tween(240, easing = ease)) { it / 5 } +
+                                                        fadeIn(tween(185, easing = ease))
+                                                ).togetherWith(
+                                                    slideOutHorizontally(tween(240, easing = ease)) { -it / 12 } +
+                                                        fadeOut(tween(30, delayMillis = 210, easing = LinearEasing))
+                                                ).apply {
+                                                    targetContentZIndex = 1f
+                                                }
+                                                // Pop: outgoing peels off ON TOP while incoming underneath is 100% opaque from Frame 0 (zero white washout)
                                                 targetState.depth < initialState.depth -> (
-                                                    slideInHorizontally(tween(200, easing = ease)) { -it / 12 } +
-                                                        fadeIn(tween(190, easing = ease))
-                                                ) togetherWith (
-                                                    slideOutHorizontally(tween(180, easing = ease)) { it / 7 } +
-                                                        fadeOut(tween(150, easing = ease))
-                                                )
-                                                else -> (
-                                                    fadeIn(tween(170, easing = ease))
-                                                ) togetherWith (
-                                                    fadeOut(tween(140, easing = ease))
-                                                )
+                                                    slideInHorizontally(tween(210, easing = ease)) { -it / 12 }
+                                                ).togetherWith(
+                                                    slideOutHorizontally(tween(210, easing = ease)) { it / 5 } +
+                                                        fadeOut(tween(190, easing = ease))
+                                                ).apply {
+                                                    targetContentZIndex = -1f
+                                                }
+                                                // Root tab switch: 100%-opaque over-blend crossfade (navy TopBar & cards never wash out)
+                                                else -> sumoOpaqueCrossfade(180)
                                             }
                                         },
                                         label = "routeTransition"
@@ -356,7 +364,7 @@ class MainActivity : ComponentActivity() {
                                                 )
                                                 is AppRoute.Torikumi -> TorikumiScreen(
                                                     db = database,
-                                                    initialBashoId = route.bashoId.ifBlank { latestBashoId },
+                                                    initialBashoId = route.bashoId.ifBlank { latestTorikumiBashoId.ifBlank { latestBashoId } },
                                                     initialDay = route.initialDay,
                                                     initialDiv = route.initialDiv,
                                                     onBack = if (isSnapRoot) null else pop,
@@ -506,6 +514,14 @@ class MainActivity : ComponentActivity() {
                                             } else {
                                                 push(target)
                                             }
+                                        },
+                                        onOpenLatestBanzuke = { bid ->
+                                            val target = AppRoute.Banzuke(bid)
+                                            if (backStack.lastOrNull() is AppRoute.Banzuke) {
+                                                backStack[backStack.lastIndex] = target
+                                            } else {
+                                                push(target)
+                                            }
                                         }
                                     )
                                 }
@@ -522,7 +538,8 @@ class MainActivity : ComponentActivity() {
 private fun SyncFeedbackOverlay(
     app: GrandSumoApp,
     useNavigationRail: Boolean,
-    onOpenLatestTorikumi: (String, Int) -> Unit
+    onOpenLatestTorikumi: (String, Int) -> Unit,
+    onOpenLatestBanzuke: (String) -> Unit
 ) {
     val syncState by app.syncState.collectAsState()
     val toast = syncState.statusToast
@@ -560,8 +577,12 @@ private fun SyncFeedbackOverlay(
                         .clickable {
                             app.dismissStatusToast()
                             val jump = t.jumpTarget
-                            if (!t.isError && jump != null) {
-                                onOpenLatestTorikumi(jump.first, jump.second)
+                            val jumpBz = t.jumpBanzukeBashoId
+                            if (!t.isError) {
+                                when {
+                                    jump != null -> onOpenLatestTorikumi(jump.first, jump.second)
+                                    jumpBz != null -> onOpenLatestBanzuke(jumpBz)
+                                }
                             }
                         }
                         .padding(horizontal = 14.dp, vertical = 9.dp),
@@ -584,9 +605,9 @@ private fun SyncFeedbackOverlay(
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.weight(1f, fill = false)
                     )
-                    if (!t.isError && t.jumpTarget != null) {
+                    if (!t.isError && (t.jumpTarget != null || t.jumpBanzukeBashoId != null)) {
                         Text(
-                            text = "取組へ ›",
+                            text = if (t.jumpTarget != null) "取組へ ›" else "番付へ ›",
                             color = SumoColors.Gold,
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.Bold,

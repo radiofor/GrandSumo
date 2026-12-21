@@ -4,8 +4,13 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -1191,5 +1196,31 @@ fun FullscreenLocalImageDialog(
                 }
             }
         }
+    }
+}
+
+/**
+ * Zero-washout over-blend crossfade for page/tab transitions.
+ *
+ * Unlike symmetric `fadeIn togetherWith fadeOut` (which drops combined opacity to 50-75%
+ * mid-transition and bleeds bright page background through dark headers & cards, causing a
+ * "white flash"), this keeps the outgoing layer 100% opaque underneath while the incoming
+ * layer fades smoothly from 0 -> 1 on top (`targetContentZIndex = 1f`).
+ * Pair with an opaque `.background(SumoColors.Page)` on the content root inside AnimatedContent.
+ */
+fun sumoOpaqueCrossfade(durationMs: Int = 185): ContentTransform {
+    val safeDur = durationMs.coerceAtLeast(80)
+    return fadeIn(
+        animationSpec = tween(durationMillis = safeDur, easing = FastOutSlowInEasing)
+    ).togetherWith(
+        fadeOut(
+            animationSpec = tween(
+                durationMillis = 30,
+                delayMillis = (safeDur - 15).coerceAtLeast(0),
+                easing = LinearEasing
+            )
+        )
+    ).apply {
+        targetContentZIndex = 1f
     }
 }

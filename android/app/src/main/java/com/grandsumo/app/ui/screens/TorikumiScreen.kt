@@ -1,6 +1,6 @@
 package com.grandsumo.app.ui.screens
 
-import androidx.compose.animation.Crossfade
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -30,6 +30,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.pullToRefresh
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -66,6 +67,7 @@ import com.grandsumo.app.ui.components.SegmentedTabGrid
 import com.grandsumo.app.ui.components.SumoTopBar
 import com.grandsumo.app.ui.components.TopBarActionButton
 import com.grandsumo.app.ui.components.cleanRecordRaw
+import com.grandsumo.app.ui.components.sumoOpaqueCrossfade
 import com.grandsumo.app.ui.components.computeBashoDayIsoDate
 import com.grandsumo.app.ui.components.formatIsoDateJp
 import com.grandsumo.app.ui.components.isKinboshiBout
@@ -86,6 +88,18 @@ private val TORIKUMI_SHAPE_7 = RoundedCornerShape(7.dp)
 private val TORIKUMI_WIN_TINT = Color(0xFFFFFBF0)
 private val TORIKUMI_SPINE_BG = Color(0xFFF6F8FC)
 
+@Immutable
+private data class TorikumiViewSnapshot(
+    val key: String,
+    val bashoId: String,
+    val day: Int,
+    val div: Int,
+    val raceMode: Boolean,
+    val bouts: List<TorikumiBout>,
+    val h2hMap: Map<Pair<Int, Int>, H2HRecord>,
+    val yushoRace: List<com.grandsumo.app.data.YushoRaceEntry>
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TorikumiScreen(
@@ -105,21 +119,39 @@ fun TorikumiScreen(
     val dataRevision = LocalDataRevision.current
     var isPullRefreshing by remember { mutableStateOf(false) }
 
+    val todayJstIso = remember(dataRevision) { LocalDate.now(ZoneId.of("Asia/Tokyo")).toString() }
     var allBashos by remember { mutableStateOf(db.peekBashosSince1958()) }
     var selectedBashoId by rememberSaveable(initialBashoId) { mutableStateOf(initialBashoId) }
-    var selectedDay by rememberSaveable(initialBashoId, initialDay) { mutableIntStateOf(initialDay ?: 15) }
-    var dayResolved by rememberSaveable(initialBashoId, initialDay) { mutableStateOf(initialDay != null) }
-    var selectedDiv by rememberSaveable(initialBashoId, initialDiv) { mutableIntStateOf(initialDiv ?: 1) }
+    val initialDivCode = initialDiv ?: 1
+    val peekedInitDays = remember(initialBashoId, initialDivCode, dataRevision) {
+        if (initialBashoId.isNotBlank()) db.peekAvailableTorikumiDays(initialBashoId, initialDivCode) else null
+    }
+    val resolvedInitDay = remember(initialBashoId, initialDay, peekedInitDays, todayJstIso) {
+        if (initialDay != null) {
+            initialDay
+        } else if (peekedInitDays != null) {
+            val bashoObj = allBashos.firstOrNull { it.bashoId == initialBashoId }
+            val todayInBasho = (1..15).firstOrNull { d -> computeBashoDayIsoDate(bashoObj, d) == todayJstIso }
+            val todayDay = todayInBasho?.takeIf { it in peekedInitDays }
+            todayDay ?: peekedInitDays.filter { it <= 15 }.maxOrNull() ?: (todayInBasho ?: 1)
+        } else {
+            15
+        }
+    }
+    var selectedDay by rememberSaveable(initialBashoId, initialDay) { mutableIntStateOf(resolvedInitDay) }
+    var dayResolved by rememberSaveable(initialBashoId, initialDay) {
+        mutableStateOf(initialDay != null || peekedInitDays != null)
+    }
+    var selectedDiv by rememberSaveable(initialBashoId, initialDiv) { mutableIntStateOf(initialDivCode) }
     var showRaceMode by rememberSaveable(initialBashoId) { mutableStateOf(false) }
-    var lastScrolledKey by rememberSaveable(initialBashoId) { mutableStateOf("") }
 
     val initialEffDay = if (selectedDay == 16) 15 else selectedDay
-    val initialPage = remember(selectedBashoId, selectedDay, selectedDiv, dayResolved, dataRevision) {
+    val initialPage = remember {
         if (selectedBashoId.isNotBlank() && dayResolved) {
             db.peekTorikumiPage(selectedBashoId, initialEffDay, selectedDiv, selectedDay == 16)
         } else null
     }
-    val initialRace = remember(selectedBashoId, selectedDay, selectedDiv, dayResolved, dataRevision) {
+    val initialRace = remember {
         if (selectedBashoId.isNotBlank() && dayResolved) {
             db.peekYushoRace(selectedBashoId, initialEffDay, selectedDiv)
         } else null
@@ -137,10 +169,6 @@ fun TorikumiScreen(
         )
     }
     var bouts by remember { mutableStateOf(initialPage?.bouts ?: emptyList()) }
-    var boutsLoaded by remember { mutableStateOf(initialPage != null) }
-    var h2hMap by remember { mutableStateOf(initialPage?.h2hMap ?: emptyMap()) }
-    var yushoRace by remember { mutableStateOf(initialRace ?: emptyList()) }
-    var raceLoaded by remember { mutableStateOf(initialRace != null) }
     var currentDayHasUndecided by remember {
         mutableStateOf(
             initialPage?.bouts?.let { list ->
@@ -148,9 +176,36 @@ fun TorikumiScreen(
             } ?: false
         )
     }
+    val initSnap = remember {
+        when {
+            !showRaceMode && initialPage != null -> TorikumiViewSnapshot(
+                key = "${selectedBashoId}_${selectedDay}_${selectedDiv}_false",
+                bashoId = selectedBashoId,
+                day = selectedDay,
+                div = selectedDiv,
+                raceMode = false,
+                bouts = initialPage.bouts,
+                h2hMap = initialPage.h2hMap,
+                yushoRace = emptyList()
+            )
+            showRaceMode && initialRace != null -> TorikumiViewSnapshot(
+                key = "${selectedBashoId}_${selectedDay}_${selectedDiv}_true",
+                bashoId = selectedBashoId,
+                day = selectedDay,
+                div = selectedDiv,
+                raceMode = true,
+                bouts = emptyList(),
+                h2hMap = emptyMap(),
+                yushoRace = initialRace
+            )
+            else -> null
+        }
+    }
+    var snapshotsByKey by remember {
+        mutableStateOf<Map<String, TorikumiViewSnapshot>>(if (initSnap != null) mapOf(initSnap.key to initSnap) else emptyMap())
+    }
+    var activePageKey by remember { mutableStateOf(initSnap?.key) }
     var showPicker by remember { mutableStateOf(false) }
-    val matchListState = rememberLazyListState()
-    val raceListState = rememberLazyListState()
 
     LaunchedEffect(dataRevision) {
         val loadedBashos = db.peekBashosSince1958().ifEmpty {
@@ -165,7 +220,6 @@ fun TorikumiScreen(
 
     // Sequenced resolution of available days + playoffs + initial day per (basho, division)
     // so unavailable future days / missing playoffs render grey & disabled and never strand the user.
-    val todayJstIso = remember(dataRevision) { LocalDate.now(ZoneId.of("Asia/Tokyo")).toString() }
     LaunchedEffect(selectedBashoId, selectedDiv, dataRevision) {
         if (selectedBashoId.isBlank()) return@LaunchedEffect
         val days = db.getAvailableTorikumiDays(selectedBashoId, selectedDiv)
@@ -173,10 +227,10 @@ fun TorikumiScreen(
         hasPlayoffs = (16 in days)
         if (!dayResolved) {
             val bashoObj = allBashos.firstOrNull { it.bashoId == selectedBashoId } ?: db.getBasho(selectedBashoId)
-            val todayDay = (1..15).firstOrNull { d ->
-                d in days && computeBashoDayIsoDate(bashoObj, d) == todayJstIso
-            }
-            selectedDay = todayDay ?: days.filter { it <= 15 }.maxOrNull() ?: db.getLatestDayWithBouts(selectedBashoId, selectedDiv)
+            val todayInBasho = (1..15).firstOrNull { d -> computeBashoDayIsoDate(bashoObj, d) == todayJstIso }
+            val todayDay = todayInBasho?.takeIf { it in days }
+            // Pre-basho (days empty): default to today's day if basho has started (so Day-1 Pull-to-Refresh works!), else Day 1 (初日)
+            selectedDay = todayDay ?: days.filter { it <= 15 }.maxOrNull() ?: (todayInBasho ?: 1)
             dayResolved = true
         } else if (days.isNotEmpty() && selectedDay !in days) {
             selectedDay = days.filter { it <= 15 }.maxOrNull() ?: days.max()
@@ -186,51 +240,57 @@ fun TorikumiScreen(
     LaunchedEffect(selectedBashoId, selectedDay, selectedDiv, showRaceMode, dayResolved, dataRevision) {
         if (selectedBashoId.isBlank() || !dayResolved) return@LaunchedEffect
         val keyNow = "${selectedBashoId}_${selectedDay}_${selectedDiv}_$showRaceMode"
-        val isSamePageRefresh = lastScrolledKey == keyNow
         val effectiveDay = if (selectedDay == 16) 15 else selectedDay
-        if (showRaceMode) {
-            val cachedRace = db.peekYushoRace(selectedBashoId, effectiveDay, selectedDiv)
-            if (cachedRace != null) {
-                yushoRace = cachedRace
-                raceLoaded = true
-            } else {
-                if (!isSamePageRefresh) raceLoaded = false
-                yushoRace = db.getYushoRace(selectedBashoId, effectiveDay, selectedDiv)
-                raceLoaded = true
-            }
-            currentDayHasUndecided = db.hasUndecidedTorikumiBouts(
+        val nextSnap = if (showRaceMode) {
+            val loadedRace = db.peekYushoRace(selectedBashoId, effectiveDay, selectedDiv)
+                ?: db.getYushoRace(selectedBashoId, effectiveDay, selectedDiv)
+            val undecided = db.hasUndecidedTorikumiBouts(
                 bashoId = selectedBashoId,
                 divisionCode = selectedDiv,
                 day = effectiveDay,
                 playoffsOnly = (selectedDay == 16)
             )
-            if (lastScrolledKey.isNotEmpty() && !isSamePageRefresh) {
-                raceListState.scrollToItem(0)
-            }
+            currentDayHasUndecided = undecided
+            TorikumiViewSnapshot(
+                key = keyNow,
+                bashoId = selectedBashoId,
+                day = selectedDay,
+                div = selectedDiv,
+                raceMode = true,
+                bouts = emptyList(),
+                h2hMap = emptyMap(),
+                yushoRace = loadedRace
+            )
         } else {
-            val cachedPage = db.peekTorikumiPage(selectedBashoId, effectiveDay, selectedDiv, selectedDay == 16)
-            val page = if (cachedPage != null) {
-                cachedPage
-            } else {
-                if (!isSamePageRefresh) boutsLoaded = false
-                db.getTorikumiPage(
+            val page = db.peekTorikumiPage(selectedBashoId, effectiveDay, selectedDiv, selectedDay == 16)
+                ?: db.getTorikumiPage(
                     bashoId = selectedBashoId,
                     day = effectiveDay,
                     divisionCode = selectedDiv,
                     playoffsOnly = (selectedDay == 16)
                 )
-            }
-            // Commit bouts + H2H atomically: zero 2-stage layout shift!
             bouts = page.bouts
-            h2hMap = page.h2hMap
-            boutsLoaded = true
             currentDayHasUndecided = page.bouts.isEmpty() ||
                 page.bouts.any { it.winnerSide.isNullOrBlank() || it.winnerSide == "none" }
-            if (lastScrolledKey.isNotEmpty() && !isSamePageRefresh) {
-                matchListState.scrollToItem(0)
-            }
+            TorikumiViewSnapshot(
+                key = keyNow,
+                bashoId = selectedBashoId,
+                day = selectedDay,
+                div = selectedDiv,
+                raceMode = false,
+                bouts = page.bouts,
+                h2hMap = page.h2hMap,
+                yushoRace = emptyList()
+            )
         }
-        lastScrolledKey = keyNow
+        // Keep only the current + previous page snapshots in map; advancing activePageKey ONLY on real page change
+        // avoids Compose AnimatedContent same-contentKey blank flash on Pull-to-Refresh / live updates!
+        val keepPrev = activePageKey?.takeIf { it != keyNow }
+        snapshotsByKey = buildMap(2) {
+            if (keepPrev != null) snapshotsByKey[keepPrev]?.let { put(keepPrev, it) }
+            put(keyNow, nextSnap)
+        }
+        activePageKey = keyNow
     }
 
     val currentBasho = remember(allBashos, selectedBashoId) { allBashos.firstOrNull { it.bashoId == selectedBashoId } }
@@ -453,26 +513,34 @@ fun TorikumiScreen(
                     }
                 )
         ) {
-        Crossfade(
-            targetState = showRaceMode,
-            animationSpec = tween(160),
+        AnimatedContent(
+            targetState = activePageKey,
+            transitionSpec = { sumoOpaqueCrossfade(185) },
             modifier = Modifier.fillMaxSize(),
-            label = "torikumiMode"
-        ) { raceMode ->
-            if (raceMode) {
-                val grouped = remember(yushoRace, selectedDiv) {
-                    if (selectedDiv <= 2) {
-                        yushoRace.groupBy { "${it.wins}勝" }
+            label = "torikumiContent"
+        ) { pageKey ->
+            val snap = pageKey?.let { snapshotsByKey[it] }
+            if (snap == null) {
+                Box(modifier = Modifier.fillMaxSize().background(SumoColors.Page))
+            } else if (snap.raceMode) {
+                val snapRace = snap.yushoRace
+                val snapDiv = snap.div
+                val snapDay = snap.day
+                val snapBashoId = snap.bashoId
+                val pageListState = rememberLazyListState()
+                val grouped = remember(snapRace, snapDiv) {
+                    if (snapDiv <= 2) {
+                        snapRace.groupBy { "${it.wins}勝" }
                     } else {
-                        yushoRace.groupBy { "${it.wins}勝${it.losses}敗" }
+                        snapRace.groupBy { "${it.wins}勝${it.losses}敗" }
                     }
                 }
-                Box(modifier = Modifier.fillMaxSize()) {
-                    LazyColumn(state = raceListState, modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Box(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
+                    LazyColumn(state = pageListState, modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         item(key = "race_banner", contentType = "banner") {
-                            SectionBanner("${DivisionNames.nameOf(selectedDiv)} 優勝争い", "${if (selectedDay == 16) 15 else selectedDay}日目終了時点")
+                            SectionBanner("${DivisionNames.nameOf(snapDiv)} 優勝争い", "${if (snapDay == 16) 15 else snapDay}日目終了時点")
                         }
-                        if (raceLoaded && yushoRace.isEmpty()) {
+                        if (snapRace.isEmpty()) {
                             item(key = "race_empty", contentType = "empty") {
                                 Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
                                     Text("この段位の優勝争いデータはありません", fontSize = 13.sp, color = SumoColors.MutedText)
@@ -530,12 +598,12 @@ fun TorikumiScreen(
                                         color = SumoColors.Indigo,
                                         modifier = Modifier
                                             .width(36.dp)
-                                            .clickable { onOpenRikishiBasho(item.rikishiId, selectedBashoId) }
+                                            .clickable { onOpenRikishiBasho(item.rikishiId, snapBashoId) }
                                     )
                                     Box(
                                         modifier = Modifier
                                             .weight(1f)
-                                            .clickable { onOpenRikishiBasho(item.rikishiId, selectedBashoId) }
+                                            .clickable { onOpenRikishiBasho(item.rikishiId, snapBashoId) }
                                             .horizontalScroll(rememberScrollState())
                                     ) {
                                         HoshiStrip(
@@ -549,20 +617,47 @@ fun TorikumiScreen(
                         }
                         item(key = "race_tail", contentType = "spacer") { Spacer(Modifier.height(20.dp)) }
                     }
-                    ScrollToTopFab(raceListState)
+                    ScrollToTopFab(pageListState)
                 }
             } else {
-                val boutRows = remember(bouts, boutCols) { bouts.chunked(boutCols) }
+                val snapBouts = snap.bouts
+                val snapH2h = snap.h2hMap
+                val snapDiv = snap.div
+                val snapDayTitle = if (snap.day == 16) "優勝決定戦" else "${snap.day}日目"
+                val pageListState = rememberLazyListState()
+                val boutRows = remember(snapBouts, boutCols) { snapBouts.chunked(boutCols) }
                 val openYoutube = remember(context) { { url: String -> openExternalUrl(context, url) } }
-                Box(modifier = Modifier.fillMaxSize()) {
-                    LazyColumn(state = matchListState, modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Box(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
+                    LazyColumn(state = pageListState, modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         item(key = "bouts_banner", contentType = "banner") {
-                            SectionBanner("${DivisionNames.nameOf(selectedDiv)} $dayTitleText", if (boutsLoaded) "${bouts.size}番" else "")
+                            SectionBanner("${DivisionNames.nameOf(snapDiv)} $snapDayTitle", "${snapBouts.size}番")
                         }
-                        if (boutsLoaded && bouts.isEmpty()) {
+                        if (snapBouts.isEmpty()) {
                             item(key = "bouts_empty", contentType = "empty") {
-                                Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                                    Text("この日の取組データはありません", fontSize = 13.sp, color = SumoColors.MutedText)
+                                val emptyMsg = when {
+                                    snap.bashoId < "195801" -> "1958年より前の日別取組データは未収録です"
+                                    availableDays?.isEmpty() == true -> "この場所の取組はまだ発表されていません"
+                                    else -> "この日の取組データはありません"
+                                }
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(32.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Text(emptyMsg, fontSize = 13.sp, color = SumoColors.MutedText)
+                                    if (availableDays?.isEmpty() == true && snap.bashoId >= "195801") {
+                                        Text(
+                                            text = "この場所の番付を見る ›",
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = SumoColors.Indigo,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(SumoColors.IndigoSoft)
+                                                .clickable { onOpenBanzuke(snap.bashoId) }
+                                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -583,7 +678,7 @@ fun TorikumiScreen(
                                 TorikumiBoutRow(
                                     db = db,
                                     bout = b,
-                                    h2h = h2hMap[b.eastRikishiId to b.westRikishiId],
+                                    h2h = snapH2h[b.eastRikishiId to b.westRikishiId],
                                     modifier = itemMod,
                                     useOuterHorizontalPadding = false,
                                     onOpenRikishi = onOpenRikishi,
@@ -595,7 +690,7 @@ fun TorikumiScreen(
                         }
                         item(key = "bouts_tail", contentType = "spacer") { Spacer(Modifier.height(20.dp)) }
                     }
-                    ScrollToTopFab(matchListState)
+                    ScrollToTopFab(pageListState)
                 }
             }
         }

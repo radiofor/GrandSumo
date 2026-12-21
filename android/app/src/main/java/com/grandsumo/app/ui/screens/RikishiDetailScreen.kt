@@ -1,7 +1,7 @@
 package com.grandsumo.app.ui.screens
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.background
@@ -78,6 +78,7 @@ import com.grandsumo.app.ui.components.formatBashoIdJp
 import com.grandsumo.app.ui.components.formatBirthDateJp
 import com.grandsumo.app.ui.components.formatHeyaName
 import com.grandsumo.app.ui.components.parseJapaneseBashoId
+import com.grandsumo.app.ui.components.sumoOpaqueCrossfade
 import com.grandsumo.app.ui.theme.HoshiStrip
 import com.grandsumo.app.ui.theme.LocalDataRevision
 import com.grandsumo.app.ui.theme.LocalSumoImage
@@ -120,6 +121,7 @@ fun RikishiDetailScreen(
     var profile by remember(rikishiId) { mutableStateOf(initialProfile) }
     var profileLoaded by remember(rikishiId) { mutableStateOf(initialProfile != null) }
     var selectedTab by rememberSaveable(rikishiId) { mutableIntStateOf(0) }
+    var displayedTab by remember(rikishiId) { mutableIntStateOf(selectedTab) }
     var banzukeHist by remember(rikishiId) { mutableStateOf(initialBanzuke ?: emptyList()) }
     var measurements by remember(rikishiId) { mutableStateOf(initialMeasure ?: emptyList()) }
     var h2hList by remember(rikishiId) { mutableStateOf(initialH2H ?: emptyList()) }
@@ -155,7 +157,7 @@ fun RikishiDetailScreen(
     }
 
     LaunchedEffect(rikishiId, selectedTab, dataRevision) {
-        if (loadedTabRevs[selectedTab] != dataRevision) {
+        if (selectedTab != 0 && loadedTabRevs[selectedTab] != dataRevision) {
             when (selectedTab) {
                 1 -> banzukeHist = db.getRikishiBanzukeHistory(rikishiId)
                 2 -> h2hList = db.getRikishiH2HSummary(rikishiId)
@@ -168,6 +170,8 @@ fun RikishiDetailScreen(
             }
             loadedTabRevs = loadedTabRevs + (selectedTab to dataRevision)
         }
+        // Only advance displayedTab AFTER data is loaded so incoming tab never flashes empty white
+        displayedTab = selectedTab
     }
 
     val p = profile
@@ -197,7 +201,7 @@ fun RikishiDetailScreen(
 
         AnimatedVisibility(
             visible = p != null,
-            enter = fadeIn(tween(170)),
+            enter = fadeIn(tween(220)),
             modifier = Modifier.weight(1f)
         ) {
             val loadedProfile = p ?: return@AnimatedVisibility
@@ -316,12 +320,13 @@ fun RikishiDetailScreen(
                         onSelect = { selectedTab = it }
                     )
 
-                    Crossfade(
-                        targetState = selectedTab,
-                        animationSpec = tween(150),
+                    AnimatedContent(
+                        targetState = displayedTab,
+                        transitionSpec = { sumoOpaqueCrossfade(185) },
                         modifier = Modifier.weight(1f),
                         label = "rikishiTab"
                     ) { tabIdx ->
+                        Box(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
                         when (tabIdx) {
                             0 -> ProfileBasicTab(db, loadedProfile, questionnaire, related, onOpenRikishi, onOpenBanzuke, onOpenHeya) { path, title ->
                                 fullscreenPhoto = path to title
@@ -354,6 +359,7 @@ fun RikishiDetailScreen(
                                 loaded = 4 in loadedTabs,
                                 onOpenBanzuke = onOpenBanzuke
                             )
+                        }
                         }
                     }
                 }

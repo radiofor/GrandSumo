@@ -524,7 +524,9 @@ data class HomeBashoDigest(
     val makuuchiChampion: AllTimeYushoRow?,
     val championThumbPath: String?,
     val sanshoWinners: List<AllTimeSanshoRow>,
-    val sanyakuList: List<HomeSanyakuItem>
+    val sanyakuList: List<HomeSanyakuItem>,
+    val latestTorikumiDay: Int = 0,
+    val prevChampion: AllTimeYushoRow? = null
 )
 
 @Immutable
@@ -590,9 +592,10 @@ data class LiveRefreshResult(
     val patchAppliedCount: Int = 0,
     val liveChecked: Boolean = true,
     val liveChanged: Boolean = false,
-    val insertedNewBasho: Boolean = false
+    val insertedNewBasho: Boolean = false,
+    val banzukeUpdatedBashoId: String? = null
 ) {
-    val changed: Boolean get() = liveChanged || patchAppliedCount > 0
+    val changed: Boolean get() = liveChanged || patchAppliedCount > 0 || !banzukeUpdatedBashoId.isNullOrBlank()
 }
 
 object DivisionNames {

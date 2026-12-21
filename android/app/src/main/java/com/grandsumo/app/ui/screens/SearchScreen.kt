@@ -96,7 +96,7 @@ fun SearchScreen(
     var sortExpanded by remember { mutableStateOf(false) }
 
     val pageSize = 80
-    val initialPeek = remember(dataRevision) {
+    val initialPeek = remember {
         db.peekSearchRikishi(
             query = query,
             retiredFilter = retiredFilter,
@@ -123,6 +123,7 @@ fun SearchScreen(
             if (initialPeek != null) "$query|$retiredFilter|$selectedHeya|$selectedBirthplace|$selectedRankTier|$selectedUni|$sortMode" else ""
         )
     }
+    var lastLoadedRev by remember { mutableIntStateOf(if (initialPeek != null) dataRevision else -1) }
 
     val listState = rememberLazyListState()
     val numberFmt = remember { NumberFormat.getNumberInstance(Locale.US) }
@@ -151,7 +152,7 @@ fun SearchScreen(
     // Instant in-memory search (<3ms once index is warm) with short debounce & monotonic generation guard
     LaunchedEffect(query, retiredFilter, selectedHeya, selectedBirthplace, selectedRankTier, selectedUni, sortMode, dataRevision) {
         val sig = "$query|$retiredFilter|$selectedHeya|$selectedBirthplace|$selectedRankTier|$selectedUni|$sortMode"
-        if (hasLoaded && sig == lastLoadedSignature && results.isNotEmpty()) {
+        if (hasLoaded && sig == lastLoadedSignature && lastLoadedRev == dataRevision && results.isNotEmpty()) {
             return@LaunchedEffect
         }
         val gen = ++searchGeneration
@@ -179,6 +180,7 @@ fun SearchScreen(
                     listState.scrollToItem(0)
                 }
                 lastLoadedSignature = sig
+                lastLoadedRev = dataRevision
                 return@LaunchedEffect
             }
         }
@@ -209,6 +211,7 @@ fun SearchScreen(
                     listState.scrollToItem(0)
                 }
                 lastLoadedSignature = sig
+                lastLoadedRev = dataRevision
             }
         } finally {
             if (gen == searchGeneration) {

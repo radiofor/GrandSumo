@@ -53,8 +53,8 @@ def strip_tags(html_frag: str) -> str:
 
 
 def kanji_to_int(text: str) -> Optional[int]:
-    """Convert Japanese kanji or Arabic numeral (1..99) to int. Handles '元' -> 1."""
-    s = clean_text(text)
+    """Convert Japanese kanji or Arabic/full-width numeral (1..99) to int. Handles '元' -> 1."""
+    s = clean_text(text).translate(str.maketrans("０１２３４５６７８９", "0123456789"))
     if not s:
         return None
     if s == "元":
@@ -116,8 +116,8 @@ def parse_jp_date(raw: str) -> Optional[str]:
 
 
 def parse_jp_year_month(raw: str) -> Optional[str]:
-    """Parse '平成27年4月' -> '2015-04'."""
-    s = clean_text(raw)
+    """Parse '平成27年4月' or '令和９年１月場所' -> '2015-04' / '2027-01'."""
+    s = clean_text(raw).translate(str.maketrans("０１２３４５６７８９", "0123456789"))
     if not s:
         return None
     m = re.search(rf"({_ERA_PATTERN})\s*([元0-9〇零一二三四五六七八九十]+)\s*年\s*([0-9〇零一二三四五六七八九十]+)\s*月", s)

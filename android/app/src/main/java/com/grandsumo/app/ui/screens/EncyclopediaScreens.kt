@@ -1,5 +1,6 @@
 package com.grandsumo.app.ui.screens
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -30,6 +31,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -43,6 +45,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grandsumo.app.data.AllTimeSanshoRow
@@ -64,6 +67,7 @@ import com.grandsumo.app.ui.components.SegmentedTabGrid
 import com.grandsumo.app.ui.components.SumoSearchField
 import com.grandsumo.app.ui.components.SumoTopBar
 import com.grandsumo.app.ui.components.extractBirthplaceFilterKey
+import com.grandsumo.app.ui.components.sumoOpaqueCrossfade
 import com.grandsumo.app.ui.components.formatBashoIdJp
 import com.grandsumo.app.ui.components.formatBirthDateJp
 import com.grandsumo.app.ui.components.formatBirthplace
@@ -99,7 +103,6 @@ fun KimariteListScreen(
     var hasLoaded by remember { mutableStateOf(initialAll.isNotEmpty()) }
     var selectedCat by rememberSaveable { mutableIntStateOf(-1) }
     var query by rememberSaveable { mutableStateOf("") }
-    val listState = rememberLazyListState()
 
     LaunchedEffect(dataRevision) {
         all = db.getAllKimarite()
@@ -107,13 +110,6 @@ fun KimariteListScreen(
     }
 
     val categories = remember(all) { all.map { it.categoryCode to it.categoryJp }.distinct().sortedBy { it.first } }
-    val filtered = remember(all, selectedCat, query) {
-        val q = query.trim()
-        all.filter { k ->
-            (selectedCat == -1 || k.categoryCode == selectedCat) &&
-                (q.isEmpty() || k.name.contains(q, ignoreCase = true) || k.kana.contains(q, ignoreCase = true) || (k.romaji?.contains(q, ignoreCase = true) == true))
-        }
-    }
 
     val layout = LocalSumoWindowLayout.current
     val kimCols = layout.compactGridColumns
@@ -148,14 +144,28 @@ fun KimariteListScreen(
             onSelect = { selectedCat = it }
         )
 
-        Box(modifier = Modifier.weight(1f)) {
-            val kimRows = remember(filtered, kimCols) { filtered.chunked(kimCols) }
+        AnimatedContent(
+            targetState = selectedCat,
+            transitionSpec = { sumoOpaqueCrossfade(180) },
+            modifier = Modifier.weight(1f),
+            label = "kimariteCat"
+        ) { activeCat ->
+            val snapFiltered = remember(all, activeCat, query) {
+                val q = query.trim()
+                all.filter { k ->
+                    (activeCat == -1 || k.categoryCode == activeCat) &&
+                        (q.isEmpty() || k.name.contains(q, ignoreCase = true) || k.kana.contains(q, ignoreCase = true) || (k.romaji?.contains(q, ignoreCase = true) == true))
+                }
+            }
+            val pageListState = rememberLazyListState()
+            val kimRows = remember(snapFiltered, kimCols) { snapFiltered.chunked(kimCols) }
+            Box(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
             LazyColumn(
-                state = listState,
+                state = pageListState,
                 modifier = Modifier.fillMaxSize().padding(top = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                if (hasLoaded && filtered.isEmpty()) {
+                if (hasLoaded && snapFiltered.isEmpty()) {
                     item {
                         Box(Modifier.fillMaxWidth().padding(36.dp), contentAlignment = Alignment.Center) {
                             Text("該当する決まり手が見つかりません", fontSize = 13.sp, color = SumoColors.MutedText)
@@ -250,7 +260,8 @@ fun KimariteListScreen(
                 }
                 item { Spacer(Modifier.height(24.dp)) }
             }
-            ScrollToTopFab(listState)
+            ScrollToTopFab(pageListState)
+            }
         }
             }
         }
@@ -647,8 +658,14 @@ fun RekidaiScreen(
     val dataRevision = LocalDataRevision.current
     var mainMode by rememberSaveable { mutableIntStateOf(0) }
     var roleType by rememberSaveable { mutableStateOf("yokozuna") }
-    var officialList by remember { mutableStateOf<List<RekidaiItem>>(emptyList()) }
-    var yokozunaCount by remember { mutableIntStateOf(0) }
+    val initialOfficial = remember { db.peekRekidaiList(roleType) }
+    var officialByRole by remember {
+        mutableStateOf<Map<String, List<RekidaiItem>>>(if (initialOfficial != null) mapOf(roleType to initialOfficial) else emptyMap())
+    }
+    var activeOfficialRole by remember { mutableStateOf(if (initialOfficial != null) roleType else null) }
+    var yokozunaCount by remember {
+        mutableIntStateOf(db.peekRekidaiList("yokozuna")?.size ?: 0)
+    }
     var selected by remember { mutableStateOf<RekidaiItem?>(null) }
     var fullscreenPhoto by remember { mutableStateOf<Pair<String, String>?>(null) }
 
@@ -659,13 +676,14 @@ fun RekidaiScreen(
         )
     }
     var selectedTier by rememberSaveable { mutableIntStateOf(1) }
-    var tierList by remember { mutableStateOf<List<RikishiRankTierEntry>>(db.peekRikishiByHighestRankTier(1) ?: emptyList()) }
-    var loadedTier by remember { mutableIntStateOf(if (db.peekRikishiByHighestRankTier(1) != null) 1 else -1) }
-    var tierLoading by remember { mutableStateOf(false) }
+    val initialTierList = remember { db.peekRikishiByHighestRankTier(selectedTier) }
+    var tierRaw by remember { mutableStateOf(initialTierList?.let { selectedTier to it }) }
+    var tierByKey by remember {
+        mutableStateOf<Map<Int, List<RikishiRankTierEntry>>>(if (initialTierList != null) mapOf(selectedTier to initialTierList) else emptyMap())
+    }
+    var activeTierKey by remember { mutableStateOf(if (initialTierList != null) selectedTier else null) }
     var tierQuery by rememberSaveable { mutableStateOf("") }
     var debouncedTierQuery by remember { mutableStateOf(tierQuery) }
-    val officialListState = rememberLazyListState()
-    val tierListState = rememberLazyListState()
     val nav = LocalSumoNavigator.current
 
     LaunchedEffect(tierQuery) {
@@ -677,40 +695,39 @@ fun RekidaiScreen(
     }
     LaunchedEffect(roleType, dataRevision) {
         val loaded = db.peekRekidaiList(roleType) ?: db.getRekidaiList(roleType)
-        officialList = loaded
+        officialByRole = officialByRole + (roleType to loaded)
+        activeOfficialRole = roleType
         if (roleType == "yokozuna") yokozunaCount = loaded.size
     }
     LaunchedEffect(mainMode, selectedTier, dataRevision) {
         if (mainMode == 1) {
-            val cached = db.peekRikishiByHighestRankTier(selectedTier)
-            if (cached != null) {
-                tierList = cached
-                loadedTier = selectedTier
-                tierLoading = false
-            } else {
-                tierLoading = true
-                tierList = db.getRikishiByHighestRankTier(selectedTier)
-                loadedTier = selectedTier
-                tierLoading = false
-            }
+            val loaded = db.peekRikishiByHighestRankTier(selectedTier)
+                ?: db.getRikishiByHighestRankTier(selectedTier)
+            tierRaw = selectedTier to loaded
         }
     }
 
-    // Off-main-thread filtering for lower tiers (up to 5,000+ rikishi)
-    var filteredTierList by remember(tierList) { mutableStateOf(tierList) }
-    LaunchedEffect(tierList, debouncedTierQuery) {
+    // Off-main-thread filtering for lower tiers (up to 5,000+ rikishi); updates map in-place (zero flash on search typing!)
+    LaunchedEffect(tierRaw, debouncedTierQuery) {
+        val raw = tierRaw ?: return@LaunchedEffect
         val q = debouncedTierQuery.trim()
-        filteredTierList = if (q.isEmpty()) {
-            tierList
+        val filtered = if (q.isEmpty()) {
+            raw.second
         } else {
             withContext(Dispatchers.Default) {
-                tierList.filter {
+                raw.second.filter {
                     it.summary.shikona.contains(q, ignoreCase = true) ||
                         (it.summary.heyaName?.contains(q, ignoreCase = true) == true) ||
                         (it.summary.shusshin?.contains(q, ignoreCase = true) == true)
                 }
             }
         }
+        val keepPrev = activeTierKey?.takeIf { it != raw.first }
+        tierByKey = buildMap(2) {
+            if (keepPrev != null) tierByKey[keepPrev]?.let { put(keepPrev, it) }
+            put(raw.first, filtered)
+        }
+        activeTierKey = raw.first
     }
 
     val layout = LocalSumoWindowLayout.current
@@ -735,7 +752,14 @@ fun RekidaiScreen(
             onSelect = { mainMode = it }
         )
 
-        if (mainMode == 0) {
+        AnimatedContent(
+            targetState = mainMode,
+            transitionSpec = { sumoOpaqueCrossfade(185) },
+            modifier = Modifier.weight(1f),
+            label = "rekidaiMainMode"
+        ) { activeMainMode ->
+        if (activeMainMode == 0) {
+            Column(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
             val yokoLabel = if (yokozunaCount > 0) "歴代横綱（${yokozunaCount}代）" else "歴代横綱"
             SegmentedTabGrid(
                 items = listOf("yokozuna" to yokoLabel, "ozeki" to "歴代大関（昭和以降）"),
@@ -747,9 +771,17 @@ fun RekidaiScreen(
             )
             val yokoStyle = remember { styleForRankTier(SumoRankTier.YOKOZUNA) }
             val ozekiStyle = remember { styleForRankTier(SumoRankTier.OZEKI) }
-            Box(modifier = Modifier.weight(1f)) {
-                LazyColumn(state = officialListState, modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(officialList, key = { it.profileId }) { item ->
+            AnimatedContent(
+                targetState = activeOfficialRole,
+                transitionSpec = { sumoOpaqueCrossfade(185) },
+                modifier = Modifier.weight(1f),
+                label = "rekidaiRole"
+            ) { activeRole ->
+            val snapItems = activeRole?.let { officialByRole[it] } ?: emptyList()
+            val pageListState = rememberLazyListState()
+            Box(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
+                LazyColumn(state = pageListState, modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(snapItems, key = { it.profileId }) { item ->
                         val style = if (item.roleType == "yokozuna") yokoStyle else ozekiStyle
                         val compactTenure = remember(item.tenureRaw) { formatCompactTenureJp(item.tenureRaw) }
 
@@ -873,9 +905,12 @@ fun RekidaiScreen(
                     }
                     item { Spacer(Modifier.height(24.dp)) }
                 }
-                ScrollToTopFab(officialListState)
+                ScrollToTopFab(pageListState)
+            }
+            }
             }
         } else {
+            Column(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
             SegmentedTabGrid(
                 items = rankTiers,
                 selected = selectedTier,
@@ -892,17 +927,23 @@ fun RekidaiScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 2.dp)
             )
-            if (tierLoading || loadedTier != selectedTier) {
-                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = SumoColors.Indigo)
-                }
-            } else {
-                val tierLabel = rankTiers.firstOrNull { it.first == selectedTier }?.second ?: ""
-                val tierRows = remember(filteredTierList, rekCols) { filteredTierList.chunked(rekCols) }
-                Box(modifier = Modifier.weight(1f)) {
-                    LazyColumn(state = tierListState, modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        item { SectionBanner("最高位「$tierLabel」歴代力士", "${filteredTierList.size}名") }
-                        if (filteredTierList.isEmpty()) {
+            AnimatedContent(
+                targetState = activeTierKey,
+                transitionSpec = { sumoOpaqueCrossfade(185) },
+                modifier = Modifier.weight(1f),
+                label = "rekidaiTier"
+            ) { activeTier ->
+                val snapList = activeTier?.let { tierByKey[it] }
+                if (activeTier == null || snapList == null) {
+                    Box(Modifier.fillMaxSize().background(SumoColors.Page))
+                } else {
+                val tierLabel = rankTiers.firstOrNull { it.first == activeTier }?.second ?: ""
+                val tierRows = remember(snapList, rekCols) { snapList.chunked(rekCols) }
+                val pageListState = rememberLazyListState()
+                Box(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
+                    LazyColumn(state = pageListState, modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        item { SectionBanner("最高位「$tierLabel」歴代力士", "${snapList.size}名") }
+                        if (snapList.isEmpty()) {
                             item {
                                 Box(Modifier.fillMaxWidth().padding(36.dp), contentAlignment = Alignment.Center) {
                                     Text("該当する力士が見つかりません", fontSize = 13.sp, color = SumoColors.MutedText)
@@ -937,9 +978,12 @@ fun RekidaiScreen(
                         }
                         item { Spacer(Modifier.height(24.dp)) }
                     }
-                    ScrollToTopFab(tierListState)
+                    ScrollToTopFab(pageListState)
+                }
                 }
             }
+            }
+        }
         }
         }
         }
@@ -1050,6 +1094,16 @@ fun RekidaiScreen(
     }
 }
 
+@Immutable
+private data class YushoSanshoViewSnapshot(
+    val key: String,
+    val tab: Int,
+    val divCode: Int,
+    val groupedYusho: List<Map.Entry<String, List<AllTimeYushoRow>>> = emptyList(),
+    val singleYusho: List<AllTimeYushoRow> = emptyList(),
+    val groupedSansho: List<Map.Entry<String, List<AllTimeSanshoRow>>> = emptyList()
+)
+
 @Composable
 fun YushoSanshoScreen(
     db: SumoDatabase,
@@ -1065,21 +1119,42 @@ fun YushoSanshoScreen(
     var sanshoFilter by rememberSaveable(initialTab) { mutableStateOf("すべて") }
     var searchQuery by rememberSaveable(initialTab) { mutableStateOf("") }
     var debouncedQuery by remember { mutableStateOf(searchQuery) }
-    val initialAllDiv = remember(dataRevision) { db.peekAllTimeYushoAllDivisions() }
-    val initialSingleDiv = remember(divCode, dataRevision) { if (divCode > 0) db.peekAllTimeYusho(divCode) else null }
-    val initialSansho = remember(dataRevision) { db.peekAllTimeSansho() }
 
-    var allDivYusho by remember { mutableStateOf(initialAllDiv ?: emptyList()) }
-    var singleDivYusho by remember { mutableStateOf(initialSingleDiv ?: emptyList()) }
-    var sanshoList by remember { mutableStateOf(initialSansho ?: emptyList()) }
-    var loadedAllRev by remember { mutableIntStateOf(if (initialAllDiv != null) dataRevision else -1) }
-    var loadedSingleKey by remember { mutableStateOf(if (initialSingleDiv != null) "${divCode}_$dataRevision" else "") }
-    var loadedSanshoRev by remember { mutableIntStateOf(if (initialSansho != null) dataRevision else -1) }
-    val listState = rememberLazyListState()
-
-    val yushoAllLoaded = loadedAllRev == dataRevision
-    val singleLoaded = loadedSingleKey == "${divCode}_$dataRevision"
-    val sanshoLoaded = loadedSanshoRev == dataRevision
+    val initialSnapshot = remember {
+        if (searchQuery.isNotBlank()) {
+            null
+        } else when {
+            tab == 0 && divCode == 0 -> db.peekAllTimeYushoAllDivisions()?.let { list ->
+                YushoSanshoViewSnapshot(
+                    key = "0_0",
+                    tab = 0,
+                    divCode = 0,
+                    groupedYusho = list.groupBy { it.bashoId }.entries.toList()
+                )
+            }
+            tab == 0 && divCode > 0 -> db.peekAllTimeYusho(divCode)?.let { list ->
+                YushoSanshoViewSnapshot(
+                    key = "0_$divCode",
+                    tab = 0,
+                    divCode = divCode,
+                    singleYusho = list
+                )
+            }
+            else -> db.peekAllTimeSansho()?.let { list ->
+                val filtered = if (sanshoFilter == "すべて") list else list.filter { it.awardName.contains(sanshoFilter) }
+                YushoSanshoViewSnapshot(
+                    key = "1_$sanshoFilter",
+                    tab = 1,
+                    divCode = 0,
+                    groupedSansho = filtered.groupBy { it.bashoId }.entries.toList()
+                )
+            }
+        }
+    }
+    var snapshotsByKey by remember {
+        mutableStateOf<Map<String, YushoSanshoViewSnapshot>>(if (initialSnapshot != null) mapOf(initialSnapshot.key to initialSnapshot) else emptyMap())
+    }
+    var activePageKey by remember { mutableStateOf(initialSnapshot?.key) }
 
     LaunchedEffect(searchQuery) {
         if (searchQuery.isEmpty()) debouncedQuery = ""
@@ -1089,65 +1164,63 @@ fun YushoSanshoScreen(
         }
     }
 
-    LaunchedEffect(tab, divCode, dataRevision) {
-        if (tab == 0) {
-            if (divCode == 0) {
-                if (loadedAllRev != dataRevision) {
-                    allDivYusho = db.peekAllTimeYushoAllDivisions() ?: db.getAllTimeYushoAllDivisions()
-                    loadedAllRev = dataRevision
-                }
-            } else {
-                val targetKey = "${divCode}_$dataRevision"
-                if (loadedSingleKey != targetKey) {
-                    singleDivYusho = db.peekAllTimeYusho(divCode) ?: db.getAllTimeYusho(divCode)
-                    loadedSingleKey = targetKey
-                }
-            }
-        } else if (loadedSanshoRev != dataRevision) {
-            sanshoList = db.peekAllTimeSansho() ?: db.getAllTimeSansho()
-            loadedSanshoRev = dataRevision
-        }
-    }
-
-    // Only compute grouping for the active tab & off-main on Dispatchers.Default (3,250 yusho / 1,400 sansho rows)
-    var groupedYushoByBasho by remember { mutableStateOf<List<Map.Entry<String, List<AllTimeYushoRow>>>>(emptyList()) }
-    LaunchedEffect(tab, divCode, allDivYusho, debouncedQuery) {
-        if (tab != 0 || divCode != 0) return@LaunchedEffect
-        groupedYushoByBasho = withContext(Dispatchers.Default) {
-            val q = debouncedQuery.trim()
-            val filtered = if (q.isEmpty()) allDivYusho else allDivYusho.filter {
-                it.shikona.contains(q, ignoreCase = true) || it.bashoLabel.contains(q, ignoreCase = true) || it.bashoId.contains(q)
-            }
-            filtered.groupBy { it.bashoId }.entries.toList()
-        }
-    }
-
-    var filteredSingleYusho by remember { mutableStateOf<List<AllTimeYushoRow>>(emptyList()) }
-    LaunchedEffect(tab, divCode, singleDivYusho, debouncedQuery) {
-        if (tab != 0 || divCode == 0) return@LaunchedEffect
+    // Load + filter off-main and update snapshotsByKey in-place; advancing activePageKey ONLY on real tab/div change
+    // eliminates blank flash on search typing & dataRevision updates!
+    LaunchedEffect(tab, divCode, sanshoFilter, debouncedQuery, dataRevision) {
         val q = debouncedQuery.trim()
-        filteredSingleYusho = if (q.isEmpty()) {
-            singleDivYusho
-        } else {
-            withContext(Dispatchers.Default) {
-                singleDivYusho.filter {
+        val nextSnap = if (tab == 0 && divCode == 0) {
+            val raw = db.peekAllTimeYushoAllDivisions() ?: db.getAllTimeYushoAllDivisions()
+            val grouped = withContext(Dispatchers.Default) {
+                val filtered = if (q.isEmpty()) raw else raw.filter {
                     it.shikona.contains(q, ignoreCase = true) || it.bashoLabel.contains(q, ignoreCase = true) || it.bashoId.contains(q)
                 }
+                filtered.groupBy { it.bashoId }.entries.toList()
             }
-        }
-    }
-
-    var groupedSanshoByBasho by remember { mutableStateOf<List<Map.Entry<String, List<AllTimeSanshoRow>>>>(emptyList()) }
-    LaunchedEffect(tab, sanshoList, sanshoFilter, debouncedQuery) {
-        if (tab != 1) return@LaunchedEffect
-        groupedSanshoByBasho = withContext(Dispatchers.Default) {
-            val q = debouncedQuery.trim()
-            val filtered = sanshoList.filter { s ->
-                (sanshoFilter == "すべて" || s.awardName.contains(sanshoFilter)) &&
-                    (q.isEmpty() || s.shikona.contains(q, ignoreCase = true) || s.bashoLabel.contains(q, ignoreCase = true) || s.bashoId.contains(q))
+            YushoSanshoViewSnapshot(
+                key = "0_0",
+                tab = 0,
+                divCode = 0,
+                groupedYusho = grouped
+            )
+        } else if (tab == 0) {
+            val raw = db.peekAllTimeYusho(divCode) ?: db.getAllTimeYusho(divCode)
+            val filtered = if (q.isEmpty()) {
+                raw
+            } else {
+                withContext(Dispatchers.Default) {
+                    raw.filter {
+                        it.shikona.contains(q, ignoreCase = true) || it.bashoLabel.contains(q, ignoreCase = true) || it.bashoId.contains(q)
+                    }
+                }
             }
-            filtered.groupBy { it.bashoId }.entries.toList()
+            YushoSanshoViewSnapshot(
+                key = "0_$divCode",
+                tab = 0,
+                divCode = divCode,
+                singleYusho = filtered
+            )
+        } else {
+            val raw = db.peekAllTimeSansho() ?: db.getAllTimeSansho()
+            val grouped = withContext(Dispatchers.Default) {
+                val filtered = raw.filter { s ->
+                    (sanshoFilter == "すべて" || s.awardName.contains(sanshoFilter)) &&
+                        (q.isEmpty() || s.shikona.contains(q, ignoreCase = true) || s.bashoLabel.contains(q, ignoreCase = true) || s.bashoId.contains(q))
+                }
+                filtered.groupBy { it.bashoId }.entries.toList()
+            }
+            YushoSanshoViewSnapshot(
+                key = "1_$sanshoFilter",
+                tab = 1,
+                divCode = 0,
+                groupedSansho = grouped
+            )
         }
+        val keepPrev = activePageKey?.takeIf { it != nextSnap.key }
+        snapshotsByKey = buildMap(2) {
+            if (keepPrev != null) snapshotsByKey[keepPrev]?.let { put(keepPrev, it) }
+            put(nextSnap.key, nextSnap)
+        }
+        activePageKey = nextSnap.key
     }
 
     Column(
@@ -1199,27 +1272,43 @@ fun YushoSanshoScreen(
             )
         }
 
-        Box(modifier = Modifier.weight(1f)) {
+        AnimatedContent(
+            targetState = activePageKey,
+            transitionSpec = { sumoOpaqueCrossfade(185) },
+            modifier = Modifier.weight(1f),
+            label = "yushoSanshoContent"
+        ) { pageKey ->
+            val snap = pageKey?.let { snapshotsByKey[it] }
+            if (snap == null) {
+                Box(modifier = Modifier.fillMaxSize().background(SumoColors.Page))
+            } else {
+            val activeTab = snap.tab
+            val activeDiv = snap.divCode
+            val snapGroupedYusho = snap.groupedYusho
+            val snapSingleYusho = snap.singleYusho
+            val snapGroupedSansho = snap.groupedSansho
+            val pageListState = rememberLazyListState()
+            Box(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
             LazyColumn(
-                state = listState,
+                state = pageListState,
                 modifier = Modifier.fillMaxSize().padding(top = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                if (tab == 0 && divCode == 0) {
+                if (activeTab == 0 && activeDiv == 0) {
                     item {
                         SectionBanner(
-                            if (yushoAllLoaded) "各段優勝一覧（全${groupedYushoByBasho.size}場所）" else "各段優勝一覧",
+                            "各段優勝一覧（全${snapGroupedYusho.size}場所）",
                             "成績タップで取組"
                         )
                     }
-                    if (yushoAllLoaded && groupedYushoByBasho.isEmpty()) {
+                    if (snapGroupedYusho.isEmpty()) {
                         item {
                             Box(Modifier.fillMaxWidth().padding(36.dp), contentAlignment = Alignment.Center) {
                                 Text("該当する優勝記録が見つかりません", fontSize = 13.sp, color = SumoColors.MutedText)
                             }
                         }
                     }
-                    items(groupedYushoByBasho, key = { it.key }) { (bashoId, rows) ->
+                    items(snapGroupedYusho, key = { it.key }) { (bashoId, rows) ->
                         val label = rows.firstOrNull()?.bashoLabel ?: formatBashoIdJp(bashoId)
                         Column(
                             modifier = Modifier
@@ -1286,49 +1375,35 @@ fun YushoSanshoScreen(
                                             .let { m -> if (y.rikishiId != null) m.clickable { onOpenRikishi(y.rikishiId) } else m }
                                     )
                                     if (!y.recordRaw.isNullOrBlank()) {
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(4.dp))
-                                                .background(if (y.hasPlayoff) SumoColors.GoldSoft else SumoColors.ChipBg)
-                                                .let { m ->
-                                                    if (y.rikishiId != null) m.clickable { onOpenRikishiBasho(y.rikishiId, y.bashoId) } else m
-                                                }
-                                                .padding(horizontal = 5.dp, vertical = 1.5.dp)
-                                        ) {
-                                            Text(
-                                                (y.recordRaw) + if (y.hasPlayoff) " 決" else "",
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = if (y.hasPlayoff) SumoColors.AwardGold else SumoColors.Indigo,
-                                                softWrap = false
-                                            )
-                                        }
+                                        YushoRecordBadge(
+                                            recordRaw = y.recordRaw,
+                                            hasPlayoff = y.hasPlayoff,
+                                            compact = true,
+                                            onClick = y.rikishiId?.let { rid -> { onOpenRikishiBasho(rid, y.bashoId) } }
+                                        )
                                     }
                                 }
                             }
                         }
                     }
-                } else if (tab == 0) {
+                } else if (activeTab == 0) {
                     item {
                         SectionBanner(
-                            if (singleLoaded) "${DivisionNames.nameOf(divCode)} 歴代優勝（${filteredSingleYusho.size}件）" else "${DivisionNames.nameOf(divCode)} 歴代優勝",
+                            "${DivisionNames.nameOf(activeDiv)} 歴代優勝（${snapSingleYusho.size}件）",
                             "成績タップで取組"
                         )
                     }
-                    if (!singleLoaded) {
-                        item {
-                            Box(Modifier.fillMaxWidth().padding(36.dp), contentAlignment = Alignment.Center) {
-                                CircularProgressIndicator(color = SumoColors.Indigo)
-                            }
-                        }
-                    } else if (filteredSingleYusho.isEmpty()) {
+                    if (snapSingleYusho.isEmpty()) {
                         item {
                             Box(Modifier.fillMaxWidth().padding(36.dp), contentAlignment = Alignment.Center) {
                                 Text("該当する優勝記録が見つかりません", fontSize = 13.sp, color = SumoColors.MutedText)
                             }
                         }
                     } else {
-                    itemsIndexed(filteredSingleYusho, key = { idx, y -> "sy_${y.bashoId}_${y.divisionCode}_${y.rikishiId ?: y.shikona}_$idx" }) { _, y ->
+                    itemsIndexed(snapSingleYusho, key = { idx, y -> "sy_${y.bashoId}_${y.divisionCode}_${y.rikishiId ?: y.shikona}_$idx" }) { _, y ->
+                        val isZensho = remember(y.recordRaw) {
+                            !y.recordRaw.isNullOrBlank() && ZENSHO_YUSHO_REGEX.matches(y.recordRaw.trim())
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1336,7 +1411,11 @@ fun YushoSanshoScreen(
                                 .defaultMinSize(minHeight = 76.dp)
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(SumoColors.CardBg)
-                                .border(0.6.dp, SumoColors.TableBorder, RoundedCornerShape(12.dp))
+                                .border(
+                                    width = if (isZensho) 0.85.dp else 0.6.dp,
+                                    color = if (isZensho) SumoColors.Gold.copy(alpha = 0.55f) else SumoColors.TableBorder,
+                                    shape = RoundedCornerShape(12.dp)
+                                )
                                 .padding(horizontal = 10.dp, vertical = 9.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -1349,7 +1428,11 @@ fun YushoSanshoScreen(
                                     .width(46.dp)
                                     .height(58.dp)
                                     .clip(RoundedCornerShape(8.dp))
-                                    .border(0.5.dp, SumoColors.TableBorder, RoundedCornerShape(8.dp))
+                                    .border(
+                                        width = if (isZensho) 1.dp else 0.5.dp,
+                                        color = if (isZensho) SumoColors.Gold.copy(alpha = 0.80f) else SumoColors.TableBorder,
+                                        shape = RoundedCornerShape(8.dp)
+                                    )
                                     .let { m -> if (y.rikishiId != null) m.clickable { onOpenRikishi(y.rikishiId) } else m },
                                 contentScale = ContentScale.Crop,
                                 alignment = Alignment.TopCenter,
@@ -1359,81 +1442,57 @@ fun YushoSanshoScreen(
                                 modifier = Modifier.weight(1f),
                                 verticalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
-                                // Line 1: Basho + Rank on left, Record on right (no ellipsis)
+                                // Line 1: Basho pill + Rank (full breathing room, never collides with score)
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Row(
-                                        modifier = Modifier.weight(1f).padding(end = 6.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
+                                    Text(
+                                        text = y.bashoLabel,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = SumoColors.Indigo,
+                                        softWrap = false,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .background(SumoColors.IndigoSoft)
+                                            .clickable { onOpenBanzuke(y.bashoId) }
+                                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                                    )
+                                    if (!y.rankJp.isNullOrBlank()) {
                                         Text(
-                                            text = y.bashoLabel,
+                                            text = y.rankJp,
                                             fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = SumoColors.Indigo,
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(4.dp))
-                                                .background(SumoColors.IndigoSoft)
-                                                .clickable { onOpenBanzuke(y.bashoId) }
-                                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                                            color = SumoColors.MutedText,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
-                                        if (!y.rankJp.isNullOrBlank()) {
-                                            Text(
-                                                text = y.rankJp,
-                                                fontSize = 11.sp,
-                                                color = SumoColors.MutedText
-                                            )
-                                        }
-                                    }
-                                    if (!y.recordRaw.isNullOrBlank()) {
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(5.dp))
-                                                .background(if (y.hasPlayoff) SumoColors.GoldSoft else SumoColors.IndigoSoft)
-                                                .border(
-                                                    0.6.dp,
-                                                    if (y.hasPlayoff) SumoColors.Gold.copy(alpha = 0.6f) else SumoColors.TableBorder,
-                                                    RoundedCornerShape(5.dp)
-                                                )
-                                                .let { m ->
-                                                    if (y.rikishiId != null) m.clickable { onOpenRikishiBasho(y.rikishiId, y.bashoId) } else m
-                                                }
-                                                .padding(horizontal = 6.dp, vertical = 1.5.dp)
-                                        ) {
-                                            Text(
-                                                text = y.recordRaw + if (y.hasPlayoff) " 決" else "",
-                                                fontSize = 11.5.sp,
-                                                color = if (y.hasPlayoff) SumoColors.AwardGold else SumoColors.Indigo,
-                                                fontWeight = FontWeight.Bold,
-                                                softWrap = false
-                                            )
-                                        }
                                     }
                                 }
-                                // Line 2: Champion Shikona + Count badge (full width, never truncates)
+                                // Line 2: Champion Shikona + Count note
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .let { m -> if (y.rikishiId != null) m.clickable { onOpenRikishi(y.rikishiId) } else m },
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
                                         text = y.shikona,
                                         fontSize = 15.5.sp,
                                         fontWeight = FontWeight.Bold,
-                                        color = if (y.rikishiId != null) SumoColors.Link else SumoColors.Heading
+                                        color = if (y.rikishiId != null) SumoColors.Link else SumoColors.Heading,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                     if (!y.countNote.isNullOrBlank()) {
                                         Text(
                                             text = "（${y.countNote}）",
                                             fontSize = 11.5.sp,
                                             fontWeight = FontWeight.SemiBold,
-                                            color = SumoColors.AwardGold
+                                            color = SumoColors.AwardGold,
+                                            softWrap = false
                                         )
                                     }
                                 }
@@ -1445,6 +1504,14 @@ fun YushoSanshoScreen(
                                     withHeyaSuffix = true
                                 )
                             }
+                            if (!y.recordRaw.isNullOrBlank()) {
+                                YushoRecordBadge(
+                                    recordRaw = y.recordRaw,
+                                    hasPlayoff = y.hasPlayoff,
+                                    compact = false,
+                                    onClick = y.rikishiId?.let { rid -> { onOpenRikishiBasho(rid, y.bashoId) } }
+                                )
+                            }
                         }
                     }
                     }
@@ -1452,17 +1519,17 @@ fun YushoSanshoScreen(
                     // 三賞 grouped cleanly per basho showing 殊勲 / 敢闘 / 技能
                     item {
                         SectionBanner(
-                            if (sanshoLoaded) "三賞力士一覧（全${groupedSanshoByBasho.size}場所・1947年〜）" else "三賞力士一覧（1947年〜）"
+                            "三賞力士一覧（全${snapGroupedSansho.size}場所・1947年〜）"
                         )
                     }
-                    if (sanshoLoaded && groupedSanshoByBasho.isEmpty()) {
+                    if (snapGroupedSansho.isEmpty()) {
                         item {
                             Box(Modifier.fillMaxWidth().padding(36.dp), contentAlignment = Alignment.Center) {
                                 Text("該当する三賞記録が見つかりません", fontSize = 13.sp, color = SumoColors.MutedText)
                             }
                         }
                     }
-                    items(groupedSanshoByBasho, key = { it.key }) { (bashoId, rows) ->
+                    items(snapGroupedSansho, key = { it.key }) { (bashoId, rows) ->
                         val label = rows.firstOrNull()?.bashoLabel ?: formatBashoIdJp(bashoId)
                         val (shukun, kanto, gino) = remember(rows) {
                             Triple(
@@ -1501,9 +1568,81 @@ fun YushoSanshoScreen(
                 }
                 item { Spacer(Modifier.height(24.dp)) }
             }
-            ScrollToTopFab(listState)
+            ScrollToTopFab(pageListState)
+            }
+            }
         }
         }
+        }
+    }
+}
+
+private val ZENSHO_YUSHO_REGEX = Regex("^(\\d+勝0敗|\\d+-0)$")
+
+/**
+ * Unified Yusho record badge with authentic Sumo prestige hierarchy:
+ *  - 全勝優勝 (undefeated 0-loss, e.g. 15勝0敗 / 7勝0敗): Gold foil badge (highest prestige)
+ *  - 一般優勝 (outright or playoff record): Authoritative Indigo badge
+ *  - 優勝決定戦 (hasPlayoff): Compact Crimson「決」tag placed to the LEFT of the fixed-min-width
+ *    record pill so every record box stays flush right-aligned down the list.
+ */
+@Composable
+private fun YushoRecordBadge(
+    recordRaw: String,
+    hasPlayoff: Boolean,
+    compact: Boolean,
+    onClick: (() -> Unit)?
+) {
+    val isZensho = remember(recordRaw) { ZENSHO_YUSHO_REGEX.matches(recordRaw.trim()) }
+    val recBg = if (isZensho) SumoColors.GoldSoft else SumoColors.IndigoSoft
+    val recBorder = if (isZensho) SumoColors.Gold.copy(alpha = 0.85f) else SumoColors.Indigo.copy(alpha = 0.22f)
+    val recFg = if (isZensho) SumoColors.AwardGold else SumoColors.Indigo
+    val radius = if (compact) 4.dp else 6.dp
+    val shape = RoundedCornerShape(radius)
+
+    val badgeHeight = if (compact) 21.dp else 26.dp
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 4.dp),
+        modifier = Modifier.let { m -> if (onClick != null) m.clickable(onClick = onClick) else m }
+    ) {
+        if (hasPlayoff) {
+            Box(
+                modifier = Modifier
+                    .height(badgeHeight)
+                    .clip(shape)
+                    .background(SumoColors.CrimsonSoft)
+                    .border(0.6.dp, SumoColors.Crimson.copy(alpha = 0.50f), shape)
+                    .padding(horizontal = if (compact) 4.dp else 5.5.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "決",
+                    fontSize = if (compact) 9.5.sp else 10.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = SumoColors.Crimson,
+                    softWrap = false
+                )
+            }
+        }
+        Box(
+            modifier = Modifier
+                .widthIn(min = if (compact) 64.dp else 72.dp)
+                .height(badgeHeight)
+                .clip(shape)
+                .background(recBg)
+                .border(if (isZensho) 0.9.dp else 0.6.dp, recBorder, shape)
+                .padding(horizontal = if (compact) 5.dp else 8.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = recordRaw,
+                fontSize = if (compact) 11.sp else 12.sp,
+                fontWeight = if (isZensho) FontWeight.ExtraBold else FontWeight.Bold,
+                color = recFg,
+                softWrap = false
+            )
         }
     }
 }
@@ -1674,26 +1813,20 @@ fun RecordsScreen(
         )
     }
     var mode by rememberSaveable { mutableStateOf("makuuchi") }
-    val initialPeek = remember(mode) { db.peekRecordsLeaderboard(mode) }
-    var list by remember { mutableStateOf(initialPeek) }
-    var loadedMode by remember { mutableStateOf(if (initialPeek.isNotEmpty()) mode else "") }
-    var lastScrolledMode by rememberSaveable { mutableStateOf(mode) }
-    val listState = rememberLazyListState()
+    val initialPeek = remember { db.peekRecordsLeaderboard(mode) }
+    var recordsByMode by remember {
+        mutableStateOf<Map<String, List<RikishiRankTierEntry>>>(if (initialPeek.isNotEmpty()) mapOf(mode to initialPeek) else emptyMap())
+    }
+    var activeModeKey by remember { mutableStateOf(if (initialPeek.isNotEmpty()) mode else null) }
 
     LaunchedEffect(mode, dataRevision) {
-        val peeked = db.peekRecordsLeaderboard(mode)
-        if (peeked.isNotEmpty()) {
-            list = peeked
-            loadedMode = mode
-        } else {
-            val fetched = db.getRecordsLeaderboard(mode)
-            list = fetched
-            loadedMode = mode
+        val loaded = db.getRecordsLeaderboard(mode)
+        val keepPrev = activeModeKey?.takeIf { it != mode }
+        recordsByMode = buildMap(2) {
+            if (keepPrev != null) recordsByMode[keepPrev]?.let { put(keepPrev, it) }
+            put(mode, loaded)
         }
-        if (lastScrolledMode != mode) {
-            lastScrolledMode = mode
-            listState.scrollToItem(0)
-        }
+        activeModeKey = mode
     }
 
     val layout = LocalSumoWindowLayout.current
@@ -1713,16 +1846,22 @@ fun RecordsScreen(
             modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 7.dp, bottom = 6.dp),
             onSelect = { mode = it }
         )
-        Box(modifier = Modifier.weight(1f)) {
-            if (loadedMode != mode) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = SumoColors.Indigo)
-                }
+        AnimatedContent(
+            targetState = activeModeKey,
+            transitionSpec = { sumoOpaqueCrossfade(185) },
+            modifier = Modifier.weight(1f),
+            label = "recordsMode"
+        ) { activeMode ->
+            val snapList = activeMode?.let { recordsByMode[it] }
+            if (activeMode == null || snapList == null) {
+                Box(Modifier.fillMaxSize().background(SumoColors.Page))
             } else {
-                val rankedRows = remember(list, recCols) {
-                    list.mapIndexed { idx, entry -> idx to entry }.chunked(recCols)
+                val pageListState = rememberLazyListState()
+                val rankedRows = remember(snapList, recCols) {
+                    snapList.mapIndexed { idx, entry -> idx to entry }.chunked(recCols)
                 }
-                LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Box(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
+                LazyColumn(state = pageListState, modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(
                         items = rankedRows,
                         key = { row -> row.first().second.summary.id },
@@ -1736,7 +1875,7 @@ fun RecordsScreen(
                         ) { pair, itemMod ->
                             val (idx, entry) = pair
                             val r = entry.summary
-                            val stat = when (loadedMode) {
+                            val stat = when (activeMode) {
                                 "makuuchi" -> "${idx + 1}位  ${r.makuuchiWins ?: 0}勝"
                                 "yusho" -> "${idx + 1}位  ${r.yushoMakuuchi ?: 0}回"
                                 "jun_yusho" -> "${idx + 1}位  ${entry.junYushoMakuuchi ?: 0}回"
@@ -1757,8 +1896,9 @@ fun RecordsScreen(
                     }
                     item { Spacer(Modifier.height(20.dp)) }
                 }
+                ScrollToTopFab(pageListState)
+                }
             }
-            ScrollToTopFab(listState)
         }
         }
         }

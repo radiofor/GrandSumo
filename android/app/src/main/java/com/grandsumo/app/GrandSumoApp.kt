@@ -9,6 +9,7 @@ import com.grandsumo.app.data.SumoDatabase
 import com.grandsumo.app.data.SyncEngine
 import com.grandsumo.app.data.SyncProgress
 import com.grandsumo.app.ui.theme.clearLocalBitmapCache
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -16,6 +17,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -24,7 +26,8 @@ data class SyncStatusToastData(
     val id: Long,
     val message: String,
     val isError: Boolean = false,
-    val jumpTarget: Pair<String, Int>? = null
+    val jumpTarget: Pair<String, Int>? = null,
+    val jumpBanzukeBashoId: String? = null
 )
 
 @Immutable
@@ -67,7 +70,7 @@ class GrandSumoApp : Application() {
         if (database.hasImagesReadyQuick()) {
             appScope.launch(Dispatchers.IO) {
                 if (database.refreshImageInventory() > 0) {
-                    _imageReloadTick.value += 1
+                    _imageReloadTick.update { it + 1 }
                 }
                 if (database.hasAllInitialDataQuick()) {
                     runCatching {
@@ -103,21 +106,21 @@ class GrandSumoApp : Application() {
         }
         if (alsoClearImages) {
             clearLocalBitmapCache()
-            _imageReloadTick.value += 1
+            _imageReloadTick.update { it + 1 }
         }
-        _dataRevision.value += 1
+        _dataRevision.update { it + 1 }
     }
 
     fun notifyImagesUpdated() {
         clearLocalBitmapCache()
         appScope.launch(Dispatchers.IO) {
             database.refreshImageInventory()
-            _imageReloadTick.value += 1
+            _imageReloadTick.update { it + 1 }
         }
     }
 
     fun dismissStatusToast() {
-        _syncState.value = _syncState.value.copy(statusToast = null)
+        _syncState.update { it.copy(statusToast = null) }
     }
 
     fun startUnifiedRefresh() {
@@ -168,17 +171,19 @@ class GrandSumoApp : Application() {
         allowGitHubCooldown: Boolean,
         showErrors: Boolean
     ) {
-        _syncState.value = _syncState.value.copy(
-            progress = SyncProgress(true, "最新データを確認中..."),
-            statusToast = if (showErrors) null else _syncState.value.statusToast
-        )
+        _syncState.update {
+            it.copy(
+                progress = SyncProgress(true, "最新データを確認中..."),
+                statusToast = if (showErrors) null else it.statusToast
+            )
+        }
         var interimNotified = false
         try {
             val res = syncEngine.syncAllLatest(
                 forceLiveCheck = forceLiveCheck,
                 allowGitHubCooldown = allowGitHubCooldown,
                 onProgress = { p ->
-                    _syncState.value = _syncState.value.copy(progress = p)
+                    _syncState.update { it.copy(progress = p) }
                 },
                 onInterimLiveUpdated = { insertedNewBasho ->
                     interimNotified = true
@@ -193,46 +198,60 @@ class GrandSumoApp : Application() {
             )
             res.onSuccess { live ->
                 val syncedAt = syncEngine.getLastSyncCompletedEpochMs()
-                val jump = live.bashoId.takeIf { it.isNotBlank() }?.let { it to live.dayParam }
+                val newBanzukeBid = live.banzukeUpdatedBashoId?.takeIf { it.isNotBlank() }
+                val jump = if (newBanzukeBid != null && !live.liveChanged) {
+                    null
+                } else {
+                    live.bashoId.takeIf { it.isNotBlank() && live.dayParam > 0 }?.let { it to live.dayParam }
+                }
                 if (live.changed) {
                     val hasPatches = live.patchAppliedCount > 0
-                    if (hasPatches || !interimNotified || live.upsertedCount > 0) {
+                    val hasBanzukeUpdate = newBanzukeBid != null
+                    if (hasPatches || hasBanzukeUpdate || !interimNotified || live.upsertedCount > 0) {
                         notifyDataUpdated(
                             alsoClearImages = hasPatches,
-                            liveTorikumiOnly = !hasPatches,
-                            alsoInvalidateBashos = live.insertedNewBasho
+                            liveTorikumiOnly = !hasPatches && !hasBanzukeUpdate,
+                            alsoInvalidateBashos = live.insertedNewBasho || hasBanzukeUpdate
                         )
                     }
-                    _syncState.value = SyncUiState(
-                        progress = SyncProgress(),
-                        lastSyncEpochMs = syncedAt,
-                        statusToast = SyncStatusToastData(
-                            id = System.currentTimeMillis(),
-                            message = live.message,
-                            isError = false,
-                            jumpTarget = jump
+                    _syncState.update {
+                        SyncUiState(
+                            progress = SyncProgress(),
+                            lastSyncEpochMs = syncedAt,
+                            statusToast = SyncStatusToastData(
+                                id = System.currentTimeMillis(),
+                                message = live.message,
+                                isError = false,
+                                jumpTarget = jump,
+                                jumpBanzukeBashoId = if (jump == null) newBanzukeBid else null
+                            )
                         )
-                    )
+                    }
                 } else {
-                    _syncState.value = _syncState.value.copy(
-                        progress = SyncProgress(),
-                        lastSyncEpochMs = syncedAt
-                    )
+                    _syncState.update {
+                        it.copy(
+                            progress = SyncProgress(),
+                            lastSyncEpochMs = syncedAt
+                        )
+                    }
                 }
             }.onFailure { err ->
+                if (err is CancellationException) throw err
                 if (showErrors) {
-                    _syncState.value = _syncState.value.copy(
-                        progress = SyncProgress(),
-                        statusToast = SyncStatusToastData(
-                            id = System.currentTimeMillis(),
-                            message = "更新失敗: ${err.message ?: "通信エラー"}",
-                            isError = true
+                    _syncState.update {
+                        it.copy(
+                            progress = SyncProgress(),
+                            statusToast = SyncStatusToastData(
+                                id = System.currentTimeMillis(),
+                                message = "更新失敗: ${err.message ?: "通信エラー"}",
+                                isError = true
+                            )
                         )
-                    )
+                    }
                 }
             }
         } finally {
-            _syncState.value = _syncState.value.copy(progress = SyncProgress())
+            _syncState.update { it.copy(progress = SyncProgress()) }
             syncInFlight.set(false)
         }
     }

@@ -1,5 +1,6 @@
 package com.grandsumo.app.ui.screens
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -45,11 +46,13 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grandsumo.app.GrandSumoApp
 import com.grandsumo.app.data.SumoDatabase
 import com.grandsumo.app.ui.components.LocalSumoNavigator
+import com.grandsumo.app.ui.components.sumoOpaqueCrossfade
 import com.grandsumo.app.ui.theme.LocalDataRevision
 import com.grandsumo.app.ui.theme.LocalSumoImage
 import com.grandsumo.app.ui.theme.LocalSumoWindowLayout
@@ -82,23 +85,40 @@ fun HomeScreen(
 ) {
     val dataRevision = LocalDataRevision.current
     val layout = LocalSumoWindowLayout.current
-    var digest by remember { mutableStateOf(db.peekHomeDigest()) }
+    val initDigest = remember { db.peekHomeDigest() }
+    var digestsByKey by remember {
+        mutableStateOf<Map<String, com.grandsumo.app.data.HomeBashoDigest>>(if (initDigest != null) mapOf(initDigest.basho.bashoId to initDigest) else emptyMap())
+    }
+    var digestKey by remember { mutableStateOf(initDigest?.basho?.bashoId ?: "loading") }
     val nav = LocalSumoNavigator.current
 
     LaunchedEffect(dataRevision) {
         val latest = db.getLatestBashoId()
         if (!latest.isNullOrBlank()) {
-            val cached = db.peekHomeDigest(latest)
-            digest = cached ?: db.getHomeBashoDigest(latest)
+            val loaded = db.peekHomeDigest(latest) ?: db.getHomeBashoDigest(latest)
+            if (loaded != null) {
+                val keepPrev = digestKey.takeIf { it != "loading" && it != latest }
+                digestsByKey = buildMap(2) {
+                    if (keepPrev != null) digestsByKey[keepPrev]?.let { put(keepPrev, it) }
+                    put(latest, loaded)
+                }
+                digestKey = latest
+            }
         }
     }
 
     val useTwoPaneDashboard = layout.contentWidthDp >= 740.dp
     val hPad = layout.horizontalPadding
 
-    // Reusable Latest Basho Live Digest Card (reserves steady height while loading on cold Frame 0)
+    // Reusable Latest Basho Live Digest Card (opaque root + key-only AnimatedContent -> zero washout & zero same-basho flash)
     val bashoDigestCard: @Composable (Boolean) -> Unit = { darkSurface ->
-        val d = digest
+        val opaqueTranslucentBg = Color(0xFF283A61)
+        AnimatedContent(
+            targetState = digestKey,
+            transitionSpec = { sumoOpaqueCrossfade(185) },
+            label = "homeDigestCard"
+        ) { key ->
+        val d = digestsByKey[key]
         if (d == null) {
             Box(
                 modifier = Modifier
@@ -109,7 +129,7 @@ fun HomeScreen(
                         if (darkSurface) {
                             Modifier.background(HOME_HERO_BRUSH)
                         } else {
-                            Modifier.background(Color.White.copy(alpha = 0.09f))
+                            Modifier.background(opaqueTranslucentBg)
                         }
                     )
                     .border(1.dp, SumoColors.Gold.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
@@ -124,7 +144,7 @@ fun HomeScreen(
                         if (darkSurface) {
                             Modifier.background(HOME_HERO_BRUSH)
                         } else {
-                            Modifier.background(Color.White.copy(alpha = 0.09f))
+                            Modifier.background(opaqueTranslucentBg)
                         }
                     )
                     .border(1.dp, SumoColors.Gold.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
@@ -142,7 +162,12 @@ fun HomeScreen(
                             .background(SumoColors.Gold)
                             .padding(horizontal = 7.dp, vertical = 2.dp)
                     ) {
-                        Text("最新本場所", color = SumoColors.Indigo, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        val badgeLabel = when {
+                            d.makuuchiChampion != null -> "最新本場所"
+                            d.latestTorikumiDay > 0 -> "開催中・${d.latestTorikumiDay}日目"
+                            else -> "新番付発表"
+                        }
+                        Text(badgeLabel, color = SumoColors.Indigo, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                     }
                     if (!lb.dateRangeJp.isNullOrBlank()) {
                         Text(lb.dateRangeJp, color = Color.White.copy(alpha = 0.78f), fontSize = 10.5.sp)
@@ -174,7 +199,9 @@ fun HomeScreen(
                     }
                 }
 
-                d.makuuchiChampion?.let { ch ->
+                val champ = d.makuuchiChampion
+                if (champ != null) {
+                    val ch = champ
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -213,22 +240,96 @@ fun HomeScreen(
                             )
                         }
                         if (!ch.recordRaw.isNullOrBlank()) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(SumoColors.Gold)
-                                    .let { m ->
-                                        if (ch.rikishiId != null) m.clickable { onOpenRikishiBasho(ch.rikishiId, lb.bashoId) } else m
-                                    }
-                                    .padding(horizontal = 9.dp, vertical = 5.dp)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.let { m ->
+                                    if (ch.rikishiId != null) m.clickable { onOpenRikishiBasho(ch.rikishiId, lb.bashoId) } else m
+                                }
                             ) {
+                                if (ch.hasPlayoff) {
+                                    Box(
+                                        modifier = Modifier
+                                            .height(26.dp)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(SumoColors.Crimson)
+                                            .padding(horizontal = 6.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            "決",
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = Color.White,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .height(26.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(SumoColors.Gold)
+                                        .padding(horizontal = 9.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        ch.recordRaw,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = SumoColors.Indigo,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    // Pre-basho (new banzuke published before Day 1) or mid-basho (champion not yet decided)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color.White.copy(alpha = 0.12f))
+                            .clickable { nav.openBanzuke(lb.bashoId) }
+                            .padding(horizontal = 11.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = if (d.latestTorikumiDay > 0) {
+                                    "本場所開催中（${d.latestTorikumiDay}日目まで収録）"
+                                } else {
+                                    "新番付公開中・初日前の最新番付"
+                                },
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                            d.prevChampion?.let { prev ->
+                                val rec = prev.recordRaw?.let { "（$it）" } ?: ""
                                 Text(
-                                    ch.recordRaw + if (ch.hasPlayoff) " 決" else "",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = SumoColors.Indigo
+                                    text = "先場所優勝：${prev.shikona}$rec",
+                                    fontSize = 10.5.sp,
+                                    color = Color.White.copy(alpha = 0.78f)
                                 )
                             }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(SumoColors.Gold)
+                                .padding(horizontal = 9.dp, vertical = 5.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "番付表 ›",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = SumoColors.Indigo,
+                                softWrap = false
+                            )
                         }
                     }
                 }
@@ -263,11 +364,21 @@ fun HomeScreen(
                 }
             }
         }
+        }
     }
 
-    // Reusable Sanyaku Strip (reserves steady height while loading on cold Frame 0)
+    // Reusable Sanyaku Strip (opaque SumoColors.Page root + key-only AnimatedContent)
     val sanyakuSection: @Composable () -> Unit = {
-        val d = digest
+        AnimatedContent(
+            targetState = digestKey,
+            transitionSpec = { sumoOpaqueCrossfade(185) },
+            label = "homeSanyaku"
+        ) { key ->
+        val d = digestsByKey[key]
+        Column(
+            modifier = Modifier.fillMaxWidth().background(SumoColors.Page),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
         val sanyaku = d?.sanyakuList
         if (d == null) {
             HomeSectionTitle("今場所の三役")
@@ -354,6 +465,8 @@ fun HomeScreen(
                     }
                 }
             }
+        }
+        }
         }
     }
 
@@ -626,13 +739,15 @@ private fun ModernMenuCard(
                 fontSize = 14.5.sp,
                 fontWeight = FontWeight.Bold,
                 color = SumoColors.Heading,
-                softWrap = false
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
             Text(
                 subtitle,
                 fontSize = 11.sp,
                 color = SumoColors.MutedText,
-                softWrap = false
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }

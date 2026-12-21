@@ -3,12 +3,15 @@ package com.grandsumo.app.data
 import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteDatabaseCorruptException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Local offline-first SQLite repository backed by filesDir/data/sumo_release.db.
@@ -82,6 +85,11 @@ class SumoDatabase(private val context: Context) {
 
     @Volatile
     private var allBashosCache: List<BashoItem>? = null
+
+    @Volatile
+    private var latestTorikumiBashoCache: String? = null
+
+    private val cacheGeneration = AtomicLong(0L)
 
     @Volatile
     private var allBashosByIdCache: Map<String, BashoItem>? = null
@@ -199,6 +207,7 @@ class SumoDatabase(private val context: Context) {
      * heya/kimarite/rekidai/all-time records) so UI refreshes in < 5ms.
      */
     fun invalidateLiveTorikumiCaches(alsoInvalidateBashos: Boolean = false) {
+        cacheGeneration.incrementAndGet()
         if (alsoInvalidateBashos) {
             allBashosCache = null
             allBashosByIdCache = null
@@ -206,6 +215,7 @@ class SumoDatabase(private val context: Context) {
         }
         homeDigestCache = null
         overviewStatsCache = null
+        latestTorikumiBashoCache = null
         hasPlayoffsCache.clear()
         availableDaysCache.clear()
         synchronized(lruLock) {
@@ -220,11 +230,13 @@ class SumoDatabase(private val context: Context) {
     }
 
     fun invalidateCaches() {
+        cacheGeneration.incrementAndGet()
         allBashosCache = null
         allBashosByIdCache = null
         allBashosSince1958Cache = null
         homeDigestCache = null
         overviewStatsCache = null
+        latestTorikumiBashoCache = null
         heyaListCache = null
         kimariteListCache = null
         allTimeSanshoCache = null
@@ -266,6 +278,15 @@ class SumoDatabase(private val context: Context) {
                 val bashos = getAllBashos()
                 bashos.firstOrNull()?.bashoId?.let { latest ->
                     getHomeBashoDigest(latest)
+                    // Pre-warm default views of Banzuke & Torikumi bottom tabs (~25ms total) so tab switches render full content on Frame 0
+                    getBanzuke(latest, 1)
+                    getBashoEvents(latest)
+                    val toriBasho = getLatestTorikumiBashoId() ?: latest
+                    val days = getAvailableTorikumiDays(toriBasho, 1)
+                    val defaultDay = days.filter { it <= 15 }.maxOrNull() ?: getLatestDayWithBouts(toriBasho, 1)
+                    if (defaultDay in 1..15) {
+                        getTorikumiPage(toriBasho, defaultDay, 1, playoffsOnly = false)
+                    }
                 }
                 val heyas = getAllHeya()
                 if (heyas.isNotEmpty() && heyaIdByNameCache == null) {
@@ -289,8 +310,12 @@ class SumoDatabase(private val context: Context) {
                 }
                 // Build the ~1.9MB in-memory search + records index + filter options in one single slim scan (~45ms)
                 ensureSearchIndex()
+                // Pre-warm default Records bottom tab leaderboard (uses in-memory search index, <3ms)
+                getRecordsLeaderboard("makuuchi")
                 // Run secondary torikumi/yusho index creation quietly in background so open() never blocks
                 ensureRuntimeIndexes(open())
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (_: Exception) {
             }
         }
@@ -304,6 +329,19 @@ class SumoDatabase(private val context: Context) {
             if (c.moveToFirst()) c.getString(0)?.ifBlank { null } else null
         }
     }
+
+    /** Latest basho that actually has torikumi bout rows (prevents landing on empty future basho before Day 1). */
+    suspend fun getLatestTorikumiBashoId(): String? = withContext(Dispatchers.IO) {
+        latestTorikumiBashoCache?.let { return@withContext it }
+        val d = open()
+        val res = d.rawQuery("SELECT MAX(basho_id) FROM torikumi", null).use { c ->
+            if (c.moveToFirst()) c.getString(0)?.ifBlank { null } else null
+        }
+        if (res != null) latestTorikumiBashoCache = res
+        res
+    }
+
+    fun peekLatestTorikumiBashoId(): String? = latestTorikumiBashoCache
 
     /** Fast cached lookup from stable name (e.g. "二所ノ関" or "二所ノ関部屋") to official active heya_id. */
     fun resolveHeyaIdSync(heyaName: String?): Int? {
@@ -535,10 +573,32 @@ class SumoDatabase(private val context: Context) {
                 writeDbCompleteMarker(sha256 = "adopted", schemaVersion = REQUIRED_DB_SCHEMA_VERSION)
             }
             true
-        } catch (_: Exception) {
+        } catch (_: SQLiteDatabaseCorruptException) {
             dbCompleteMarker.delete()
             false
+        } catch (_: Exception) {
+            // Do NOT delete dbCompleteMarker on transient lock/swap errors (prevents forced 68MB re-download)
+            false
         }
+    }
+
+    /** Atomically swaps the SQLite file while holding the DB monitor so concurrent open() calls never observe a missing file. */
+    @Synchronized
+    fun replaceDatabaseFile(
+        tmpFile: File,
+        sha256: String,
+        schemaVersion: Int = REQUIRED_DB_SCHEMA_VERSION
+    ) {
+        if (dbCompleteMarker.exists()) dbCompleteMarker.delete()
+        close()
+        deleteDbCompanionFiles()
+        if (dbFile.exists()) dbFile.delete()
+        if (!tmpFile.renameTo(dbFile)) {
+            tmpFile.copyTo(dbFile, overwrite = true)
+            tmpFile.delete()
+        }
+        open()
+        writeDbCompleteMarker(sha256 = sha256, schemaVersion = schemaVersion)
     }
 
     private fun execPragma(d: SQLiteDatabase, sql: String) {
@@ -708,7 +768,43 @@ class SumoDatabase(private val context: Context) {
             }
         }
 
-        HomeBashoDigest(basho, champ, champThumb, sansho, sanyaku).also {
+        var latestTorikumiDay = 0
+        var prevChampion: AllTimeYushoRow? = null
+        if (champ == null) {
+            d.rawQuery(
+                "SELECT MAX(day) FROM torikumi WHERE basho_id = ? AND is_playoff = 0",
+                arrayOf(bashoId)
+            ).use { c ->
+                if (c.moveToFirst() && !c.isNull(0)) latestTorikumiDay = c.getInt(0)
+            }
+            d.rawQuery(
+                """
+                SELECT basho_id, basho_label, division_code, division_name, rikishi_id,
+                       rank_jp, shikona, yusho_count_note, record_raw, has_playoff
+                FROM all_time_yusho
+                WHERE basho_id < ? AND division_code = 1
+                ORDER BY basho_id DESC, sort_order ASC LIMIT 1
+                """,
+                arrayOf(bashoId)
+            ).use { c ->
+                if (c.moveToFirst()) {
+                    prevChampion = AllTimeYushoRow(
+                        bashoId = c.str("basho_id") ?: "",
+                        bashoLabel = c.str("basho_label") ?: "",
+                        divisionCode = 1,
+                        divisionName = c.str("division_name") ?: "幕内",
+                        rikishiId = c.intOrNull("rikishi_id"),
+                        rankJp = c.str("rank_jp"),
+                        shikona = c.str("shikona") ?: "",
+                        countNote = c.str("yusho_count_note"),
+                        recordRaw = c.str("record_raw"),
+                        hasPlayoff = (c.intOrNull("has_playoff") ?: 0) == 1
+                    )
+                }
+            }
+        }
+
+        HomeBashoDigest(basho, champ, champThumb, sansho, sanyaku, latestTorikumiDay, prevChampion).also {
             homeDigestCache = bashoId to it
         }
     }
@@ -918,12 +1014,7 @@ class SumoDatabase(private val context: Context) {
                         val row = out[i]
                         val days = kinDaysByRid[row.rikishiId] ?: continue
                         val h = row.hoshiStr ?: continue
-                        val sb = StringBuilder(h.length)
-                        for (idx in h.indices) {
-                            val ch = h[idx]
-                            sb.append(if ((idx + 1) in days && ch == '○') '★' else ch)
-                        }
-                        val patched = sb.toString()
+                        val patched = applyKinboshiToHoshiStr(h, days)
                         if (patched != h) out[i] = row.copy(hoshiStr = patched)
                     }
                 }
@@ -931,6 +1022,28 @@ class SumoDatabase(private val context: Context) {
         }
         synchronized(lruLock) { banzukeCache[cacheKey] = out }
         out
+    }
+
+    /**
+     * Accurately overlays Kinboshi '★' onto the matching 1-based day index in a hoshi string,
+     * counting absence/draw tokens ('休', '預', '無', '痛') as 1 day while skipping the prefix
+     * char of 2-character foul markers ('反○', '反●').
+     */
+    private fun applyKinboshiToHoshiStr(hoshi: String, kinDays: Set<Int>): String {
+        if (kinDays.isEmpty() || hoshi.isEmpty()) return hoshi
+        var dayCounter = 0
+        val sb = StringBuilder(hoshi.length)
+        for (ch in hoshi) {
+            if (ch == '反') {
+                sb.append(ch)
+            } else if (ch in "○●□■★☆△-–休預無痛") {
+                dayCounter++
+                sb.append(if (dayCounter in kinDays && ch == '○') '★' else ch)
+            } else {
+                sb.append(ch)
+            }
+        }
+        return sb.toString()
     }
 
     suspend fun getBashoEvents(bashoId: String): BashoEvents = withContext(Dispatchers.IO) {
@@ -1774,17 +1887,7 @@ class SumoDatabase(private val context: Context) {
                     val row = out[i]
                     val days = kinDaysByBasho[row.bashoId] ?: continue
                     val h = row.hoshiStr ?: continue
-                    var dayCounter = 0
-                    val sb = StringBuilder(h.length)
-                    for (ch in h) {
-                        if (ch in "○●□■★☆△-–") {
-                            dayCounter++
-                            sb.append(if (dayCounter in days && ch == '○') '★' else ch)
-                        } else {
-                            sb.append(ch)
-                        }
-                    }
-                    val patched = sb.toString()
+                    val patched = applyKinboshiToHoshiStr(h, days)
                     if (patched != h) out[i] = row.copy(hoshiStr = patched)
                 }
             }
@@ -2165,7 +2268,24 @@ class SumoDatabase(private val context: Context) {
         rikishiSearchIndexCache?.let { return it }
         synchronized(searchIndexLock) {
             rikishiSearchIndexCache?.let { return it }
+            val genAtStart = cacheGeneration.get()
             val d = open()
+            // Load structured shikona change history in one slim scan so renamed wrestlers remain searchable by old shikona
+            val kaimeiNamesByRid = HashMap<Int, ArrayList<String>>(512)
+            runCatching {
+                d.rawQuery(
+                    "SELECT rikishi_id, shikona_jp, shikona_kana, old_shikona_jp FROM rikishi_shikona_history",
+                    null
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        val rid = c.getInt(0)
+                        val bucket = kaimeiNamesByRid.getOrPut(rid) { ArrayList(3) }
+                        for (ci in 1..3) {
+                            if (!c.isNull(ci)) c.getString(ci)?.takeIf { it.isNotBlank() }?.let { bucket.add(it) }
+                        }
+                    }
+                }
+            }
 
             // 1. Official active stables first (reuse heyaListCache if already loaded!)
             val heyaList = LinkedHashSet<String>()
@@ -2292,6 +2412,7 @@ class SumoDatabase(private val context: Context) {
                     appendField(shikonaHist)
                     if (!shikonaHistSumodb.isNullOrBlank() && shikonaHistSumodb != shikonaHist) appendField(shikonaHistSumodb)
                     appendField(toshiyoriHist)
+                    kaimeiNamesByRid[id]?.forEach { appendField(it) }
 
                     val summary = RikishiSummary(
                         id = id,
@@ -2387,13 +2508,18 @@ class SumoDatabase(private val context: Context) {
                 }
             )
 
-            return RikishiSearchIndex(
+            val built = RikishiSearchIndex(
                 defaultSorted = defaultSorted,
                 makuuchiSorted = makuuchiSorted,
                 careerSorted = careerSorted,
                 yushoSorted = yushoSorted,
                 filterOptions = filterOpts
-            ).also { rikishiSearchIndexCache = it }
+            )
+            if (cacheGeneration.get() == genAtStart) {
+                searchFilterCache = filterOpts
+                rikishiSearchIndexCache = built
+            }
+            return built
         }
     }
 
