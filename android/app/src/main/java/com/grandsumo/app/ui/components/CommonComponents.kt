@@ -631,9 +631,9 @@ fun RankDeltaBadge(
     isDivisionDebut: Boolean = false,
     isRePromotion: Boolean = false
 ) {
-    // Crisp proportional 18dp badge: 新 (新昇段) / 再 (再昇段) take priority over generic ↑/↓ arrows
+    // Crisp proportional 18dp badge: 新 (新昇段) / 再 (再昇段) only on genuine major-tier jumps
     when {
-        isDivisionDebut || movement == "debut" -> Box(
+        isDivisionDebut -> Box(
             modifier = Modifier
                 .size(18.dp)
                 .clip(RoundedCornerShape(5.dp))

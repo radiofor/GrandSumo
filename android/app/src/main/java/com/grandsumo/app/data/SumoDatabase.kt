@@ -1045,6 +1045,9 @@ class SumoDatabase(private val context: Context) {
         // Self-compute career-high (紅枠), 新昇段 (新), and 再昇段 (再) from historical banzuke so JSA-synced
         // latest banzuke works immediately without waiting for SumoDB, and 再 works across all bashos.
         if (divisionCode in 1..6 && out.isNotEmpty()) {
+            val curCutoffs = if (divisionCode == 1 && out.any { it.rankName == "張出" }) {
+                computeHaridashiCutoffsFromRows(out)
+            } else null
             val histStats = HashMap<Int, Triple<Int?, Int?, Int?>>(out.size)
             d.rawQuery(
                 BANZUKE_HISTORY_STATS_SQL,
@@ -1061,8 +1064,9 @@ class SumoDatabase(private val context: Context) {
             for (i in out.indices) {
                 val row = out[i]
                 if (isTsukedashiRank(row.rankName)) continue
-                val curTier = banzukeRankTier(row.divisionCode, row.rankValue, row.rankName)
-                val curNormRv = banzukeNormCareerRankValue(row.divisionCode, row.rankValue, row.rankName)
+                val curTier = resolveEffectiveRankTier(row.divisionCode, row.rankValue, row.rankName, curCutoffs)
+                if (curTier !in 1..10) continue
+                val curNormRv = resolveEffectiveNormCareerRankValue(row.divisionCode, row.rankValue, row.rankName, curTier)
                 val h = histStats[row.rikishiId]
                 val minPrevNormRv = h?.first
                 val minPrevTier = h?.second
@@ -1071,7 +1075,8 @@ class SumoDatabase(private val context: Context) {
                 val calcDebut = minPrevTier == null || curTier < minPrevTier
                 val finalNewHighest = row.isNewHighestRank || calcNewHighest
                 val finalDebut = row.isDivisionDebut || calcDebut
-                val finalRePromo = !finalDebut && lastPrevTier != null && lastPrevTier > curTier
+                // 横綱 (tier 1) can never be demoted, so 再昇段 only applies to tiers 2..10 on genuine upward tier jumps
+                val finalRePromo = !finalDebut && curTier > 1 && lastPrevTier != null && lastPrevTier > curTier
                 if (finalNewHighest != row.isNewHighestRank || finalDebut != row.isDivisionDebut || finalRePromo != row.isRePromotion) {
                     out[i] = row.copy(
                         isNewHighestRank = finalNewHighest,
@@ -1980,19 +1985,30 @@ class SumoDatabase(private val context: Context) {
         }
         // Enrich career-high, 新昇段, and 再昇段 in a single O(N) chronological pass (out is DESC)
         if (out.isNotEmpty()) {
+            val haridashiBashos = out.mapNotNull { r ->
+                if (r.divisionCode == 1 && r.rankName == "張出") r.bashoId else null
+            }.distinct()
+            val cutoffsByBasho = if (haridashiBashos.isNotEmpty()) {
+                loadHaridashiCutoffsForBashos(d, haridashiBashos)
+            } else emptyMap()
             var minPrevNormRv: Int? = null
             var minPrevTier: Int? = null
             var lastPrevTier: Int? = null
             for (i in out.indices.reversed()) {
                 val row = out[i]
-                val curTier = banzukeRankTier(row.divisionCode, row.rankValue, row.rankName)
-                val curNormRv = banzukeNormCareerRankValue(row.divisionCode, row.rankValue, row.rankName)
-                if (row.divisionCode in 1..6 && !isTsukedashiRank(row.rankName)) {
+                val curTier = resolveEffectiveRankTier(
+                    row.divisionCode,
+                    row.rankValue,
+                    row.rankName,
+                    cutoffsByBasho[row.bashoId]
+                )
+                val curNormRv = resolveEffectiveNormCareerRankValue(row.divisionCode, row.rankValue, row.rankName, curTier)
+                if (row.divisionCode in 1..6 && curTier in 1..10 && !isTsukedashiRank(row.rankName)) {
                     val calcNewHighest = minPrevNormRv == null || curNormRv < minPrevNormRv
                     val calcDebut = minPrevTier == null || curTier < minPrevTier
                     val finalNewHighest = row.isNewHighestRank || calcNewHighest
                     val finalDebut = row.isDivisionDebut || calcDebut
-                    val finalRePromo = !finalDebut && lastPrevTier != null && lastPrevTier > curTier
+                    val finalRePromo = !finalDebut && curTier > 1 && lastPrevTier != null && lastPrevTier > curTier
                     if (finalNewHighest != row.isNewHighestRank || finalDebut != row.isDivisionDebut || finalRePromo != row.isRePromotion) {
                         out[i] = row.copy(
                             isNewHighestRank = finalNewHighest,
@@ -2001,7 +2017,7 @@ class SumoDatabase(private val context: Context) {
                         )
                     }
                 }
-                if (row.divisionCode in 1..6 && curNormRv < 9999) {
+                if (row.divisionCode in 1..6 && curTier in 1..10 && curNormRv < 9999) {
                     if (minPrevNormRv == null || curNormRv < minPrevNormRv) minPrevNormRv = curNormRv
                     if (minPrevTier == null || curTier < minPrevTier) minPrevTier = curTier
                 }
@@ -2817,7 +2833,90 @@ class SumoDatabase(private val context: Context) {
 
         internal fun isTsukedashiRank(rankName: String): Boolean = rankName.contains("付出")
 
+        internal data class HaridashiCutoffs(
+            val ozMin: Int?,
+            val swMin: Int?,
+            val kmMin: Int?,
+            val kmMax: Int?
+        )
+
+        private fun computeHaridashiCutoffsFromRows(rows: List<BanzukeRow>): HaridashiCutoffs {
+            var ozMin: Int? = null
+            var swMin: Int? = null
+            var kmMin: Int? = null
+            var kmMax: Int? = null
+            for (r in rows) {
+                if (r.divisionCode != 1) continue
+                val rv = r.rankValue
+                val line = rv % 100
+                when (rv) {
+                    in 200..299 -> if (ozMin == null || line < ozMin) ozMin = line
+                    in 300..399 -> if (swMin == null || line < swMin) swMin = line
+                    in 400..499 -> {
+                        if (kmMin == null || line < kmMin) kmMin = line
+                        if (kmMax == null || line > kmMax) kmMax = line
+                    }
+                }
+            }
+            return HaridashiCutoffs(ozMin, swMin, kmMin, kmMax)
+        }
+
+        private fun loadHaridashiCutoffsForBashos(
+            d: SQLiteDatabase,
+            bashoIds: List<String>
+        ): Map<String, HaridashiCutoffs> {
+            if (bashoIds.isEmpty()) return emptyMap()
+            val placeholders = bashoIds.joinToString(",") { "?" }
+            val out = HashMap<String, HaridashiCutoffs>(bashoIds.size)
+            d.rawQuery(
+                """
+                SELECT
+                    basho_id,
+                    MIN(CASE WHEN rank_value BETWEEN 200 AND 299 THEN rank_value % 100 END),
+                    MIN(CASE WHEN rank_value BETWEEN 300 AND 399 THEN rank_value % 100 END),
+                    MIN(CASE WHEN rank_value BETWEEN 400 AND 499 THEN rank_value % 100 END),
+                    MAX(CASE WHEN rank_value BETWEEN 400 AND 499 THEN rank_value % 100 END)
+                FROM banzuke
+                WHERE division_code = 1 AND rank_value < 500 AND basho_id IN ($placeholders)
+                GROUP BY basho_id
+                """.trimIndent(),
+                bashoIds.toTypedArray()
+            ).use { c ->
+                while (c.moveToNext()) {
+                    out[c.getString(0)] = HaridashiCutoffs(
+                        ozMin = if (c.isNull(1)) null else c.getInt(1),
+                        swMin = if (c.isNull(2)) null else c.getInt(2),
+                        kmMin = if (c.isNull(3)) null else c.getInt(3),
+                        kmMax = if (c.isNull(4)) null else c.getInt(4)
+                    )
+                }
+            }
+            return out
+        }
+
+        internal fun resolveEffectiveRankTier(
+            divCode: Int,
+            rankValue: Int,
+            rankName: String,
+            cutoffs: HaridashiCutoffs?
+        ): Int {
+            if (rankName == "番付外" || rankValue >= 1200) return 12
+            if (divCode == 1 && rankName == "張出" && rankValue in 501..599 && cutoffs != null) {
+                val line = rankValue - 500
+                val yokoCeil = cutoffs.ozMin ?: cutoffs.swMin
+                return when {
+                    yokoCeil != null && line < yokoCeil -> 1
+                    cutoffs.swMin != null && line < cutoffs.swMin -> 2
+                    cutoffs.kmMin != null && line < cutoffs.kmMin -> 3
+                    cutoffs.kmMax != null && line <= cutoffs.kmMax + 2 -> 4
+                    else -> 5
+                }
+            }
+            return banzukeRankTier(divCode, rankValue, rankName)
+        }
+
         internal fun banzukeRankTier(divCode: Int, rankValue: Int, rankName: String): Int = when {
+            rankName == "番付外" || rankValue >= 1200 -> 12
             divCode == 1 && (rankValue < 200 || rankName.contains("横")) -> 1
             divCode == 1 && (rankValue < 300 || rankName.contains("大関")) -> 2
             divCode == 1 && (rankValue < 400 || rankName.contains("関脇")) -> 3
@@ -2828,8 +2927,19 @@ class SumoDatabase(private val context: Context) {
             else -> 12
         }
 
+        internal fun resolveEffectiveNormCareerRankValue(
+            divCode: Int,
+            rankValue: Int,
+            rankName: String,
+            effectiveTier: Int
+        ): Int = if (divCode == 1 && rankName == "張出" && effectiveTier in 1..4) {
+            effectiveTier * 100
+        } else {
+            banzukeNormCareerRankValue(divCode, rankValue, rankName)
+        }
+
         internal fun banzukeNormCareerRankValue(divCode: Int, rankValue: Int, rankName: String): Int = when {
-            divCode !in 1..6 -> 9999
+            divCode !in 1..6 || rankName == "番付外" || rankValue >= 1200 -> 9999
             rankName.contains("最下位格付出") -> when (divCode) {
                 3 -> 799
                 4 -> 899
@@ -2849,7 +2959,27 @@ class SumoDatabase(private val context: Context) {
                 SELECT
                     b.rikishi_id,
                     b.basho_id,
+                    b.division_code,
+                    b.rank_name,
+                    b.rank_value,
                     CASE
+                        WHEN b.rank_name = '番付外' OR b.rank_value >= 1200 THEN 12
+                        WHEN b.division_code = 1 AND b.rank_name = '張出' AND b.rank_value BETWEEN 501 AND 599 THEN
+                            COALESCE(
+                                (SELECT CASE
+                                    WHEN (b.rank_value - 500) < COALESCE(
+                                        MIN(CASE WHEN s.rank_value BETWEEN 200 AND 299 THEN s.rank_value % 100 END),
+                                        MIN(CASE WHEN s.rank_value BETWEEN 300 AND 399 THEN s.rank_value % 100 END)
+                                    ) THEN 1
+                                    WHEN (b.rank_value - 500) < MIN(CASE WHEN s.rank_value BETWEEN 300 AND 399 THEN s.rank_value % 100 END) THEN 2
+                                    WHEN (b.rank_value - 500) < MIN(CASE WHEN s.rank_value BETWEEN 400 AND 499 THEN s.rank_value % 100 END) THEN 3
+                                    WHEN (b.rank_value - 500) <= MAX(CASE WHEN s.rank_value BETWEEN 400 AND 499 THEN s.rank_value % 100 END) + 2 THEN 4
+                                    ELSE 5
+                                 END
+                                 FROM banzuke s
+                                 WHERE s.basho_id = b.basho_id AND s.division_code = 1 AND s.rank_value < 500),
+                                5
+                            )
                         WHEN b.division_code = 1 AND (b.rank_value < 200 OR b.rank_name LIKE '%横%') THEN 1
                         WHEN b.division_code = 1 AND (b.rank_value < 300 OR b.rank_name LIKE '%大関%') THEN 2
                         WHEN b.division_code = 1 AND (b.rank_value < 400 OR b.rank_name LIKE '%関脇%') THEN 3
@@ -2858,26 +2988,34 @@ class SumoDatabase(private val context: Context) {
                         WHEN b.division_code BETWEEN 2 AND 6 THEN b.division_code + 4
                         WHEN b.division_code = 7 THEN 11
                         ELSE 12
-                    END AS tier,
-                    CASE
-                        WHEN b.division_code > 6 OR b.rank_value IS NULL THEN 9999
-                        WHEN b.rank_name LIKE '%最下位格付出%' THEN
-                            CASE WHEN b.division_code = 3 THEN 799 WHEN b.division_code = 4 THEN 899 ELSE b.rank_value END
-                        WHEN b.rank_name LIKE '%付出%' AND b.division_code IN (3, 4) AND b.rank_value < (b.division_code + 4) * 100 THEN
-                            (b.division_code + 4) * 100 + (b.rank_value % 100)
-                        WHEN b.division_code = 1 AND b.rank_value < 500 THEN (b.rank_value / 100) * 100
-                        ELSE b.rank_value
-                    END AS norm_rv
+                    END AS tier
                 FROM banzuke b
                 JOIN cur ON cur.rikishi_id = b.rikishi_id
                 WHERE b.basho_id < ?
+            ),
+            hist_norm AS (
+                SELECT
+                    rikishi_id,
+                    basho_id,
+                    tier,
+                    CASE
+                        WHEN division_code > 6 OR rank_value IS NULL OR tier > 10 THEN 9999
+                        WHEN division_code = 1 AND rank_name = '張出' AND tier BETWEEN 1 AND 4 THEN tier * 100
+                        WHEN rank_name LIKE '%最下位格付出%' THEN
+                            CASE WHEN division_code = 3 THEN 799 WHEN division_code = 4 THEN 899 ELSE rank_value END
+                        WHEN rank_name LIKE '%付出%' AND division_code IN (3, 4) AND rank_value < (division_code + 4) * 100 THEN
+                            (division_code + 4) * 100 + (rank_value % 100)
+                        WHEN division_code = 1 AND rank_value < 500 THEN (rank_value / 100) * 100
+                        ELSE rank_value
+                    END AS norm_rv
+                FROM hist
             )
             SELECT
                 rikishi_id,
                 MIN(CASE WHEN tier <= 10 THEN norm_rv END) AS min_norm_rv,
                 MIN(CASE WHEN tier <= 10 THEN tier END) AS min_tier,
                 CAST(SUBSTR(MAX(basho_id || ':' || CASE WHEN tier < 10 THEN '0' || tier ELSE '' || tier END), 8) AS INTEGER) AS last_tier
-            FROM hist
+            FROM hist_norm
             GROUP BY rikishi_id
         """
 

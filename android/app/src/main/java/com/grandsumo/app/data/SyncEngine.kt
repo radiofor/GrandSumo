@@ -2783,6 +2783,7 @@ class SyncEngine(
                     SELECT
                         b.rikishi_id,
                         CASE
+                            WHEN b.rank_name = '番付外' OR b.rank_value >= 1200 THEN 12
                             WHEN b.division_code = 1 AND (b.rank_value < 200 OR b.rank_name LIKE '%横%') THEN 1
                             WHEN b.division_code = 1 AND (b.rank_value < 300 OR b.rank_name LIKE '%大関%') THEN 2
                             WHEN b.division_code = 1 AND (b.rank_value < 400 OR b.rank_name LIKE '%関脇%') THEN 3
@@ -2792,7 +2793,7 @@ class SyncEngine(
                             ELSE 12
                         END AS tier,
                         CASE
-                            WHEN b.division_code > 6 OR b.rank_value IS NULL THEN 9999
+                            WHEN b.division_code > 6 OR b.rank_value IS NULL OR b.rank_name = '番付外' OR b.rank_value >= 1200 THEN 9999
                             WHEN b.rank_name LIKE '%最下位格付出%' THEN
                                 CASE WHEN b.division_code = 3 THEN 799 WHEN b.division_code = 4 THEN 899 ELSE b.rank_value END
                             WHEN b.rank_name LIKE '%付出%' AND b.division_code IN (3, 4) AND b.rank_value < (b.division_code + 4) * 100 THEN
