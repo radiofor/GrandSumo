@@ -41,6 +41,7 @@ data class BanzukeRow(
     val hoshiStr: String?,
     val isNewHighestRank: Boolean,
     val isDivisionDebut: Boolean,
+    val isRePromotion: Boolean = false,
     val isRetiredAtBasho: Boolean,
     val awardMarks: String?,
     val prevRankJp: String?,
@@ -372,7 +373,8 @@ data class HeyaItem(
     val address: String?,
     val areaGroup: String?,
     val activeRikishiCount: Int,
-    val staffCount: Int
+    val staffCount: Int,
+    val sekitoriCount: Int = 0
 )
 
 @Immutable

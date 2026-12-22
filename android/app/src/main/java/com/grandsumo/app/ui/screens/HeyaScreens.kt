@@ -1,5 +1,6 @@
 package com.grandsumo.app.ui.screens
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -29,8 +30,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,6 +43,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.grandsumo.app.data.HeyaItem
 import com.grandsumo.app.data.HeyaStaffItem
 import com.grandsumo.app.data.SumoDatabase
 import com.grandsumo.app.ui.components.ChevronGlyph
@@ -53,6 +57,7 @@ import com.grandsumo.app.ui.components.TopBarActionButton
 import com.grandsumo.app.ui.components.extractBirthplaceFilterKey
 import com.grandsumo.app.ui.components.formatBirthDateJp
 import com.grandsumo.app.ui.components.parseJapaneseBashoId
+import com.grandsumo.app.ui.components.sumoOpaqueCrossfade
 import com.grandsumo.app.ui.theme.AdaptiveGridRow
 import com.grandsumo.app.ui.theme.LocalDataRevision
 import com.grandsumo.app.ui.theme.LocalSumoImage
@@ -60,6 +65,13 @@ import com.grandsumo.app.ui.theme.LocalSumoWindowLayout
 import com.grandsumo.app.ui.capture.captureViewport
 import com.grandsumo.app.ui.capture.rememberLazyCaptureTarget
 import com.grandsumo.app.ui.theme.SumoColors
+
+private val HEYA_SORT_MODES = listOf(
+    0 to "五十音順",
+    1 to "力士数順",
+    2 to "関取数順",
+    3 to "協会員順"
+)
 
 @Composable
 fun HeyaListScreen(
@@ -71,7 +83,7 @@ fun HeyaListScreen(
     val initialList = remember { db.peekAllHeya() }
     var list by remember { mutableStateOf(initialList) }
     var hasLoaded by remember { mutableStateOf(initialList.isNotEmpty()) }
-    val listState = rememberLazyListState()
+    var sortMode by rememberSaveable { mutableIntStateOf(0) }
 
     LaunchedEffect(dataRevision) {
         list = db.getAllHeya()
@@ -91,73 +103,165 @@ fun HeyaListScreen(
             onBack = onBack
         )
         Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-            Box(modifier = Modifier.fillMaxSize().widthIn(max = 1160.dp)) {
-                val heyaRows = remember(list, cols) { list.chunked(cols) }
-                val heyaListCaptureTarget = rememberLazyCaptureTarget(
-                    listState = listState,
-                    title = "相撲部屋一覧",
-                    itemCount = list.size,
-                    alwaysFull = true
-                )
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier.fillMaxSize().captureViewport(heyaListCaptureTarget),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+            Column(modifier = Modifier.fillMaxSize().widthIn(max = 1160.dp)) {
+                // Compact 4-way sort bar (五十音順 / 力士数順 / 関取数順 / 協会員順)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 10.dp, end = 10.dp, top = 7.dp, bottom = 5.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(SumoColors.TrayBg)
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    item(key = "heya_top", contentType = "spacer") { Spacer(Modifier.height(6.dp)) }
-                    if (hasLoaded && list.isEmpty()) {
-                        item(key = "heya_empty", contentType = "empty") {
-                            Box(Modifier.fillMaxWidth().padding(36.dp), contentAlignment = Alignment.Center) {
-                                Text("部屋データがありません", fontSize = 13.sp, color = SumoColors.MutedText)
-                            }
+                    HEYA_SORT_MODES.forEach { (mode, label) ->
+                        val active = sortMode == mode
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(30.dp)
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(if (active) SumoColors.GoldSoft else SumoColors.CardBg.copy(alpha = 0.85f))
+                                .border(
+                                    width = if (active) 1.dp else 0.5.dp,
+                                    color = if (active) SumoColors.Gold else Color.Transparent,
+                                    shape = RoundedCornerShape(7.dp)
+                                )
+                                .clickable { sortMode = mode }
+                                .padding(horizontal = 4.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = label,
+                                fontSize = 11.sp,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                color = if (active) SumoColors.AwardGold else SumoColors.Heading,
+                                maxLines = 1,
+                                softWrap = false
+                            )
                         }
                     }
-                    items(
-                        items = heyaRows,
-                        key = { row -> row.first().heyaId },
-                        contentType = { "heya_row_$cols" }
-                    ) { rowItems ->
-                        AdaptiveGridRow(
-                            rowItems = rowItems,
-                            columns = cols,
-                            horizontalSpacing = 8.dp,
-                            modifier = Modifier.padding(horizontal = 12.dp)
-                        ) { h, itemMod ->
-                            val location = h.address?.ifBlank { null } ?: h.areaGroup?.ifBlank { null }
-                            Row(
-                                modifier = itemMod
-                                    .defaultMinSize(minHeight = 64.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(SumoColors.CardBg)
-                                    .border(0.8.dp, SumoColors.TableBorder, RoundedCornerShape(12.dp))
-                                    .clickable { onOpenHeya(h.heyaId) }
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(h.name, fontSize = 15.5.sp, fontWeight = FontWeight.ExtraBold, color = SumoColors.Heading)
-                                    if (location != null) {
-                                        Text(location, fontSize = 11.sp, color = SumoColors.MutedText)
+                }
+
+                AnimatedContent(
+                    targetState = sortMode,
+                    transitionSpec = { sumoOpaqueCrossfade(180) },
+                    modifier = Modifier.weight(1f),
+                    label = "heyaSort"
+                ) { activeSort ->
+                    val sortedList = remember(list, activeSort) {
+                        when (activeSort) {
+                            1 -> list.sortedWith(
+                                compareByDescending<HeyaItem> { it.activeRikishiCount }
+                                    .thenByDescending { it.sekitoriCount }
+                                    .thenBy { it.heyaId }
+                            )
+                            2 -> list.sortedWith(
+                                compareByDescending<HeyaItem> { it.sekitoriCount }
+                                    .thenByDescending { it.activeRikishiCount }
+                                    .thenBy { it.heyaId }
+                            )
+                            3 -> list.sortedWith(
+                                compareByDescending<HeyaItem> { it.staffCount }
+                                    .thenByDescending { it.activeRikishiCount }
+                                    .thenBy { it.heyaId }
+                            )
+                            else -> list
+                        }
+                    }
+                    val pageListState = rememberLazyListState()
+                    val heyaRows = remember(sortedList, cols) { sortedList.chunked(cols) }
+                    val heyaListCaptureTarget = rememberLazyCaptureTarget(
+                        listState = pageListState,
+                        title = "相撲部屋一覧",
+                        itemCount = sortedList.size,
+                        alwaysFull = true
+                    )
+                    Box(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
+                        LazyColumn(
+                            state = pageListState,
+                            modifier = Modifier.fillMaxSize().captureViewport(heyaListCaptureTarget),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            item(key = "heya_top", contentType = "spacer") { Spacer(Modifier.height(2.dp)) }
+                            if (hasLoaded && sortedList.isEmpty()) {
+                                item(key = "heya_empty", contentType = "empty") {
+                                    Box(Modifier.fillMaxWidth().padding(36.dp), contentAlignment = Alignment.Center) {
+                                        Text("部屋データがありません", fontSize = 13.sp, color = SumoColors.MutedText)
                                     }
                                 }
-                                Column(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(7.dp))
-                                        .background(SumoColors.IndigoSoft)
-                                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                                    horizontalAlignment = Alignment.End,
-                                    verticalArrangement = Arrangement.spacedBy(1.dp)
-                                ) {
-                                    Text("力士 ${h.activeRikishiCount}名", fontSize = 11.sp, color = SumoColors.Indigo, fontWeight = FontWeight.Bold, softWrap = false)
-                                    Text("協会員 ${h.staffCount}名", fontSize = 10.sp, color = SumoColors.MutedText, softWrap = false)
+                            }
+                            items(
+                                items = heyaRows,
+                                key = { row -> row.first().heyaId },
+                                contentType = { "heya_row_$cols" }
+                            ) { rowItems ->
+                                AdaptiveGridRow(
+                                    rowItems = rowItems,
+                                    columns = cols,
+                                    horizontalSpacing = 8.dp,
+                                    modifier = Modifier.padding(horizontal = 12.dp)
+                                ) { h, itemMod ->
+                                    val location = h.address?.ifBlank { null } ?: h.areaGroup?.ifBlank { null }
+                                    Row(
+                                        modifier = itemMod
+                                            .defaultMinSize(minHeight = 64.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(SumoColors.CardBg)
+                                            .border(0.8.dp, SumoColors.TableBorder, RoundedCornerShape(12.dp))
+                                            .clickable { onOpenHeya(h.heyaId) }
+                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(h.name, fontSize = 15.5.sp, fontWeight = FontWeight.ExtraBold, color = SumoColors.Heading)
+                                                if (h.sekitoriCount > 0) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .clip(RoundedCornerShape(5.dp))
+                                                            .background(SumoColors.GoldSoft)
+                                                            .border(0.6.dp, SumoColors.Gold.copy(alpha = 0.7f), RoundedCornerShape(5.dp))
+                                                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                                                    ) {
+                                                        Text(
+                                                            "関取${h.sekitoriCount}",
+                                                            fontSize = 10.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = SumoColors.AwardGold,
+                                                            softWrap = false
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            if (location != null) {
+                                                Text(location, fontSize = 11.sp, color = SumoColors.MutedText)
+                                            }
+                                        }
+                                        Column(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(7.dp))
+                                                .background(SumoColors.IndigoSoft)
+                                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                                            horizontalAlignment = Alignment.End,
+                                            verticalArrangement = Arrangement.spacedBy(1.dp)
+                                        ) {
+                                            Text("力士 ${h.activeRikishiCount}名", fontSize = 11.sp, color = SumoColors.Indigo, fontWeight = FontWeight.Bold, softWrap = false)
+                                            Text("協会員 ${h.staffCount}名", fontSize = 10.sp, color = SumoColors.MutedText, softWrap = false)
+                                        }
+                                    }
                                 }
                             }
+                            item { Spacer(Modifier.height(24.dp)) }
                         }
+                        ScrollToTopFab(pageListState)
                     }
-                    item { Spacer(Modifier.height(24.dp)) }
                 }
-                ScrollToTopFab(listState)
             }
         }
     }

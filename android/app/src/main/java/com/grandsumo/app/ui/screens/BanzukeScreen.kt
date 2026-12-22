@@ -17,8 +17,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -56,6 +58,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grandsumo.app.data.BanzukePair
@@ -483,6 +486,27 @@ fun BanzukeScreen(
                                 .background(SumoColors.Retired).border(0.6.dp, SumoColors.TableBorder, RoundedCornerShape(3.dp))
                         )
                         Text("引退", fontSize = 11.sp, color = SumoColors.MutedText)
+                    }
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        RankDeltaBadge(movement = null, isDivisionDebut = true)
+                        Text("新昇段", fontSize = 11.sp, color = SumoColors.MutedText)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        RankDeltaBadge(movement = null, isRePromotion = true)
+                        Text("再昇段", fontSize = 11.sp, color = SumoColors.MutedText)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        RankDeltaBadge(movement = "up")
+                        Text("上昇", fontSize = 11.sp, color = SumoColors.MutedText)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        RankDeltaBadge(movement = "down")
+                        Text("降下", fontSize = 11.sp, color = SumoColors.MutedText)
                     }
                 }
                 FlowRow(
@@ -943,7 +967,7 @@ private fun ClickableMetaLine(
     extraParts: List<String>
 ) {
     val nav = LocalSumoNavigator.current
-    val heyaDisplay = formatHeyaName(heyaName)
+    val heyaDisplay = formatHeyaName(heyaName, withSuffix = false)
     val bpDisplay = formatBirthplace(shusshin)
     val bpKey = extractBirthplaceFilterKey(bpDisplay)
     val entries = buildList<Pair<String, (() -> Unit)?>> {
@@ -1079,6 +1103,14 @@ private fun ModernBanzukeCard(
         styleForRankTier(resolveSumoRankTier(divCode, pair.rankLabel))
     }
     val verticalRank = remember(pair.rankLabel) { formatVerticalRankBadge(pair.rankLabel) }
+    val hasAnyRecord = remember(pair) {
+        !pair.east?.recordRaw.isNullOrBlank() || !pair.west?.recordRaw.isNullOrBlank() ||
+            !pair.east?.awardMarks.isNullOrBlank() || !pair.west?.awardMarks.isNullOrBlank()
+    }
+    val hasAnyHoshi = remember(pair, showHoshi) {
+        showHoshi && (!pair.east?.hoshiStr.isNullOrBlank() || !pair.west?.hoshiStr.isNullOrBlank())
+    }
+    val spineHeight = if (hasAnyRecord) 82.dp else 74.dp
 
     Box(
         modifier = Modifier
@@ -1095,6 +1127,7 @@ private fun ModernBanzukeCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .height(IntrinsicSize.Max)
                 .padding(vertical = 7.dp, horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -1103,25 +1136,32 @@ private fun ModernBanzukeCard(
                 db = db,
                 r = pair.east,
                 rankStyle = rankStyle,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
                 isEast = true,
-                showHoshi = showHoshi,
+                hasAnyRecord = hasAnyRecord,
+                hasAnyHoshi = hasAnyHoshi,
                 onOpenRikishi = onOpenRikishi,
                 onOpenRikishiBasho = onOpenRikishiBasho
             )
 
             RankSpineBadge(
                 style = rankStyle,
-                verticalRank = verticalRank
+                verticalRank = verticalRank,
+                height = spineHeight
             )
 
             ModernBanzukeSideSlot(
                 db = db,
                 r = pair.west,
                 rankStyle = rankStyle,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
                 isEast = false,
-                showHoshi = showHoshi,
+                hasAnyRecord = hasAnyRecord,
+                hasAnyHoshi = hasAnyHoshi,
                 onOpenRikishi = onOpenRikishi,
                 onOpenRikishiBasho = onOpenRikishiBasho
             )
@@ -1136,12 +1176,14 @@ private fun ModernBanzukeSideSlot(
     rankStyle: RankTierStyle,
     modifier: Modifier,
     isEast: Boolean,
-    showHoshi: Boolean,
+    hasAnyRecord: Boolean,
+    hasAnyHoshi: Boolean,
     onOpenRikishi: (Int) -> Unit,
     onOpenRikishiBasho: (Int) -> Unit
 ) {
+    val mainRowHeight = if (hasAnyRecord) 82.dp else 74.dp
     if (r == null) {
-        Box(modifier.height(74.dp))
+        Box(modifier.heightIn(min = mainRowHeight + 6.dp))
         return
     }
     val bg = when {
@@ -1161,7 +1203,7 @@ private fun ModernBanzukeSideSlot(
         }
     }
     val nav = LocalSumoNavigator.current
-    val heyaLabel = remember(r.heyaNameAtBasho) { formatHeyaName(r.heyaNameAtBasho, withSuffix = true) }
+    val heyaLabel = remember(r.heyaNameAtBasho) { formatHeyaName(r.heyaNameAtBasho, withSuffix = false) }
     val birthplaceLabel = remember(r.shusshin, r.prefName) { formatBirthplace(r.shusshin ?: r.prefName) }
     val birthplaceKey = remember(birthplaceLabel) { extractBirthplaceFilterKey(birthplaceLabel) }
 
@@ -1170,13 +1212,13 @@ private fun ModernBanzukeSideSlot(
             .clip(BZ_SHAPE_9)
             .background(bg)
             .let { if (r.isNewHighestRank) it.border(1.3.dp, borderCol, BZ_SHAPE_9) else it }
-            .padding(horizontal = 3.dp, vertical = 2.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+            .padding(horizontal = 3.dp, vertical = 3.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 76.dp),
+                .height(mainRowHeight),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
@@ -1197,94 +1239,145 @@ private fun ModernBanzukeSideSlot(
                 )
             }
 
-            // Centered bold text block filling the full remaining column cleanly
+            // Fixed-height text slots so East and West names, records, heyas, and birthplaces align on exact baselines
             Column(
                 modifier = Modifier.weight(1f),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+                verticalArrangement = Arrangement.spacedBy(if (hasAnyRecord) 2.dp else 3.dp)
             ) {
                 Row(
                     modifier = Modifier
+                        .height(22.dp)
                         .clip(BZ_SHAPE_5)
                         .clickable { onOpenRikishi(r.rikishiId) },
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     val shortName = remember(r.shikona) { r.shikona.substringBefore(" ") }
                     Text(
                         text = shortName,
                         fontSize = when {
-                            shortName.length >= 6 -> 12.5.sp
-                            shortName.length == 5 -> 14.sp
-                            else -> 16.sp
+                            shortName.length >= 6 -> 11.5.sp
+                            shortName.length == 5 -> 13.sp
+                            else -> 15.5.sp
                         },
                         fontWeight = FontWeight.ExtraBold,
                         color = SumoColors.Heading,
-                        softWrap = false
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
-                    RankDeltaBadge(r.rankMovement)
+                    RankDeltaBadge(
+                        movement = r.rankMovement,
+                        isDivisionDebut = r.isDivisionDebut,
+                        isRePromotion = r.isRePromotion
+                    )
                 }
 
-                Row(
-                    modifier = Modifier
-                        .clip(BZ_SHAPE_5)
-                        .clickable { onOpenRikishiBasho(r.rikishiId) },
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                if (hasAnyRecord) {
                     val baseRec = remember(r.recordRaw) {
                         r.recordRaw?.replace(BZ_AWARD_STRIP_REGEX, "") ?: ""
                     }
-                    if (baseRec.isNotBlank()) {
-                        val isKachikoshi = (r.wins ?: 0) > (r.losses ?: 0)
-                        Text(
-                            baseRec,
-                            fontSize = 13.sp,
-                            fontWeight = if (isKachikoshi) FontWeight.ExtraBold else FontWeight.SemiBold,
-                            color = if (isKachikoshi) SumoColors.Indigo else SumoColors.MutedText,
-                            maxLines = 1
-                        )
-                    }
-                    if (!r.awardMarks.isNullOrBlank()) {
-                        Box(
-                            modifier = Modifier
-                                .clip(BZ_SHAPE_4)
-                                .background(SumoColors.GoldSoft)
-                                .border(0.6.dp, SumoColors.Gold, BZ_SHAPE_4)
-                                .padding(horizontal = 4.dp, vertical = 1.dp)
-                        ) {
-                            Text(r.awardMarks, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = SumoColors.AwardGold)
+                    Row(
+                        modifier = Modifier
+                            .height(19.dp)
+                            .let { m ->
+                                if (baseRec.isNotBlank() || !r.awardMarks.isNullOrBlank()) {
+                                    m.clip(BZ_SHAPE_5).clickable { onOpenRikishiBasho(r.rikishiId) }
+                                } else m
+                            },
+                        horizontalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (baseRec.isNotBlank()) {
+                            val isKachikoshi = (r.wins ?: 0) > (r.losses ?: 0)
+                            val awardLen = r.awardMarks?.length ?: 0
+                            Text(
+                                baseRec,
+                                fontSize = when {
+                                    awardLen >= 3 -> 10.5.sp
+                                    baseRec.length >= 8 || awardLen >= 2 -> 11.sp
+                                    else -> 12.5.sp
+                                },
+                                fontWeight = if (isKachikoshi) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                color = if (isKachikoshi) SumoColors.Indigo else SumoColors.MutedText,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                        if (!r.awardMarks.isNullOrBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .height(16.dp)
+                                    .clip(BZ_SHAPE_4)
+                                    .background(SumoColors.GoldSoft)
+                                    .border(0.6.dp, SumoColors.Gold, BZ_SHAPE_4)
+                                    .padding(horizontal = if (r.awardMarks.length >= 3) 2.5.dp else 3.5.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    r.awardMarks,
+                                    fontSize = if (r.awardMarks.length >= 3) 8.5.sp else 9.5.sp,
+                                    lineHeight = 11.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = SumoColors.AwardGold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
                         }
                     }
                 }
 
-                if (!heyaLabel.isNullOrBlank()) {
-                    Text(
-                        text = heyaLabel,
-                        fontSize = if (heyaLabel.length >= 7) 9.5.sp else 10.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = SumoColors.Link,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier
-                            .clip(BZ_SHAPE_4)
-                            .clickable { r.heyaNameAtBasho?.let { nav.openHeyaByName(it) } }
-                    )
+                Box(
+                    modifier = Modifier.height(15.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (!heyaLabel.isNullOrBlank()) {
+                        Text(
+                            text = heyaLabel,
+                            fontSize = if (heyaLabel.length >= 7) 9.5.sp else 10.5.sp,
+                            lineHeight = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = SumoColors.Link,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .clip(BZ_SHAPE_4)
+                                .clickable { r.heyaNameAtBasho?.let { nav.openHeyaByName(it) } }
+                        )
+                    }
                 }
 
-                if (!birthplaceLabel.isNullOrBlank()) {
-                    Text(
-                        text = birthplaceLabel,
-                        fontSize = 9.sp,
-                        lineHeight = 11.sp,
-                        letterSpacing = (-0.2).sp,
-                        color = SumoColors.MutedText,
-                        textAlign = TextAlign.Center,
-                        modifier = if (birthplaceKey != null) {
-                            Modifier
-                                .clip(BZ_SHAPE_4)
-                                .clickable { nav.openSearchFiltered(null, birthplaceKey, null, null) }
-                        } else Modifier
-                    )
+                Box(
+                    modifier = Modifier.height(14.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (!birthplaceLabel.isNullOrBlank()) {
+                        val bpFont = when {
+                            birthplaceLabel.length >= 13 -> 7.5.sp
+                            birthplaceLabel.length >= 11 -> 8.sp
+                            else -> 9.sp
+                        }
+                        val bpSpacing = if (birthplaceLabel.length >= 11) (-0.3).sp else (-0.2).sp
+                        Text(
+                            text = birthplaceLabel,
+                            fontSize = bpFont,
+                            lineHeight = 12.sp,
+                            letterSpacing = bpSpacing,
+                            color = SumoColors.MutedText,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = if (birthplaceKey != null) {
+                                Modifier
+                                    .clip(BZ_SHAPE_4)
+                                    .clickable { nav.openSearchFiltered(null, birthplaceKey, null, null) }
+                            } else Modifier
+                        )
+                    }
                 }
             }
 
@@ -1306,15 +1399,18 @@ private fun ModernBanzukeSideSlot(
             }
         }
 
-        if (showHoshi && !r.hoshiStr.isNullOrBlank()) {
+        if (hasAnyHoshi) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { onOpenRikishiBasho(r.rikishiId) }
+                    .height(12.dp)
+                    .let { m -> if (!r.hoshiStr.isNullOrBlank()) m.clickable { onOpenRikishiBasho(r.rikishiId) } else m }
                     .horizontalScroll(rememberScrollState()),
                 contentAlignment = Alignment.Center
             ) {
-                HoshiStrip(r.hoshiStr, glyphSize = 7.dp, gap = 1.dp)
+                if (!r.hoshiStr.isNullOrBlank()) {
+                    HoshiStrip(r.hoshiStr, glyphSize = 7.dp, gap = 1.dp)
+                }
             }
         }
     }

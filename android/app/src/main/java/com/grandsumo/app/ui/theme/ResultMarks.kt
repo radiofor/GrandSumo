@@ -38,7 +38,7 @@ private val STAR_UNIT_Y = FloatArray(10) { i ->
 }
 
 private fun isHoshiMark(ch: Char): Boolean = when (ch) {
-    '★', '○', '●', '□', '■', '休', '-', '—', '–', '△' -> true
+    '★', '☆', '○', '●', '□', '■', '休', '-', '—', '–', '△' -> true
     else -> false
 }
 
@@ -59,7 +59,7 @@ private class CachedGlyphGeom(
 private fun buildGlyphGeom(dim: Float, minStrokePx: Float, minStarStrokePx: Float): CachedGlyphGeom {
     val strokePx = (dim * 0.15f).coerceAtLeast(minStrokePx)
     val starStrokePx = (strokePx * 0.65f).coerceAtLeast(minStarStrokePx)
-    val outerR = (dim * 0.50f - starStrokePx * 0.5f).coerceAtLeast(1f)
+    val outerR = (dim * 0.56f - starStrokePx * 0.5f).coerceAtLeast(1f)
     val starPath = Path().apply {
         for (i in 0 until 10) {
             val x = outerR * STAR_UNIT_X[i]
@@ -99,7 +99,7 @@ private fun DrawScope.drawCachedGlyphAt(
 ) {
     val centre = Offset(cx, cy)
     when (mark) {
-        '★' -> translate(cx, cy) {
+        '★', '☆' -> translate(cx, cy) {
             drawPath(geom.starPath, color = KINBOSHI_FILL)
             drawPath(geom.starPath, color = KINBOSHI_STROKE, style = geom.starStrokeStyle)
         }

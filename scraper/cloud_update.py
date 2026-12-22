@@ -599,6 +599,74 @@ def update_banzuke_from_jsa(
                     (item["full_rank_name"], heya_id, heya_name, rid),
                 )
 
+    # Self-compute is_new_highest_rank & is_division_debut from historical banzuke so JSA-only
+    # cloud patches carry exact career-high red borders & 新 badges without waiting for SumoDB.
+    hist_prior: Dict[int, Tuple[Optional[int], Optional[int]]] = {}
+    for hr in conn.execute(
+        """
+        WITH cur AS (
+            SELECT rikishi_id FROM banzuke WHERE basho_id = ? AND division_code BETWEEN 1 AND 6
+        ),
+        hist AS (
+            SELECT
+                b.rikishi_id,
+                CASE
+                    WHEN b.division_code = 1 AND (b.rank_value < 200 OR b.rank_name LIKE '%横%') THEN 1
+                    WHEN b.division_code = 1 AND (b.rank_value < 300 OR b.rank_name LIKE '%大関%') THEN 2
+                    WHEN b.division_code = 1 AND (b.rank_value < 400 OR b.rank_name LIKE '%関脇%') THEN 3
+                    WHEN b.division_code = 1 AND (b.rank_value < 500 OR b.rank_name LIKE '%小結%') THEN 4
+                    WHEN b.division_code = 1 THEN 5
+                    WHEN b.division_code BETWEEN 2 AND 6 THEN b.division_code + 4
+                    ELSE 12
+                END AS tier,
+                CASE
+                    WHEN b.division_code > 6 OR b.rank_value IS NULL THEN 9999
+                    WHEN b.rank_name LIKE '%最下位格付出%' THEN
+                        CASE WHEN b.division_code = 3 THEN 799 WHEN b.division_code = 4 THEN 899 ELSE b.rank_value END
+                    WHEN b.rank_name LIKE '%付出%' AND b.division_code IN (3, 4) AND b.rank_value < (b.division_code + 4) * 100 THEN
+                        (b.division_code + 4) * 100 + (b.rank_value % 100)
+                    WHEN b.division_code = 1 AND b.rank_value < 500 THEN (b.rank_value / 100) * 100
+                    ELSE b.rank_value
+                END AS norm_rv
+            FROM banzuke b
+            JOIN cur ON cur.rikishi_id = b.rikishi_id
+            WHERE b.basho_id < ? AND b.division_code BETWEEN 1 AND 6
+        )
+        SELECT rikishi_id, MIN(norm_rv), MIN(tier) FROM hist GROUP BY rikishi_id
+        """,
+        (basho_id, basho_id),
+    ).fetchall():
+        hist_prior[int(hr[0])] = (hr[1], hr[2])
+
+    for br in conn.execute(
+        "SELECT rikishi_id, division_code, rank_value, rank_name FROM banzuke WHERE basho_id = ? AND division_code BETWEEN 1 AND 6",
+        (basho_id,),
+    ).fetchall():
+        rid, div_c, rv_raw, rname = int(br[0]), int(br[1]), br[2], str(br[3] or "")
+        if "付出" in rname or rv_raw is None:
+            continue
+        rv_i = int(rv_raw)
+        cur_norm = (rv_i // 100) * 100 if (div_c == 1 and rv_i < 500) else rv_i
+        if div_c == 1:
+            cur_tier = 1 if (rv_i < 200 or "横" in rname) else (2 if (rv_i < 300 or "大関" in rname) else (3 if (rv_i < 400 or "関脇" in rname) else (4 if (rv_i < 500 or "小結" in rname) else 5)))
+        else:
+            cur_tier = div_c + 4
+        min_rv, min_t = hist_prior.get(rid, (None, None))
+        is_new_hi = 1 if (min_rv is None or cur_norm < int(min_rv)) else 0
+        is_div_deb = 1 if (min_t is None or cur_tier < int(min_t)) else 0
+        if is_new_hi or is_div_deb:
+            conn.execute(
+                """
+                UPDATE banzuke
+                SET is_new_highest_rank = MAX(is_new_highest_rank, ?),
+                    is_division_debut = MAX(is_division_debut, ?)
+                WHERE basho_id = ? AND rikishi_id = ?
+                """,
+                (is_new_hi, is_div_deb, basho_id, rid),
+            )
+            if is_latest_basho and is_new_hi and rname:
+                conn.execute("UPDATE rikishi SET highest_rank = ? WHERE id = ?", (rname, rid))
+
     # Fetch official JSA Kaimei (改名力士一覧) for this basho
     km_count = 0
     try:
@@ -1088,15 +1156,196 @@ def update_torikumi_days(
     return total_upserted, touched_rids
 
 
+def _fetch_jsa_champions_and_sansho_for_basho(
+    conn: sqlite3.Connection,
+    bid: str,
+) -> Tuple[int, int]:
+    """Check JSA official (/ResultData/champions/ -> /ResultRikishiDataDaicho/champions/) first."""
+    y_cnt, s_cnt = 0, 0
+    html = ""
+    try:
+        live_html = http_get_text(f"{JSA_BASE}/ResultData/champions/", timeout=12, retries=2)
+        m_dt = re.search(r"<p[^>]*class=['\"]mdDate['\"][^>]*>(.*?)</p>", live_html, re.S | re.I)
+        live_bid = parse_jp_basho(strip_tags(m_dt.group(1))) if m_dt else None
+        if live_bid == bid:
+            html = live_html
+        else:
+            yr, mo = bid[:4], str(int(bid[4:6]))
+            html = http_post_form_text(
+                f"{JSA_BASE}/ResultRikishiDataDaicho/champions/",
+                {"year": yr, "basho_month": mo, "contents": "champions"},
+                timeout=12,
+                retries=2,
+            )
+    except Exception as e:
+        print(f"[CloudUpdate] Warning: JSA champions fetch skipped for {bid}: {e}", flush=True)
+        return 0, 0
+
+    if not html or "決定次第、掲載致します" in html:
+        return 0, 0
+
+    div_name_map = {
+        "幕内優勝": 1, "十両優勝": 2, "幕下優勝": 3,
+        "三段目優勝": 4, "序二段優勝": 5, "序ノ口優勝": 6,
+    }
+    sansho_set = {"殊勲賞", "敢闘賞", "技能賞"}
+    nsk_map: Dict[int, Tuple[int, Optional[int], Optional[str], str, Optional[str]]] = {}
+    name_map: Dict[str, Tuple[int, Optional[int], Optional[str], str, Optional[str]]] = {}
+    for r in conn.execute(
+        """
+        SELECT b.rikishi_id, b.side, COALESCE(b.rank_short_jp, b.rank_name), b.shikona,
+               b.award_marks, r.nsk_id, r.sumodb_id
+        FROM banzuke b
+        LEFT JOIN rikishi r ON r.id = b.rikishi_id
+        WHERE b.basho_id = ? AND b.division_code BETWEEN 1 AND 6
+        """,
+        (bid,),
+    ).fetchall():
+        rid, side, rs, sh, aw, nsk, sdb = int(r[0]), str(r[1] or ""), str(r[2] or ""), str(r[3] or ""), r[4], r[5], r[6]
+        rank_disp = (f"東{rs}" if side == "east" else f"西{rs}" if side == "west" else rs) or None
+        short_sh = sh.split(" ", 1)[0].strip()
+        tup = (rid, int(sdb) if sdb is not None else None, rank_disp, short_sh, aw)
+        if nsk is not None:
+            nsk_map[int(nsk)] = tup
+        if short_sh and short_sh not in name_map:
+            name_map[short_sh] = tup
+
+    yr_i, mo_i = int(bid[:4]), int(bid[4:6])
+    era_label = f"令和{yr_i - 2018}年{mo_i}月" if yr_i >= 2019 else f"平成{yr_i - 1988}年{mo_i}月"
+
+    yusho_rows = []
+    sansho_rows = []
+    for m in re.finditer(
+        r'<h3[^>]*class=["\'][^"\']*mdTtl6[^"\']*["\'][^>]*>(.*?)</h3>\s*<table[^>]*class=["\'][^"\']*mdTable3[^"\']*["\'][^>]*>(.*?)</table>',
+        html,
+        re.S | re.I,
+    ):
+        aw_name = strip_tags(m.group(1))
+        tbl = m.group(2)
+        m_th = re.search(r"<th[^>]*>(.*?)</th>", tbl, re.S | re.I)
+        if not m_th:
+            continue
+        th_html = m_th.group(1)
+        m_prof = re.search(r'href=["\']/ResultRikishiData/profile/(\d+)/?["\'][^>]*>(.*?)</a>', th_html, re.S | re.I)
+        nsk_id = int(m_prof.group(1)) if m_prof else None
+        shikona = strip_tags(m_prof.group(2)) if m_prof else strip_tags(th_html).split("（")[0].strip()
+        if not shikona:
+            continue
+        th_txt = strip_tags(th_html)
+        m_rec = re.search(r"[（(]([^）)]*勝[^）)]*)[）)]", th_txt)
+        rec_raw = clean_text(m_rec.group(1)) if m_rec else None
+        if aw_name in sansho_set:
+            sansho_rows.append((aw_name, nsk_id, shikona, rec_raw))
+        elif aw_name in div_name_map:
+            yusho_rows.append((div_name_map[aw_name], nsk_id, shikona, rec_raw))
+
+    if yusho_rows:
+        conn.execute("DELETE FROM all_time_yusho WHERE basho_id = ?", (bid,))
+        div_ord: Dict[int, int] = {}
+        for div_c, nsk_id, shikona, rec_raw in yusho_rows:
+            div_ord[div_c] = div_ord.get(div_c, 0) + 1
+            info = nsk_map.get(nsk_id) if nsk_id else None
+            if info is None:
+                info = name_map.get(shikona)
+            rid = info[0] if info else None
+            sdb_id = info[1] if info else None
+            rank_jp = info[2] if info else None
+            disp_sh = info[3] if info else shikona
+            has_po = 1 if conn.execute(
+                "SELECT 1 FROM torikumi WHERE basho_id = ? AND division_code = ? AND is_playoff = 1 LIMIT 1",
+                (bid, div_c),
+            ).fetchone() else 0
+            cnt_note = None
+            if rid is not None and div_c <= 2:
+                prev_c = conn.execute(
+                    "SELECT COUNT(*) FROM all_time_yusho WHERE rikishi_id = ? AND division_code = ? AND basho_id < ?",
+                    (rid, div_c, bid),
+                ).fetchone()[0]
+                cnt_note = f"{int(prev_c) + 1}回目"
+            conn.execute(
+                """
+                INSERT INTO all_time_yusho (
+                    basho_id, basho_label, division_code, division_name, sort_order,
+                    sumodb_id, rikishi_id, rank_jp, shikona, yusho_count_note, record_raw, has_playoff
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (bid, era_label, div_c, DIVISION_CODE_TO_NAME[div_c], div_ord[div_c], sdb_id, rid, rank_jp, disp_sh, cnt_note, rec_raw, has_po),
+            )
+            y_cnt += 1
+
+    if sansho_rows:
+        conn.execute("DELETE FROM all_time_sansho WHERE basho_id = ?", (bid,))
+        aw_ord: Dict[str, int] = {}
+        sansho_by_rid: Dict[int, Set[str]] = {}
+        for aw_name, nsk_id, shikona, _ in sansho_rows:
+            aw_ord[aw_name] = aw_ord.get(aw_name, 0) + 1
+            info = nsk_map.get(nsk_id) if nsk_id else None
+            if info is None:
+                info = name_map.get(shikona)
+            rid = info[0] if info else None
+            sdb_id = info[1] if info else None
+            rank_jp = info[2] if info else None
+            disp_sh = info[3] if info else shikona
+            cnt_note = None
+            if rid is not None:
+                prev_c = conn.execute(
+                    "SELECT COUNT(*) FROM all_time_sansho WHERE rikishi_id = ? AND award_name = ? AND basho_id < ?",
+                    (rid, aw_name, bid),
+                ).fetchone()[0]
+                cnt_note = f"{int(prev_c) + 1}回目"
+                ch = {"技能賞": "技", "殊勲賞": "殊", "敢闘賞": "敢"}[aw_name]
+                sansho_by_rid.setdefault(rid, set()).add(ch)
+            disp_txt = f"{(rank_jp + ' ') if rank_jp else ''}{disp_sh}{f' ({cnt_note})' if cnt_note else ''}"
+            conn.execute(
+                """
+                INSERT INTO all_time_sansho (
+                    basho_id, basho_label, award_name, sort_order,
+                    sumodb_id, rikishi_id, rank_jp, shikona, award_count_note, display_text
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (bid, era_label, aw_name, aw_ord[aw_name], sdb_id, rid, rank_jp, disp_sh, cnt_note, disp_txt),
+            )
+            s_cnt += 1
+
+        for rid, marks in sansho_by_rid.items():
+            cur_aw = conn.execute(
+                "SELECT award_marks FROM banzuke WHERE basho_id = ? AND rikishi_id = ?",
+                (bid, rid),
+            ).fetchone()
+            ex = str(cur_aw[0] or "") if cur_aw else ""
+            prefix = "".join(c for c in ex if c in "優同準")
+            suffix = "".join(c for c in "技殊敢" if c in marks or c in ex)
+            conn.execute(
+                "UPDATE banzuke SET award_marks = ? WHERE basho_id = ? AND rikishi_id = ?",
+                (prefix + suffix, bid, rid),
+            )
+
+    if y_cnt or s_cnt:
+        print(f"[CloudUpdate] JSA Official Champions/Sansho {bid}: yusho={y_cnt}, sansho={s_cnt}", flush=True)
+    return y_cnt, s_cnt
+
+
 def update_yusho_and_sansho_for_basho(
     conn: sqlite3.Connection,
     target_basho_ids: Set[str],
     sdb_to_rid: Dict[int, int],
 ) -> Tuple[int, int]:
-    """Fetch Yusho.aspx & Sansho.aspx and upsert rows for target basho(s)."""
+    """Check JSA official first (faster on Senshuraku), then SumoDB Yusho.aspx & Sansho.aspx."""
     y_count = 0
     s_count = 0
-    try:
+    jsa_yusho_done: Set[str] = set()
+    jsa_sansho_done: Set[str] = set()
+    for bid in sorted(target_basho_ids):
+        jy, js = _fetch_jsa_champions_and_sansho_for_basho(conn, bid)
+        y_count += jy
+        s_count += js
+        if jy > 0:
+            jsa_yusho_done.add(bid)
+        if js > 0:
+            jsa_sansho_done.add(bid)
+
+    if not (target_basho_ids <= jsa_yusho_done):
+      try:
         time.sleep(0.35)
         y_html = http_get_text(f"{SUMODB_BASE}/Yusho.aspx?l=j")
         m_yt = re.search(r"<table[^>]*class=['\"]yusho['\"][^>]*>(.*?)</table>", y_html, re.S | re.I)
@@ -1110,6 +1359,8 @@ def update_yusho_and_sansho_for_basho(
                 if not bm or bm.group(1) not in target_basho_ids:
                     continue
                 bid = bm.group(1)
+                if bid in jsa_yusho_done:
+                    continue
                 blabel = strip_tags(tds[0][1])
                 conn.execute("DELETE FROM all_time_yusho WHERE basho_id = ?", (bid,))
                 expanded: List[Tuple[str, str]] = []
@@ -1160,10 +1411,11 @@ def update_yusho_and_sansho_for_basho(
                             (bid, blabel, div_code, div_name, sort_order, sdb_id, rid, rank_jp, shikona, cnt_note, rec_txt, has_po),
                         )
                         y_count += 1
-    except Exception as e:
+      except Exception as e:
         print(f"[CloudUpdate] Warning: Yusho fetch skipped: {e}", flush=True)
 
-    try:
+    if not (target_basho_ids <= jsa_sansho_done):
+      try:
         time.sleep(0.35)
         s_html = http_get_text(f"{SUMODB_BASE}/Sansho.aspx?l=j")
         m_st = None
@@ -1182,6 +1434,8 @@ def update_yusho_and_sansho_for_basho(
                 if not bm or bm.group(1) not in target_basho_ids:
                     continue
                 bid = bm.group(1)
+                if bid in jsa_sansho_done:
+                    continue
                 blabel = strip_tags(tds[0][1])
                 conn.execute("DELETE FROM all_time_sansho WHERE basho_id = ?", (bid,))
                 for a_idx, award_name in enumerate(award_names):
@@ -1216,7 +1470,7 @@ def update_yusho_and_sansho_for_basho(
                             (bid, blabel, award_name, sort_order, sdb_id, rid, rank_jp, shikona, cnt_note, pt),
                         )
                         s_count += 1
-    except Exception as e:
+      except Exception as e:
         print(f"[CloudUpdate] Warning: Sansho fetch skipped: {e}", flush=True)
 
     print(f"[CloudUpdate] Yusho={y_count}, Sansho={s_count}", flush=True)

@@ -626,11 +626,48 @@ fun InfoKeyValueRow(key: String, value: String?, onClick: (() -> Unit)? = null) 
 }
 
 @Composable
-fun RankDeltaBadge(movement: String?) {
-    if (movement.isNullOrBlank()) return
-    // Crisp proportional vector badge (immune to tiny CJK font arrow rendering).
-    when (movement) {
-        "up" -> Box(
+fun RankDeltaBadge(
+    movement: String?,
+    isDivisionDebut: Boolean = false,
+    isRePromotion: Boolean = false
+) {
+    // Crisp proportional 18dp badge: 新 (新昇段) / 再 (再昇段) take priority over generic ↑/↓ arrows
+    when {
+        isDivisionDebut || movement == "debut" -> Box(
+            modifier = Modifier
+                .size(18.dp)
+                .clip(RoundedCornerShape(5.dp))
+                .background(SumoColors.Crimson),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                "新",
+                color = Color.White,
+                fontSize = 10.5.sp,
+                lineHeight = 11.sp,
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+        isRePromotion -> Box(
+            modifier = Modifier
+                .size(18.dp)
+                .clip(RoundedCornerShape(5.dp))
+                .background(SumoColors.IndigoMid),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                "再",
+                color = Color.White,
+                fontSize = 10.5.sp,
+                lineHeight = 11.sp,
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+        movement == "up" -> Box(
             modifier = Modifier
                 .size(18.dp)
                 .clip(RoundedCornerShape(5.dp))
@@ -639,7 +676,7 @@ fun RankDeltaBadge(movement: String?) {
         ) {
             ArrowIconGlyph(up = true, color = SumoColors.RankUp, size = 12.dp)
         }
-        "down" -> Box(
+        movement == "down" -> Box(
             modifier = Modifier
                 .size(18.dp)
                 .clip(RoundedCornerShape(5.dp))
@@ -647,15 +684,6 @@ fun RankDeltaBadge(movement: String?) {
             contentAlignment = Alignment.Center
         ) {
             ArrowIconGlyph(up = false, color = SumoColors.RankDown, size = 12.dp)
-        }
-        "debut" -> Box(
-            modifier = Modifier
-                .size(18.dp)
-                .clip(RoundedCornerShape(5.dp))
-                .background(SumoColors.IndigoSoft),
-            contentAlignment = Alignment.Center
-        ) {
-            Text("新", color = SumoColors.Link, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
         }
     }
 }

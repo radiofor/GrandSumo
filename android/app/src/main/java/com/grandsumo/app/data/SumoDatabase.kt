@@ -237,6 +237,8 @@ class SumoDatabase(private val context: Context) {
         latestTorikumiBashoCache = null
         hasPlayoffsCache.clear()
         availableDaysCache.clear()
+        allTimeYushoCache.clear()
+        allTimeSanshoCache = null
         synchronized(lruLock) {
             banzukeCache.clear()
             torikumiPageCache.clear()
@@ -1040,14 +1042,89 @@ class SumoDatabase(private val context: Context) {
                 )
             }
         }
+        // Self-compute career-high (紅枠), 新昇段 (新), and 再昇段 (再) from historical banzuke so JSA-synced
+        // latest banzuke works immediately without waiting for SumoDB, and 再 works across all bashos.
+        if (divisionCode in 1..6 && out.isNotEmpty()) {
+            val histStats = HashMap<Int, Triple<Int?, Int?, Int?>>(out.size)
+            d.rawQuery(
+                BANZUKE_HISTORY_STATS_SQL,
+                arrayOf(bashoId, divisionCode.toString(), bashoId)
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val rid = c.getInt(0)
+                    val minNormRv = if (c.isNull(1)) null else c.getInt(1)
+                    val minTier = if (c.isNull(2)) null else c.getInt(2)
+                    val lastTier = if (c.isNull(3)) null else c.getInt(3)
+                    histStats[rid] = Triple(minNormRv, minTier, lastTier)
+                }
+            }
+            for (i in out.indices) {
+                val row = out[i]
+                if (isTsukedashiRank(row.rankName)) continue
+                val curTier = banzukeRankTier(row.divisionCode, row.rankValue, row.rankName)
+                val curNormRv = banzukeNormCareerRankValue(row.divisionCode, row.rankValue, row.rankName)
+                val h = histStats[row.rikishiId]
+                val minPrevNormRv = h?.first
+                val minPrevTier = h?.second
+                val lastPrevTier = h?.third
+                val calcNewHighest = minPrevNormRv == null || curNormRv < minPrevNormRv
+                val calcDebut = minPrevTier == null || curTier < minPrevTier
+                val finalNewHighest = row.isNewHighestRank || calcNewHighest
+                val finalDebut = row.isDivisionDebut || calcDebut
+                val finalRePromo = !finalDebut && lastPrevTier != null && lastPrevTier > curTier
+                if (finalNewHighest != row.isNewHighestRank || finalDebut != row.isDivisionDebut || finalRePromo != row.isRePromotion) {
+                    out[i] = row.copy(
+                        isNewHighestRank = finalNewHighest,
+                        isDivisionDebut = finalDebut,
+                        isRePromotion = finalRePromo
+                    )
+                }
+            }
+        }
+        // Synthesize missing hoshi_str / wins / losses / 優・同・準 from torikumi on live/JSA-only bashos
+        if (divisionCode in 1..6 && bashoId >= "195801" && out.isNotEmpty()) {
+            val needHoshiOrWl = out.any { it.hoshiStr.isNullOrBlank() || it.wins == null }
+            val needYushoAward = out.none { it.awardMarks?.contains('優') == true }
+            if (needHoshiOrWl || needYushoAward) {
+                val synthesized = computeDivisionStatsFromTorikumi(d, bashoId, divisionCode, out)
+                if (synthesized != null) {
+                    for (i in out.indices) {
+                        val row = out[i]
+                        val s = synthesized[row.rikishiId] ?: continue
+                        val curDecided = countDecidedHoshiMarks(row.hoshiStr)
+                        val useHoshi = row.hoshiStr.isNullOrBlank() || s.decidedCount > curDecided
+                        val newHoshi = if (useHoshi && s.hoshiStr.isNotEmpty()) s.hoshiStr else row.hoshiStr
+                        val newWins = if (s.wins != null && (row.wins == null || s.decidedCount > curDecided)) s.wins else row.wins
+                        val newLosses = if (s.losses != null && (row.losses == null || s.decidedCount > curDecided)) s.losses else row.losses
+                        val newAbs = if (s.absences != null && (row.absences == null || s.decidedCount > curDecided)) s.absences else row.absences
+                        val newRec = if (s.recordRaw != null && (row.recordRaw.isNullOrBlank() || s.decidedCount > curDecided)) {
+                            s.recordRaw
+                        } else row.recordRaw
+                        val newAward = if (s.awardPrefix != null && row.awardMarks?.any { it in "優同準" } != true) {
+                            mergeAwardPrefix(row.awardMarks, s.awardPrefix)
+                        } else row.awardMarks
+                        if (newHoshi != row.hoshiStr || newWins != row.wins || newLosses != row.losses ||
+                            newAbs != row.absences || newRec != row.recordRaw || newAward != row.awardMarks
+                        ) {
+                            out[i] = row.copy(
+                                hoshiStr = newHoshi,
+                                wins = newWins,
+                                losses = newLosses,
+                                absences = newAbs,
+                                recordRaw = newRec,
+                                awardMarks = newAward
+                            )
+                        }
+                    }
+                }
+            }
+        }
         // Highlight Kinboshi days (Maegashira defeating Yokozuna in Makuuchi regulation bout) with '★' in hoshi_str
         if (divisionCode == 1 && out.isNotEmpty()) {
-            val yokozunaIds = out.filter { it.rankName.contains("横") || (it.rankShortJp?.contains("横") == true) }
+            val yokozunaIds = out.filter { banzukeRankTier(it.divisionCode, it.rankValue, it.rankName) == 1 }
                 .map { it.rikishiId }.toHashSet()
-            val maegashiraIds = out.filter {
-                val rk = it.rankShortJp ?: it.rankName
-                rk.contains("前") && !rk.contains("横") && !rk.contains("大") && !rk.contains("関") && !rk.contains("小")
-            }.map { it.rikishiId }.toHashSet()
+            val maegashiraIds = out.filter { banzukeRankTier(it.divisionCode, it.rankValue, it.rankName) == 5 }
+                .map { it.rikishiId }.toHashSet()
             if (yokozunaIds.isNotEmpty() && maegashiraIds.isNotEmpty()) {
                 val kinDaysByRid = HashMap<Int, MutableSet<Int>>()
                 d.rawQuery(
@@ -1083,28 +1160,6 @@ class SumoDatabase(private val context: Context) {
         }
         synchronized(lruLock) { banzukeCache[cacheKey] = out }
         out
-    }
-
-    /**
-     * Accurately overlays Kinboshi '★' onto the matching 1-based day index in a hoshi string,
-     * counting absence/draw tokens ('休', '預', '無', '痛') as 1 day while skipping the prefix
-     * char of 2-character foul markers ('反○', '反●').
-     */
-    private fun applyKinboshiToHoshiStr(hoshi: String, kinDays: Set<Int>): String {
-        if (kinDays.isEmpty() || hoshi.isEmpty()) return hoshi
-        var dayCounter = 0
-        val sb = StringBuilder(hoshi.length)
-        for (ch in hoshi) {
-            if (ch == '反') {
-                sb.append(ch)
-            } else if (ch in "○●□■★☆△-–休預無痛") {
-                dayCounter++
-                sb.append(if (dayCounter in kinDays && ch == '○') '★' else ch)
-            } else {
-                sb.append(ch)
-            }
-        }
-        return sb.toString()
     }
 
     suspend fun getBashoEvents(bashoId: String): BashoEvents = withContext(Dispatchers.IO) {
@@ -1689,6 +1744,14 @@ class SumoDatabase(private val context: Context) {
             }
             if (wrestlers.isEmpty()) return@withContext emptyList()
 
+            // Identify Yokozuna & Maegashira for Makuuchi Kinboshi ('★') highlight in 星取表
+            val yokozunaIds = if (divisionCode == 1) {
+                wrestlers.values.filter { it.rankVal < 200 || it.rankShort.contains("横") }.map { it.rid }.toHashSet()
+            } else emptySet()
+            val maegashiraIds = if (divisionCode == 1) {
+                wrestlers.values.filter { it.rankVal >= 500 }.map { it.rid }.toHashSet()
+            } else emptySet()
+
             // 2. Scan bouts for this basho up to `safeDay` (including cross-division bouts where one wrestler is in this division!)
             val marks = HashMap<Int, CharArray>()
             val winsMap = HashMap<Int, Int>()
@@ -1720,10 +1783,15 @@ class SumoDatabase(private val context: Context) {
                     val fusen = c.getInt(4) == 1
                     val wSide = c.getString(5)
 
-                    fun record(rid: Int) {
+                    fun record(rid: Int, oppId: Int) {
                         val arr = marks[rid] ?: return
                         if (winId == rid) {
-                            arr[bDay - 1] = if (fusen) '□' else '○'
+                            val isKinboshi = divisionCode == 1 && !fusen && rid in maegashiraIds && oppId in yokozunaIds
+                            arr[bDay - 1] = when {
+                                isKinboshi -> '★'
+                                fusen -> '□'
+                                else -> '○'
+                            }
                             winsMap[rid] = (winsMap[rid] ?: 0) + 1
                         } else if (winId != null) {
                             arr[bDay - 1] = if (fusen) '■' else '●'
@@ -1732,8 +1800,8 @@ class SumoDatabase(private val context: Context) {
                             arr[bDay - 1] = '△'
                         }
                     }
-                    record(eId)
-                    record(wId)
+                    record(eId, wId)
+                    record(wId, eId)
                 }
             }
 
@@ -1910,12 +1978,97 @@ class SumoDatabase(private val context: Context) {
                 )
             }
         }
+        // Enrich career-high, 新昇段, and 再昇段 in a single O(N) chronological pass (out is DESC)
+        if (out.isNotEmpty()) {
+            var minPrevNormRv: Int? = null
+            var minPrevTier: Int? = null
+            var lastPrevTier: Int? = null
+            for (i in out.indices.reversed()) {
+                val row = out[i]
+                val curTier = banzukeRankTier(row.divisionCode, row.rankValue, row.rankName)
+                val curNormRv = banzukeNormCareerRankValue(row.divisionCode, row.rankValue, row.rankName)
+                if (row.divisionCode in 1..6 && !isTsukedashiRank(row.rankName)) {
+                    val calcNewHighest = minPrevNormRv == null || curNormRv < minPrevNormRv
+                    val calcDebut = minPrevTier == null || curTier < minPrevTier
+                    val finalNewHighest = row.isNewHighestRank || calcNewHighest
+                    val finalDebut = row.isDivisionDebut || calcDebut
+                    val finalRePromo = !finalDebut && lastPrevTier != null && lastPrevTier > curTier
+                    if (finalNewHighest != row.isNewHighestRank || finalDebut != row.isDivisionDebut || finalRePromo != row.isRePromotion) {
+                        out[i] = row.copy(
+                            isNewHighestRank = finalNewHighest,
+                            isDivisionDebut = finalDebut,
+                            isRePromotion = finalRePromo
+                        )
+                    }
+                }
+                if (row.divisionCode in 1..6 && curNormRv < 9999) {
+                    if (minPrevNormRv == null || curNormRv < minPrevNormRv) minPrevNormRv = curNormRv
+                    if (minPrevTier == null || curTier < minPrevTier) minPrevTier = curTier
+                }
+                lastPrevTier = curTier
+            }
+        }
+        // Synthesize missing hoshi_str / wins / losses for live JSA bashos from torikumi
+        val missingHoshiIndices = out.indices.filter { idx ->
+            val r = out[idx]
+            r.divisionCode in 1..6 && r.bashoId >= "195801" && (r.hoshiStr.isNullOrBlank() || r.wins == null)
+        }
+        if (missingHoshiIndices.isNotEmpty()) {
+            val ridStr = rikishiId.toString()
+            for (idx in missingHoshiIndices) {
+                val r = out[idx]
+                val maxDay = d.rawQuery(
+                    "SELECT MAX(day) FROM torikumi WHERE basho_id = ? AND is_playoff = 0 AND winner_side IS NOT NULL AND winner_side != '' AND winner_side != 'none'",
+                    arrayOf(r.bashoId)
+                ).use { c -> if (c.moveToFirst() && !c.isNull(0)) c.getInt(0).coerceIn(0, 15) else 0 }
+                if (maxDay <= 0) continue
+                val arr = CharArray(maxDay) { '-' }
+                var w = 0
+                var l = 0
+                var undecidedOnMax = false
+                d.rawQuery(
+                    """
+                    SELECT day, winner_rikishi_id, is_fusensho, winner_side
+                    FROM torikumi
+                    WHERE basho_id = ? AND is_playoff = 0 AND day <= ?
+                      AND (east_rikishi_id = ? OR west_rikishi_id = ?)
+                    """,
+                    arrayOf(r.bashoId, maxDay.toString(), ridStr, ridStr)
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        val bDay = c.getInt(0)
+                        if (bDay !in 1..maxDay) continue
+                        val winId = if (c.isNull(1)) null else c.getInt(1)
+                        val fusen = c.getInt(2) == 1
+                        val wSide = c.getString(3)
+                        if (winId == rikishiId) {
+                            arr[bDay - 1] = if (fusen) '□' else '○'
+                            w++
+                        } else if (winId != null) {
+                            arr[bDay - 1] = if (fusen) '■' else '●'
+                            l++
+                        } else if (wSide == "draw") {
+                            arr[bDay - 1] = '△'
+                        } else if (bDay == maxDay) {
+                            undecidedOnMax = true
+                        }
+                    }
+                }
+                val effDays = if (undecidedOnMax) (maxDay - 1).coerceAtLeast(0) else maxDay
+                val abs = if (r.divisionCode <= 2) (effDays - w - l).coerceAtLeast(0) else 0
+                val rec = formatRecordRaw(w, l, abs, isFullBasho = (maxDay == 15 && !undecidedOnMax))
+                out[idx] = r.copy(
+                    hoshiStr = if (r.hoshiStr.isNullOrBlank()) String(arr) else r.hoshiStr,
+                    wins = r.wins ?: w,
+                    losses = r.losses ?: l,
+                    absences = r.absences ?: abs,
+                    recordRaw = r.recordRaw?.ifBlank { null } ?: rec
+                )
+            }
+        }
         // Patch Kinboshi ('★') onto Makuuchi Maegashira bashos via indexed east/west UNION ALL (<2ms vs 4,920ms!)
         val maegashiraBashos = out.filter {
-            it.divisionCode == 1 && !it.hoshiStr.isNullOrBlank() && run {
-                val rk = it.rankShortJp ?: it.rankName
-                rk.contains("前") && !rk.contains("横") && !rk.contains("大") && !rk.contains("関") && !rk.contains("小")
-            }
+            !it.hoshiStr.isNullOrBlank() && banzukeRankTier(it.divisionCode, it.rankValue, it.rankName) == 5
         }.map { it.bashoId }.toHashSet()
         if (maegashiraBashos.isNotEmpty()) {
             val ridStr = rikishiId.toString()
@@ -2244,6 +2397,489 @@ class SumoDatabase(private val context: Context) {
 
     companion object {
         const val REQUIRED_DB_SCHEMA_VERSION = 1
+
+        /**
+         * Accurately overlays Kinboshi '★' onto the matching 1-based day index in a hoshi string,
+         * counting absence/draw tokens ('休', '預', '無', '痛') as 1 day while skipping the prefix
+         * char of 2-character foul markers ('反○', '反●').
+         */
+        internal fun applyKinboshiToHoshiStr(hoshi: String, kinDays: Set<Int>): String {
+            if (kinDays.isEmpty() || hoshi.isEmpty()) return hoshi
+            var dayCounter = 0
+            val sb = StringBuilder(hoshi.length)
+            for (ch in hoshi) {
+                if (ch == '反') {
+                    sb.append(ch)
+                } else if (ch in "○●□■★☆△-–休預無痛") {
+                    dayCounter++
+                    sb.append(if (dayCounter in kinDays && ch == '○') '★' else ch)
+                } else {
+                    sb.append(ch)
+                }
+            }
+            return sb.toString()
+        }
+
+        private fun countDecidedHoshiMarks(hoshi: String?): Int {
+            if (hoshi.isNullOrBlank()) return 0
+            var n = 0
+            for (ch in hoshi) {
+                if (ch in "○●□■★☆△") n++
+            }
+            return n
+        }
+
+        private fun formatRecordRaw(wins: Int, losses: Int, absences: Int, isFullBasho: Boolean): String? = when {
+            wins == 0 && losses == 0 && absences > 0 -> if (isFullBasho) "全休" else "${absences}休"
+            absences > 0 -> "${wins}勝${losses}敗${absences}休"
+            wins > 0 || losses > 0 -> "${wins}勝${losses}敗"
+            else -> null
+        }
+
+        private fun mergeAwardPrefix(existing: String?, prefix: String): String {
+            val sanshoOnly = existing?.filter { it !in "優同準" }?.trim().orEmpty()
+            return "$prefix$sanshoOnly"
+        }
+
+        private data class SynthesizedRowStats(
+            val hoshiStr: String,
+            val decidedCount: Int,
+            val wins: Int?,
+            val losses: Int?,
+            val absences: Int?,
+            val recordRaw: String?,
+            val awardPrefix: String?
+        )
+
+        private fun computeDivisionStatsFromTorikumi(
+            d: SQLiteDatabase,
+            bashoId: String,
+            divisionCode: Int,
+            rows: List<BanzukeRow>
+        ): Map<Int, SynthesizedRowStats>? {
+            var maxDecidedDay = 0
+            var distinctDecidedDays = 0
+            d.rawQuery(
+                """
+                SELECT MAX(day), COUNT(DISTINCT CASE WHEN division_code = 1 THEN day END) FROM torikumi
+                WHERE basho_id = ? AND is_playoff = 0
+                  AND winner_side IS NOT NULL AND winner_side != '' AND winner_side != 'none'
+                """,
+                arrayOf(bashoId)
+            ).use { c ->
+                if (c.moveToFirst()) {
+                    if (!c.isNull(0)) maxDecidedDay = c.getInt(0).coerceIn(0, 15)
+                    if (!c.isNull(1)) distinctDecidedDays = c.getInt(1)
+                }
+            }
+            if (maxDecidedDay <= 0) return null
+            val hasContiguousDays = distinctDecidedDays >= maxDecidedDay
+
+            val rids = rows.map { it.rikishiId }.toHashSet()
+            val marks = HashMap<Int, CharArray>(rids.size)
+            val winsMap = HashMap<Int, Int>(rids.size)
+            val lossesMap = HashMap<Int, Int>(rids.size)
+            val decidedMap = HashMap<Int, Int>(rids.size)
+            val undecidedOnMax = HashSet<Int>()
+            for (rid in rids) marks[rid] = CharArray(maxDecidedDay) { '-' }
+
+            var makuuchiDay15Decided = 0
+            var makuuchiDay15Undecided = 0
+            var divUndecidedReg = 0
+            var divPoDecided = 0
+            var divPoUndecided = 0
+            var divPoFinalWinner: Int? = null
+
+            d.rawQuery(
+                """
+                SELECT division_code, day, is_playoff, east_rikishi_id, west_rikishi_id,
+                       winner_rikishi_id, is_fusensho, winner_side
+                FROM torikumi
+                WHERE basho_id = ? AND (is_playoff = 1 OR day <= ?)
+                ORDER BY is_playoff ASC, day ASC, bout_order ASC
+                """,
+                arrayOf(bashoId, maxDecidedDay.toString())
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val bDiv = c.getInt(0)
+                    val bDay = c.getInt(1)
+                    val isPo = c.getInt(2) == 1
+                    val eId = c.getInt(3)
+                    val wId = c.getInt(4)
+                    val winId = if (c.isNull(5)) null else c.getInt(5)
+                    val fusen = c.getInt(6) == 1
+                    val wSide = c.getString(7)?.trim().orEmpty()
+                    val isDecided = winId != null || wSide == "draw"
+
+                    if (isPo) {
+                        if (bDiv == divisionCode) {
+                            if (isDecided) {
+                                divPoDecided++
+                                if (winId != null) divPoFinalWinner = winId
+                            } else {
+                                divPoUndecided++
+                            }
+                        }
+                        continue
+                    }
+
+                    if (bDiv == 1 && bDay == 15) {
+                        if (isDecided) makuuchiDay15Decided++ else makuuchiDay15Undecided++
+                    }
+                    if (bDiv == divisionCode && !isDecided) {
+                        divUndecidedReg++
+                    }
+                    if (bDay !in 1..maxDecidedDay) continue
+
+                    fun applySide(rid: Int) {
+                        val arr = marks[rid] ?: return
+                        if (winId == rid) {
+                            arr[bDay - 1] = if (fusen) '□' else '○'
+                            winsMap[rid] = (winsMap[rid] ?: 0) + 1
+                            decidedMap[rid] = (decidedMap[rid] ?: 0) + 1
+                        } else if (winId != null) {
+                            arr[bDay - 1] = if (fusen) '■' else '●'
+                            lossesMap[rid] = (lossesMap[rid] ?: 0) + 1
+                            decidedMap[rid] = (decidedMap[rid] ?: 0) + 1
+                        } else if (wSide == "draw") {
+                            arr[bDay - 1] = '△'
+                            decidedMap[rid] = (decidedMap[rid] ?: 0) + 1
+                        } else if (bDay == maxDecidedDay) {
+                            undecidedOnMax.add(rid)
+                        }
+                    }
+                    if (eId in rids) applySide(eId)
+                    if (wId in rids) applySide(wId)
+                }
+            }
+
+            val bashoFinished = hasContiguousDays && maxDecidedDay == 15 && makuuchiDay15Decided > 0 && makuuchiDay15Undecided == 0 && divUndecidedReg == 0
+            val awardPrefixByRid = HashMap<Int, String>()
+            if (bashoFinished) {
+                val maxW = rids.maxOfOrNull { winsMap[it] ?: 0 } ?: 0
+                if (maxW > 0) {
+                    val leaders = rids.filter { (winsMap[it] ?: 0) == maxW }
+                    if (leaders.size == 1) {
+                        awardPrefixByRid[leaders[0]] = "優"
+                        if (divisionCode == 1) {
+                            val secW = rids.map { winsMap[it] ?: 0 }.filter { it < maxW }.maxOrNull() ?: 0
+                            if (secW > 0) {
+                                for (rid in rids) {
+                                    if ((winsMap[rid] ?: 0) == secW) awardPrefixByRid[rid] = "準"
+                                }
+                            }
+                        }
+                    } else if (leaders.size > 1 && divPoDecided > 0 && divPoUndecided == 0 && divPoFinalWinner != null) {
+                        for (rid in leaders) {
+                            awardPrefixByRid[rid] = if (rid == divPoFinalWinner) "優" else "同"
+                        }
+                    }
+                }
+            }
+
+            val outMap = HashMap<Int, SynthesizedRowStats>(rids.size)
+            for (rid in rids) {
+                val w = winsMap[rid] ?: 0
+                val l = lossesMap[rid] ?: 0
+                val dec = decidedMap[rid] ?: 0
+                val effDays = if (rid in undecidedOnMax) (maxDecidedDay - 1).coerceAtLeast(0) else maxDecidedDay
+                val abs = if (!hasContiguousDays) null else when {
+                    divisionCode <= 2 -> (effDays - w - l).coerceAtLeast(0)
+                    bashoFinished -> (7 - w - l).coerceAtLeast(0)
+                    else -> 0
+                }
+                val rec = if (hasContiguousDays) formatRecordRaw(w, l, abs ?: 0, isFullBasho = bashoFinished) else null
+                outMap[rid] = SynthesizedRowStats(
+                    hoshiStr = String(marks[rid] ?: CharArray(0)),
+                    decidedCount = dec,
+                    wins = if (hasContiguousDays) w else null,
+                    losses = if (hasContiguousDays) l else null,
+                    absences = abs,
+                    recordRaw = rec,
+                    awardPrefix = awardPrefixByRid[rid]
+                )
+            }
+            return outMap
+        }
+
+        /**
+         * Persists self-computed hoshi_str, wins/losses/absences, record_raw, and post-Senshuraku
+         * 優/同/準 award_marks onto banzuke rows directly from torikumi (zero SumoDB dependency).
+         * Caller must already be inside an active writable SQLite transaction.
+         */
+        internal fun recomputeBanzukeFromTorikumi(d: SQLiteDatabase, bashoId: String) {
+            var maxDecidedDay = 0
+            var distinctDecidedDays = 0
+            d.rawQuery(
+                """
+                SELECT MAX(day), COUNT(DISTINCT CASE WHEN division_code = 1 THEN day END) FROM torikumi
+                WHERE basho_id = ? AND is_playoff = 0
+                  AND winner_side IS NOT NULL AND winner_side != '' AND winner_side != 'none'
+                """,
+                arrayOf(bashoId)
+            ).use { c ->
+                if (c.moveToFirst()) {
+                    if (!c.isNull(0)) maxDecidedDay = c.getInt(0).coerceIn(0, 15)
+                    if (!c.isNull(1)) distinctDecidedDays = c.getInt(1)
+                }
+            }
+            if (maxDecidedDay <= 0) return
+            val hasContiguousDays = distinctDecidedDays >= maxDecidedDay
+
+            data class BzMeta(val rid: Int, val div: Int, val existingHoshi: String?, val existingWins: Int?, val existingAward: String?)
+            val byRid = HashMap<Int, BzMeta>(700)
+            val ridsByDiv = Array(7) { ArrayList<Int>() }
+            d.rawQuery(
+                "SELECT rikishi_id, division_code, hoshi_str, wins, award_marks FROM banzuke WHERE basho_id = ? AND division_code BETWEEN 1 AND 6",
+                arrayOf(bashoId)
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val rid = c.getInt(0)
+                    val div = c.getInt(1)
+                    if (div !in 1..6) continue
+                    val meta = BzMeta(
+                        rid = rid,
+                        div = div,
+                        existingHoshi = if (c.isNull(2)) null else c.getString(2),
+                        existingWins = if (c.isNull(3)) null else c.getInt(3),
+                        existingAward = if (c.isNull(4)) null else c.getString(4)
+                    )
+                    byRid[rid] = meta
+                    ridsByDiv[div].add(rid)
+                }
+            }
+            if (byRid.isEmpty()) return
+
+            val marks = HashMap<Int, CharArray>(byRid.size)
+            val winsMap = HashMap<Int, Int>(byRid.size)
+            val lossesMap = HashMap<Int, Int>(byRid.size)
+            val decidedMap = HashMap<Int, Int>(byRid.size)
+            val undecidedOnMax = HashSet<Int>()
+            for (rid in byRid.keys) marks[rid] = CharArray(maxDecidedDay) { '-' }
+
+            var makuuchiDay15Decided = 0
+            var makuuchiDay15Undecided = 0
+            val divUndecidedReg = IntArray(7)
+            val divPoDecided = IntArray(7)
+            val divPoUndecided = IntArray(7)
+            val divPoFinalWinner = arrayOfNulls<Int>(7)
+
+            d.rawQuery(
+                """
+                SELECT division_code, day, is_playoff, east_rikishi_id, west_rikishi_id,
+                       winner_rikishi_id, is_fusensho, winner_side
+                FROM torikumi
+                WHERE basho_id = ? AND (is_playoff = 1 OR day <= ?)
+                ORDER BY is_playoff ASC, day ASC, bout_order ASC
+                """,
+                arrayOf(bashoId, maxDecidedDay.toString())
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val bDiv = c.getInt(0)
+                    val bDay = c.getInt(1)
+                    val isPo = c.getInt(2) == 1
+                    val eId = c.getInt(3)
+                    val wId = c.getInt(4)
+                    val winId = if (c.isNull(5)) null else c.getInt(5)
+                    val fusen = c.getInt(6) == 1
+                    val wSide = c.getString(7)?.trim().orEmpty()
+                    val isDecided = winId != null || wSide == "draw"
+
+                    if (isPo) {
+                        if (bDiv in 1..6) {
+                            if (isDecided) {
+                                divPoDecided[bDiv]++
+                                if (winId != null) divPoFinalWinner[bDiv] = winId
+                            } else {
+                                divPoUndecided[bDiv]++
+                            }
+                        }
+                        continue
+                    }
+
+                    if (bDiv == 1 && bDay == 15) {
+                        if (isDecided) makuuchiDay15Decided++ else makuuchiDay15Undecided++
+                    }
+                    if (bDiv in 1..6 && !isDecided) {
+                        divUndecidedReg[bDiv]++
+                    }
+                    if (bDay !in 1..maxDecidedDay) continue
+
+                    fun applySide(rid: Int) {
+                        val arr = marks[rid] ?: return
+                        if (winId == rid) {
+                            arr[bDay - 1] = if (fusen) '□' else '○'
+                            winsMap[rid] = (winsMap[rid] ?: 0) + 1
+                            decidedMap[rid] = (decidedMap[rid] ?: 0) + 1
+                        } else if (winId != null) {
+                            arr[bDay - 1] = if (fusen) '■' else '●'
+                            lossesMap[rid] = (lossesMap[rid] ?: 0) + 1
+                            decidedMap[rid] = (decidedMap[rid] ?: 0) + 1
+                        } else if (wSide == "draw") {
+                            arr[bDay - 1] = '△'
+                            decidedMap[rid] = (decidedMap[rid] ?: 0) + 1
+                        } else if (bDay == maxDecidedDay) {
+                            undecidedOnMax.add(rid)
+                        }
+                    }
+                    if (eId in byRid) applySide(eId)
+                    if (wId in byRid) applySide(wId)
+                }
+            }
+
+            val makuuchiFinished = hasContiguousDays && maxDecidedDay == 15 && makuuchiDay15Decided > 0 && makuuchiDay15Undecided == 0
+            val awardPrefixByRid = HashMap<Int, String>()
+            if (makuuchiFinished) {
+                for (div in 1..6) {
+                    if (divUndecidedReg[div] > 0) continue
+                    val divRids = ridsByDiv[div]
+                    if (divRids.isEmpty()) continue
+                    val maxW = divRids.maxOfOrNull { winsMap[it] ?: 0 } ?: 0
+                    if (maxW <= 0) continue
+                    val leaders = divRids.filter { (winsMap[it] ?: 0) == maxW }
+                    if (leaders.size == 1) {
+                        awardPrefixByRid[leaders[0]] = "優"
+                        if (div == 1) {
+                            val secW = divRids.map { winsMap[it] ?: 0 }.filter { it < maxW }.maxOrNull() ?: 0
+                            if (secW > 0) {
+                                for (rid in divRids) {
+                                    if ((winsMap[rid] ?: 0) == secW) awardPrefixByRid[rid] = "準"
+                                }
+                            }
+                        }
+                    } else if (leaders.size > 1 && divPoDecided[div] > 0 && divPoUndecided[div] == 0 && divPoFinalWinner[div] != null) {
+                        val champ = divPoFinalWinner[div]
+                        for (rid in leaders) {
+                            awardPrefixByRid[rid] = if (rid == champ) "優" else "同"
+                        }
+                    }
+                }
+            }
+
+            for ((rid, meta) in byRid) {
+                val w = winsMap[rid] ?: 0
+                val l = lossesMap[rid] ?: 0
+                val dec = decidedMap[rid] ?: 0
+                val effDays = if (rid in undecidedOnMax) (maxDecidedDay - 1).coerceAtLeast(0) else maxDecidedDay
+                val divFinished = makuuchiFinished && divUndecidedReg[meta.div] == 0
+                val abs = when {
+                    meta.div <= 2 -> (effDays - w - l).coerceAtLeast(0)
+                    divFinished -> (7 - w - l).coerceAtLeast(0)
+                    else -> 0
+                }
+                val newHoshi = String(marks[rid] ?: CharArray(0))
+                val existingDec = countDecidedHoshiMarks(meta.existingHoshi)
+                val shouldUpdateHoshi = meta.existingHoshi.isNullOrBlank() || dec > existingDec || (hasContiguousDays && (meta.existingWins == null || dec >= existingDec))
+                val prefix = awardPrefixByRid[rid]
+                val mergedAward = if (prefix != null) mergeAwardPrefix(meta.existingAward, prefix) else null
+
+                if (!hasContiguousDays) {
+                    if (shouldUpdateHoshi && newHoshi.isNotEmpty()) {
+                        d.execSQL(
+                            "UPDATE banzuke SET hoshi_str = ? WHERE basho_id = ? AND rikishi_id = ?",
+                            arrayOf<Any>(newHoshi, bashoId, rid)
+                        )
+                    }
+                    continue
+                }
+
+                if (shouldUpdateHoshi && mergedAward != null) {
+                    val rec = formatRecordRaw(w, l, abs, isFullBasho = divFinished)
+                    d.execSQL(
+                        """
+                        UPDATE banzuke
+                        SET wins = ?, losses = ?, absences = ?, hoshi_str = ?,
+                            record_raw = COALESCE(?, record_raw),
+                            award_marks = ?
+                        WHERE basho_id = ? AND rikishi_id = ?
+                        """.trimIndent(),
+                        arrayOf<Any?>(w, l, abs, newHoshi, rec, mergedAward, bashoId, rid)
+                    )
+                } else if (shouldUpdateHoshi) {
+                    val rec = formatRecordRaw(w, l, abs, isFullBasho = divFinished)
+                    d.execSQL(
+                        """
+                        UPDATE banzuke
+                        SET wins = ?, losses = ?, absences = ?, hoshi_str = ?,
+                            record_raw = COALESCE(?, record_raw)
+                        WHERE basho_id = ? AND rikishi_id = ?
+                        """.trimIndent(),
+                        arrayOf<Any?>(w, l, abs, newHoshi, rec, bashoId, rid)
+                    )
+                } else if (mergedAward != null && mergedAward != meta.existingAward) {
+                    d.execSQL(
+                        "UPDATE banzuke SET award_marks = ? WHERE basho_id = ? AND rikishi_id = ?",
+                        arrayOf<Any>(mergedAward, bashoId, rid)
+                    )
+                }
+            }
+        }
+
+        internal fun isTsukedashiRank(rankName: String): Boolean = rankName.contains("付出")
+
+        internal fun banzukeRankTier(divCode: Int, rankValue: Int, rankName: String): Int = when {
+            divCode == 1 && (rankValue < 200 || rankName.contains("横")) -> 1
+            divCode == 1 && (rankValue < 300 || rankName.contains("大関")) -> 2
+            divCode == 1 && (rankValue < 400 || rankName.contains("関脇")) -> 3
+            divCode == 1 && (rankValue < 500 || rankName.contains("小結")) -> 4
+            divCode == 1 -> 5
+            divCode in 2..6 -> divCode + 4
+            divCode == 7 -> 11
+            else -> 12
+        }
+
+        internal fun banzukeNormCareerRankValue(divCode: Int, rankValue: Int, rankName: String): Int = when {
+            divCode !in 1..6 -> 9999
+            rankName.contains("最下位格付出") -> when (divCode) {
+                3 -> 799
+                4 -> 899
+                else -> rankValue
+            }
+            rankName.contains("付出") && divCode in 3..4 && rankValue < (divCode + 4) * 100 ->
+                (divCode + 4) * 100 + (rankValue % 100)
+            divCode == 1 && rankValue < 500 -> (rankValue / 100) * 100
+            else -> rankValue
+        }
+
+        private const val BANZUKE_HISTORY_STATS_SQL = """
+            WITH cur AS (
+                SELECT rikishi_id FROM banzuke WHERE basho_id = ? AND division_code = ?
+            ),
+            hist AS (
+                SELECT
+                    b.rikishi_id,
+                    b.basho_id,
+                    CASE
+                        WHEN b.division_code = 1 AND (b.rank_value < 200 OR b.rank_name LIKE '%横%') THEN 1
+                        WHEN b.division_code = 1 AND (b.rank_value < 300 OR b.rank_name LIKE '%大関%') THEN 2
+                        WHEN b.division_code = 1 AND (b.rank_value < 400 OR b.rank_name LIKE '%関脇%') THEN 3
+                        WHEN b.division_code = 1 AND (b.rank_value < 500 OR b.rank_name LIKE '%小結%') THEN 4
+                        WHEN b.division_code = 1 THEN 5
+                        WHEN b.division_code BETWEEN 2 AND 6 THEN b.division_code + 4
+                        WHEN b.division_code = 7 THEN 11
+                        ELSE 12
+                    END AS tier,
+                    CASE
+                        WHEN b.division_code > 6 OR b.rank_value IS NULL THEN 9999
+                        WHEN b.rank_name LIKE '%最下位格付出%' THEN
+                            CASE WHEN b.division_code = 3 THEN 799 WHEN b.division_code = 4 THEN 899 ELSE b.rank_value END
+                        WHEN b.rank_name LIKE '%付出%' AND b.division_code IN (3, 4) AND b.rank_value < (b.division_code + 4) * 100 THEN
+                            (b.division_code + 4) * 100 + (b.rank_value % 100)
+                        WHEN b.division_code = 1 AND b.rank_value < 500 THEN (b.rank_value / 100) * 100
+                        ELSE b.rank_value
+                    END AS norm_rv
+                FROM banzuke b
+                JOIN cur ON cur.rikishi_id = b.rikishi_id
+                WHERE b.basho_id < ?
+            )
+            SELECT
+                rikishi_id,
+                MIN(CASE WHEN tier <= 10 THEN norm_rv END) AS min_norm_rv,
+                MIN(CASE WHEN tier <= 10 THEN tier END) AS min_tier,
+                CAST(SUBSTR(MAX(basho_id || ':' || CASE WHEN tier < 10 THEN '0' || tier ELSE '' || tier END), 8) AS INTEGER) AS last_tier
+            FROM hist
+            GROUP BY rikishi_id
+        """
 
         private val REQUIRED_CORE_TABLES = arrayOf(
             "basho", "rikishi", "banzuke", "torikumi",
@@ -2732,7 +3368,8 @@ class SumoDatabase(private val context: Context) {
             """
             SELECT h.heya_id, h.name, h.short_name, h.postal_code, h.address, h.area_group,
                    (SELECT COUNT(*) FROM heya_rikishi_roster r WHERE r.heya_id = h.heya_id) AS rk_cnt,
-                   (SELECT COUNT(*) FROM heya_staff s WHERE s.heya_id = h.heya_id) AS st_cnt
+                   (SELECT COUNT(*) FROM heya_staff s WHERE s.heya_id = h.heya_id) AS st_cnt,
+                   (SELECT COUNT(*) FROM heya_rikishi_roster r WHERE r.heya_id = h.heya_id AND r.division_code IN (1, 2)) AS sek_cnt
             FROM heya h
             ORDER BY h.display_order ASC, h.heya_id ASC
             """,
@@ -2748,7 +3385,8 @@ class SumoDatabase(private val context: Context) {
                         address = c.str("address"),
                         areaGroup = c.str("area_group"),
                         activeRikishiCount = c.getInt(6),
-                        staffCount = c.getInt(7)
+                        staffCount = c.getInt(7),
+                        sekitoriCount = c.getInt(8)
                     )
                 )
             }

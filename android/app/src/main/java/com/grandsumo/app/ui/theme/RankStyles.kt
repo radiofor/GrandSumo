@@ -528,7 +528,8 @@ private val SpineBadgeShape = RoundedCornerShape(8.dp)
 fun RankSpineBadge(
     style: RankTierStyle,
     verticalRank: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    height: Dp = 76.dp
 ) {
     val shape = SpineBadgeShape
     val maxLineLen = remember(verticalRank) {
@@ -554,7 +555,7 @@ fun RankSpineBadge(
     Box(
         modifier = modifier
             .width(36.dp)
-            .height(76.dp)
+            .height(height)
             .clip(shape)
             .background(style.spineBgBrush)
             .border(

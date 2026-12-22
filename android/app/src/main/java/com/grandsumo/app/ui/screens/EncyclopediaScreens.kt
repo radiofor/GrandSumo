@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.sp
 import com.grandsumo.app.data.AllTimeSanshoRow
 import com.grandsumo.app.data.AllTimeYushoRow
 import com.grandsumo.app.data.DivisionNames
+import com.grandsumo.app.data.KimariteItem
 import com.grandsumo.app.data.KimariteLeaderItem
 import com.grandsumo.app.data.KimariteRareItem
 import com.grandsumo.app.data.RekidaiItem
@@ -87,12 +88,23 @@ import com.grandsumo.app.ui.theme.SumoColors
 import com.grandsumo.app.ui.theme.SumoRankTier
 import com.grandsumo.app.ui.theme.resolveSumoRankTier
 import com.grandsumo.app.ui.theme.styleForRankTier
+import java.text.Collator
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 private val REKIDAI_MODE_TABS = listOf(0 to "公式 横綱・大関図鑑", 1 to "最高位別 全歴代力士")
 private val YUSHO_MAIN_TABS = listOf(0 to "歴代優勝", 1 to "歴代三賞")
+private val KIMARITE_SORT_MODES = listOf(
+    0 to "図鑑順",
+    1 to "頻度順",
+    2 to "希少順",
+    3 to "五十音順"
+)
+private val JP_COLLATOR: Collator by lazy {
+    Collator.getInstance(Locale.JAPANESE).apply { strength = Collator.SECONDARY }
+}
 
 @Composable
 fun KimariteListScreen(
@@ -105,6 +117,7 @@ fun KimariteListScreen(
     var all by remember { mutableStateOf(initialAll) }
     var hasLoaded by remember { mutableStateOf(initialAll.isNotEmpty()) }
     var selectedCat by rememberSaveable { mutableIntStateOf(-1) }
+    var sortMode by rememberSaveable { mutableIntStateOf(0) }
     var query by rememberSaveable { mutableStateOf("") }
 
     LaunchedEffect(dataRevision) {
@@ -147,17 +160,82 @@ fun KimariteListScreen(
             onSelect = { selectedCat = it }
         )
 
+        // Compact 4-way sort bar (図鑑順 / 頻度順 / 希少順 / 五十音順)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 10.dp, end = 10.dp, top = 2.dp, bottom = 4.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(SumoColors.TrayBg)
+                .padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            KIMARITE_SORT_MODES.forEach { (mode, label) ->
+                val active = sortMode == mode
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(30.dp)
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(if (active) SumoColors.GoldSoft else SumoColors.CardBg.copy(alpha = 0.85f))
+                        .border(
+                            width = if (active) 1.dp else 0.5.dp,
+                            color = if (active) SumoColors.Gold else Color.Transparent,
+                            shape = RoundedCornerShape(7.dp)
+                        )
+                        .clickable { sortMode = mode }
+                        .padding(horizontal = 4.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = label,
+                        fontSize = 11.sp,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                        color = if (active) SumoColors.AwardGold else SumoColors.Heading,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+        }
+
         AnimatedContent(
-            targetState = selectedCat,
+            targetState = selectedCat to sortMode,
             transitionSpec = { sumoOpaqueCrossfade(180) },
             modifier = Modifier.weight(1f),
             label = "kimariteCat"
-        ) { activeCat ->
-            val snapFiltered = remember(all, activeCat, query) {
+        ) { (activeCat, activeSort) ->
+            val snapFiltered = remember(all, activeCat, activeSort, query) {
                 val q = query.trim()
-                all.filter { k ->
+                val base = all.filter { k ->
                     (activeCat == -1 || k.categoryCode == activeCat) &&
                         (q.isEmpty() || k.name.contains(q, ignoreCase = true) || k.kana.contains(q, ignoreCase = true) || (k.romaji?.contains(q, ignoreCase = true) == true))
+                }
+                when (activeSort) {
+                    1 -> base.sortedWith(
+                        compareBy<KimariteItem>(
+                            { it.rankPosition == null },
+                            { it.rankPosition ?: Int.MAX_VALUE },
+                            { -(it.officialCount ?: -1) },
+                            { it.sekitorikunIdx }
+                        )
+                    )
+                    2 -> base.sortedWith(
+                        compareBy<KimariteItem>(
+                            { it.rankPosition == null },
+                            { -(it.rankPosition ?: Int.MIN_VALUE) },
+                            { it.officialCount ?: Int.MAX_VALUE },
+                            { it.sekitorikunIdx }
+                        )
+                    )
+                    3 -> base.sortedWith { a, b ->
+                        val cmp = synchronized(JP_COLLATOR) {
+                            JP_COLLATOR.compare(a.kana.ifBlank { a.name }, b.kana.ifBlank { b.name })
+                        }
+                        if (cmp != 0) cmp else a.sekitorikunIdx.compareTo(b.sekitorikunIdx)
+                    }
+                    else -> base
                 }
             }
             val pageListState = rememberLazyListState()

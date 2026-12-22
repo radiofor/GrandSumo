@@ -271,18 +271,7 @@ fun RikishiBashoScreen(
                     }
                 }
                 val hoshi = remember(rawHoshi, kinboshiDays) {
-                    if (kinboshiDays.isEmpty()) rawHoshi
-                    else buildString(rawHoshi.length) {
-                        var dayCounter = 0
-                        for (ch in rawHoshi) {
-                            if (ch in "○●□■★☆△-–") {
-                                dayCounter++
-                                append(if (dayCounter in kinboshiDays && ch == '○') '★' else ch)
-                            } else {
-                                append(ch)
-                            }
-                        }
-                    }
+                    SumoDatabase.applyKinboshiToHoshiStr(rawHoshi, kinboshiDays)
                 }
                 val rawHeya = pageBanzuke?.heyaNameAtBasho ?: profile?.heyaName
                 val heyaText = formatHeyaName(rawHeya)
@@ -329,7 +318,11 @@ fun RikishiBashoScreen(
                                     color = SumoColors.Gold,
                                     fontWeight = FontWeight.Bold
                                 )
-                                RankDeltaBadge(pageBanzuke?.rankMovement)
+                                RankDeltaBadge(
+                                    movement = pageBanzuke?.rankMovement,
+                                    isDivisionDebut = pageBanzuke?.isDivisionDebut == true,
+                                    isRePromotion = pageBanzuke?.isRePromotion == true
+                                )
                             }
                             Text(
                                 pageBanzuke?.shikona ?: displayName,

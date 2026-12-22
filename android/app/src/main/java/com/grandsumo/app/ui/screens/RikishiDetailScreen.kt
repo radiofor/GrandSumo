@@ -965,7 +965,11 @@ private fun ProfileBanzukeTab(
                             ) {
                                 Text(formatBashoIdJp(r.bashoId), fontSize = 11.5.sp, color = SumoColors.Link, fontWeight = FontWeight.Bold)
                                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    RankDeltaBadge(r.rankMovement)
+                                    RankDeltaBadge(
+                                        movement = r.rankMovement,
+                                        isDivisionDebut = r.isDivisionDebut,
+                                        isRePromotion = r.isRePromotion
+                                    )
                                     Text("番付", fontSize = 9.5.sp, color = SumoColors.MutedText)
                                 }
                             }
