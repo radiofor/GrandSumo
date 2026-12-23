@@ -30,6 +30,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -171,8 +172,8 @@ fun RikishiBashoScreen(
         ) {
             Row(
                 modifier = Modifier
-                    .fillMaxWidth()
                     .widthIn(max = 880.dp)
+                    .fillMaxWidth()
                     .padding(horizontal = 10.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
@@ -230,7 +231,7 @@ fun RikishiBashoScreen(
         AnimatedContent(
             targetState = displayedBashoId,
             transitionSpec = { sumoOpaqueCrossfade(185) },
-            modifier = Modifier.fillMaxSize().widthIn(max = 880.dp),
+            modifier = Modifier.widthIn(max = 880.dp).fillMaxSize(),
             label = "rikishiBasho"
         ) { activeBid ->
             if (activeBid.isBlank()) {
@@ -262,8 +263,10 @@ fun RikishiBashoScreen(
                 val computedDecided = remember(pageBouts) {
                     pageBouts.count { !it.isPlayoff && (it.didWin != null || it.myResultMark in "○●□■★☆△") }
                 }
-                val banzukeDecided = remember(pageBanzuke?.hoshiStr) {
-                    pageBanzuke?.hoshiStr?.count { it in "○●□■★☆△" } ?: 0
+                val banzukeDecided = remember(pageBanzuke) {
+                    val hoshiDec = pageBanzuke?.hoshiStr?.count { it in "○●□■★☆△" } ?: 0
+                    val wlDec = (pageBanzuke?.wins ?: 0) + (pageBanzuke?.losses ?: 0)
+                    maxOf(hoshiDec, wlDec)
                 }
                 val preferBoutStats = pageBoutsLoaded && computedDecided > banzukeDecided
                 val kinboshiDays = remember(pageBouts, pageBanzuke) {
@@ -370,7 +373,8 @@ fun RikishiBashoScreen(
                         }
                         Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             val recText = if (preferBoutStats) {
-                                "${computedWins}勝${computedLosses}敗"
+                                val abs = pageBanzuke?.absences ?: 0
+                                if (abs > 0) "${computedWins}勝${computedLosses}敗${abs}休" else "${computedWins}勝${computedLosses}敗"
                             } else {
                                 cleanRecordRaw(pageBanzuke?.recordRaw)?.ifBlank { null }
                                     ?: if (pageBoutsLoaded && pageBouts.isNotEmpty()) "${computedWins}勝${computedLosses}敗" else "—"
@@ -757,7 +761,14 @@ fun RikishiOpponentScreen(
     var boutsLoaded by remember(rikishiId, opponentId) { mutableStateOf(false) }
     var filterDiv by rememberSaveable(rikishiId, opponentId) { mutableStateOf<Int?>(null) }
     var oldestFirst by rememberSaveable(rikishiId, opponentId) { mutableStateOf(false) }
+    val kimMapRev by db.kimariteCacheVersion.collectAsState()
     val listState = rememberLazyListState()
+
+    LaunchedEffect(dataRevision, kimMapRev) {
+        if (db.peekKimariteIdxSync("寄り切り") == null) {
+            withContext(Dispatchers.IO) { db.resolveKimariteIdxSync("寄り切り") }
+        }
+    }
 
     LaunchedEffect(rikishiId, opponentId, dataRevision) {
         profileA = db.getRikishiProfile(rikishiId)
@@ -820,7 +831,7 @@ fun RikishiOpponentScreen(
             alwaysFull = true
         )
         Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-        Box(modifier = Modifier.fillMaxSize().widthIn(max = 880.dp)) {
+        Box(modifier = Modifier.widthIn(max = 880.dp).fillMaxSize()) {
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize().captureViewport(h2hCaptureTarget),
@@ -1165,7 +1176,9 @@ fun RikishiOpponentScreen(
                         val kim = b.kimariteName?.trim()?.ifBlank { null }
                         val isFusen = b.isFusensho || kim == "不戦"
                         val isDraw = b.winnerSide == "draw"
-                        val hasEncyclopedia = !isFusen && kim != null && db.peekKimariteIdxSync(kim) != null
+                        val hasEncyclopedia = remember(kim, isFusen, kimMapRev) {
+                            !isFusen && kim != null && db.peekKimariteIdxSync(kim) != null
+                        }
                         val dispText = when {
                             isFusen -> if (aWon || bWon) "不戦勝" else "不戦敗"
                             kim != null -> kim
@@ -1305,7 +1318,7 @@ fun RikishiKimariteBoutsScreen(
         )
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-        Column(modifier = Modifier.fillMaxSize().widthIn(max = 880.dp)) {
+        Column(modifier = Modifier.widthIn(max = 880.dp).fillMaxSize()) {
         SegmentedTabGrid(
             items = listOf(true to "勝ち取組", false to "負け取組"),
             selected = asWinner,

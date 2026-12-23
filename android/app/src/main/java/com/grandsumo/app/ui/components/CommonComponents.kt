@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -742,8 +743,8 @@ fun GrandSumoBottomBar(
     ) {
         Row(
             modifier = Modifier
-                .fillMaxWidth()
                 .widthIn(max = 680.dp)
+                .fillMaxWidth()
                 .padding(vertical = 6.dp, horizontal = 6.dp),
             horizontalArrangement = Arrangement.SpaceAround,
             verticalAlignment = Alignment.CenterVertically
@@ -849,15 +850,17 @@ fun GrandSumoNavigationRail(
     Row(
         modifier = Modifier
             .fillMaxHeight()
+            .background(SumoColors.Indigo)
+            .statusBarsPadding()
             .background(SumoColors.CardBg)
             .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Start))
+            .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Start))
     ) {
         Column(
             modifier = Modifier
                 .width(if (compactRail) 68.dp else 76.dp)
                 .fillMaxHeight()
-                .statusBarsPadding()
-                .navigationBarsPadding()
+                .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))
                 .padding(horizontal = 6.dp, vertical = if (compactRail) 6.dp else 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = if (compactRail) Arrangement.SpaceEvenly else Arrangement.spacedBy(8.dp)
@@ -1106,11 +1109,13 @@ fun formatIsoDateShortMd(iso: String?): String? {
  */
 fun formatBirthDateJp(raw: String?, iso: String?): String? {
     val cleanIso = iso?.trim()?.ifBlank { null }
-    if (cleanIso != null && isIsoDateLike(cleanIso)) {
+    if (cleanIso == "1899-01-01") return null
+    if (cleanIso != null && isIsoDateLike(cleanIso) && runCatching { LocalDate.parse(cleanIso) }.isSuccess) {
         return formatIsoDateJp(cleanIso)
     }
     val cleanRaw = raw?.trim()?.ifBlank { null } ?: return null
-    if (isIsoDateLike(cleanRaw)) {
+    if (cleanRaw == "明治32年1月1日" || cleanRaw == "1899-01-01") return null
+    if (isIsoDateLike(cleanRaw) && runCatching { LocalDate.parse(cleanRaw) }.isSuccess) {
         return formatIsoDateJp(cleanRaw)
     }
     if (cleanRaw.contains('年') && cleanRaw.any { it.isDigit() || it in "元一二三四五六七八九十" }) {
@@ -1327,7 +1332,10 @@ fun FullscreenLocalImageDialog(
 ) {
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
         Box(
             modifier = Modifier
@@ -1346,7 +1354,8 @@ fun FullscreenLocalImageDialog(
                     .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
                     .padding(horizontal = 12.dp, vertical = 56.dp),
                 contentScale = ContentScale.Fit,
-                maxDecodePx = 2048
+                maxDecodePx = 2048,
+                placeholderBackground = Color.Transparent
             )
             Row(
                 modifier = Modifier
@@ -1354,6 +1363,7 @@ fun FullscreenLocalImageDialog(
                     .align(Alignment.TopCenter)
                     .statusBarsPadding()
                     .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                    .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal))
                     .padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)

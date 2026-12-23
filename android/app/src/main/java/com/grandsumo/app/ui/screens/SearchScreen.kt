@@ -40,8 +40,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grandsumo.app.data.RikishiSummary
@@ -299,8 +302,8 @@ fun SearchScreen(
         ) {
             Column(
                 modifier = Modifier
-                    .fillMaxSize()
                     .widthIn(max = if (gridCols > 1) 1160.dp else 780.dp)
+                    .fillMaxSize()
             ) {
         Column(
             modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 5.dp),
@@ -859,37 +862,46 @@ fun RikishiSummaryRow(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        val cleanName = remember(r.shikona) { cleanShikonaDisplay(r.shikona) }
+        val cleanKana = remember(r.shikonaKana) { cleanShikonaDisplay(r.shikonaKana).ifBlank { null } }
         LocalSumoImage(
             db = db,
             localPath = r.thumbLocalPath ?: r.photoLocalPath ?: r.sumodbPhotoLocalPath,
-            contentDescription = r.shikona,
+            contentDescription = cleanName,
             modifier = Modifier
                 .width(48.dp)
                 .height(60.dp)
                 .clip(SUMMARY_SHAPE_8)
                 .border(0.6.dp, SumoColors.TableBorder, SUMMARY_SHAPE_8),
             alignment = Alignment.TopCenter,
-            placeholderText = r.shikona
+            placeholderText = cleanName,
+            maxDecodePx = 160
         )
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            // Row 1: Identity (Shikona + Kana wrapped naturally) + Key stat pill
+            // Row 1: Identity (Shikona + Kana combined into single AnnotatedString Text — avoids FlowRow intrinsic pass) + Key stat pill
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                FlowRow(
-                    modifier = Modifier.weight(1f).padding(end = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(1.dp),
-                    itemVerticalAlignment = Alignment.CenterVertically
-                ) {
-                    val cleanName = remember(r.shikona) { cleanShikonaDisplay(r.shikona) }
-                    Text(cleanName, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = SumoColors.Heading)
-                    if (!r.shikonaKana.isNullOrBlank()) {
-                        Text(r.shikonaKana, fontSize = 10.5.sp, color = SumoColors.MutedText)
+                val identityText = remember(cleanName, cleanKana) {
+                    buildAnnotatedString {
+                        withStyle(SpanStyle(fontSize = 15.sp, fontWeight = FontWeight.Bold, color = SumoColors.Heading)) {
+                            append(cleanName)
+                        }
+                        if (cleanKana != null) {
+                            append("  ")
+                            withStyle(SpanStyle(fontSize = 10.5.sp, color = SumoColors.MutedText)) {
+                                append(cleanKana)
+                            }
+                        }
                     }
                 }
+                Text(
+                    text = identityText,
+                    modifier = Modifier.weight(1f).padding(end = 6.dp),
+                    lineHeight = 19.sp
+                )
                 if (!statText.isNullOrBlank()) {
                     Box(
                         modifier = Modifier

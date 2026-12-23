@@ -4,6 +4,8 @@ import android.app.Application
 import android.content.ComponentCallbacks2
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.mutableStateListOf
+import com.grandsumo.app.data.BootstrapProgress
+import com.grandsumo.app.data.BootstrapStage
 import com.grandsumo.app.data.LiveRefreshResult
 import com.grandsumo.app.data.SumoDatabase
 import com.grandsumo.app.data.SyncEngine
@@ -12,6 +14,7 @@ import com.grandsumo.app.ui.theme.clearLocalBitmapCache
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -20,7 +23,18 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+
+@Immutable
+data class BootstrapUiState(
+    val progress: BootstrapProgress = BootstrapProgress(),
+    val isPaused: Boolean = false,
+    val errorMsg: String? = null,
+    val hasDbReady: Boolean = false,
+    val completed: Boolean = false
+)
 
 @Immutable
 data class SyncStatusToastData(
@@ -60,6 +74,13 @@ class GrandSumoApp : Application() {
     private val _syncState = MutableStateFlow(SyncUiState())
     val syncState: StateFlow<SyncUiState> = _syncState.asStateFlow()
 
+    private val _bootstrapState = MutableStateFlow(BootstrapUiState())
+    val bootstrapState: StateFlow<BootstrapUiState> = _bootstrapState.asStateFlow()
+    private val bootstrapGen = AtomicLong(0L)
+    private var bootstrapInitJob: Job? = null
+    private var bootstrapJob: Job? = null
+    private var bootstrapInitialized = false
+
     private val syncInFlight = AtomicBoolean(false)
     private val launchSyncTriggered = AtomicBoolean(false)
 
@@ -67,19 +88,30 @@ class GrandSumoApp : Application() {
         super.onCreate()
         database = SumoDatabase(applicationContext)
         syncEngine = SyncEngine(applicationContext, database)
-        _syncState.value = SyncUiState(lastSyncEpochMs = syncEngine.getLastSyncCompletedEpochMs())
+        // Load SharedPreferences off Main Thread so Application.onCreate() never blocks TTID on disk I/O
+        appScope.launch(Dispatchers.IO) {
+            val savedMs = runCatching { syncEngine.getLastSyncCompletedEpochMs() }.getOrDefault(0L)
+            if (savedMs > 0L) {
+                _syncState.update { st ->
+                    if (st.lastSyncEpochMs == 0L) st.copy(lastSyncEpochMs = savedMs) else st
+                }
+            }
+        }
+        // Pre-warm Home hero digest in parallel with the 3,759-file image directory walk (never block TTFD behind disk walk!)
+        if (database.hasAllInitialDataQuick()) {
+            appScope.launch(Dispatchers.IO) {
+                runCatching {
+                    val latest = database.getLatestBashoId()
+                    if (!latest.isNullOrBlank()) {
+                        database.getHomeBashoDigest(latest)
+                    }
+                }
+            }
+        }
         if (database.hasImagesReadyQuick()) {
             appScope.launch(Dispatchers.IO) {
                 if (database.refreshImageInventory(force = false) > 0) {
                     _imageReloadTick.update { it + 1 }
-                }
-                if (database.hasAllInitialDataQuick()) {
-                    runCatching {
-                        val latest = database.getLatestBashoId()
-                        if (!latest.isNullOrBlank()) {
-                            database.getHomeBashoDigest(latest)
-                        }
-                    }
                 }
             }
         }
@@ -113,7 +145,8 @@ class GrandSumoApp : Application() {
         if (liveTorikumiOnly && !alsoClearImages) {
             database.invalidateLiveTorikumiCaches(alsoInvalidateBashos = alsoInvalidateBashos)
         } else {
-            database.invalidateCaches(preserveImageInventory = !alsoClearImages)
+            // Always preserve existingImagesSet synchronously so portraits never flash blank while IO re-scans imagesDir
+            database.invalidateCaches(preserveImageInventory = true)
         }
         if (alsoClearImages) {
             clearLocalBitmapCache()
@@ -139,6 +172,12 @@ class GrandSumoApp : Application() {
 
     fun startUnifiedRefresh() {
         if (!syncInFlight.compareAndSet(false, true)) return
+        _syncState.update {
+            it.copy(
+                progress = SyncProgress(true, "最新データを確認中..."),
+                statusToast = null
+            )
+        }
         appScope.launch {
             runRefreshLocked(
                 forceLiveCheck = true,
@@ -156,6 +195,12 @@ class GrandSumoApp : Application() {
         if (!syncInFlight.compareAndSet(false, true)) {
             _syncState.first { !it.progress.busy }
             return
+        }
+        _syncState.update {
+            it.copy(
+                progress = SyncProgress(true, "最新データを確認中..."),
+                statusToast = null
+            )
         }
         runRefreshLocked(
             forceLiveCheck = true,
@@ -175,6 +220,9 @@ class GrandSumoApp : Application() {
         appScope.launch {
             delay(600L)
             if (!syncInFlight.compareAndSet(false, true)) return@launch
+            _syncState.update {
+                it.copy(progress = SyncProgress(true, "最新データを確認中..."))
+            }
             runRefreshLocked(
                 forceLiveCheck = false,
                 allowGitHubCooldown = false,
@@ -271,6 +319,174 @@ class GrandSumoApp : Application() {
         } finally {
             _syncState.update { it.copy(progress = SyncProgress()) }
             syncInFlight.set(false)
+        }
+    }
+
+    /** Resets process-scoped bootstrap state when DB/image validation later fails and re-acquisition is needed. */
+    fun resetBootstrapForReacquire() {
+        bootstrapGen.incrementAndGet()
+        bootstrapInitJob?.cancel()
+        bootstrapInitJob = null
+        bootstrapJob?.cancel()
+        bootstrapJob = null
+        bootstrapInitialized = false
+        _bootstrapState.value = BootstrapUiState()
+    }
+
+    /** Starts first-launch DB + images bootstrap inside appScope so Activity rotation never interrupts extraction. */
+    fun ensureBootstrapStarted() {
+        val cur = _bootstrapState.value
+        if (cur.completed || cur.isPaused || cur.errorMsg != null) return
+        if (bootstrapJob?.isActive == true || bootstrapInitJob?.isActive == true) return
+        val gen = bootstrapGen.incrementAndGet()
+        if (!bootstrapInitialized) {
+            bootstrapInitialized = true
+            bootstrapInitJob = appScope.launch {
+                val initial = withContext(Dispatchers.IO) { syncEngine.peekPartialBootstrapState() }
+                if (bootstrapGen.get() != gen) return@launch
+                _bootstrapState.value = BootstrapUiState(
+                    progress = BootstrapProgress(
+                        stage = BootstrapStage.Checking,
+                        message = if (initial.third) "画像パック情報を確認中..." else "最新のデータ情報を確認中...",
+                        fraction = if (initial.first > 0L && initial.second > 0L) {
+                            (initial.first.toFloat() / initial.second.toFloat()).coerceIn(0f, 0.99f)
+                        } else {
+                            null
+                        },
+                        downloadedBytes = initial.first,
+                        totalBytes = initial.second,
+                        resumedFromBytes = initial.first
+                    ),
+                    hasDbReady = initial.third
+                )
+                launchBootstrapJob(gen)
+            }
+        } else {
+            launchBootstrapJob(gen)
+        }
+    }
+
+    fun pauseBootstrap() {
+        val gen = bootstrapGen.incrementAndGet()
+        bootstrapInitJob?.cancel()
+        bootstrapInitJob = null
+        bootstrapJob?.cancel()
+        bootstrapJob = null
+        _bootstrapState.update { st ->
+            st.copy(
+                isPaused = true,
+                errorMsg = null,
+                progress = st.progress.copy(
+                    stage = BootstrapStage.Paused,
+                    message = "ダウンロードを一時停止しました",
+                    speedBytesPerSec = 0L
+                )
+            )
+        }
+        appScope.launch {
+            val (saved, total, hasDb) = withContext(Dispatchers.IO) { syncEngine.peekPartialBootstrapState() }
+            if (bootstrapGen.get() != gen) return@launch
+            _bootstrapState.update { st ->
+                val frac = if (total > 0L && saved > 0L) (saved.toFloat() / total.toFloat()).coerceIn(0f, 1f) else st.progress.fraction
+                st.copy(
+                    isPaused = true,
+                    errorMsg = null,
+                    hasDbReady = hasDb,
+                    progress = st.progress.copy(
+                        stage = BootstrapStage.Paused,
+                        message = "ダウンロードを一時停止しました",
+                        fraction = frac,
+                        downloadedBytes = saved.coerceAtLeast(st.progress.downloadedBytes),
+                        totalBytes = total.coerceAtLeast(st.progress.totalBytes),
+                        speedBytesPerSec = 0L
+                    )
+                )
+            }
+        }
+    }
+
+    fun resumeOrRetryBootstrap() {
+        if (_bootstrapState.value.completed) return
+        val gen = bootstrapGen.incrementAndGet()
+        bootstrapInitJob?.cancel()
+        bootstrapInitJob = null
+        bootstrapJob?.cancel()
+        bootstrapJob = null
+        bootstrapInitialized = true
+        _bootstrapState.update { it.copy(isPaused = false, errorMsg = null) }
+        launchBootstrapJob(gen)
+    }
+
+    private fun launchBootstrapJob(gen: Long) {
+        if (bootstrapGen.get() != gen || bootstrapJob?.isActive == true) return
+        bootstrapJob = appScope.launch {
+            if (bootstrapGen.get() != gen) return@launch
+            _bootstrapState.update { it.copy(isPaused = false, errorMsg = null) }
+            try {
+                val res = syncEngine.initializeAllInitialData { p ->
+                    if (bootstrapGen.get() != gen) return@initializeAllInitialData
+                    _bootstrapState.update { st ->
+                        if (bootstrapGen.get() != gen) return@update st
+                        val hasDb = when (p.stage) {
+                            BootstrapStage.DownloadingDb,
+                            BootstrapStage.VerifyingDb,
+                            BootstrapStage.ExtractingDb,
+                            BootstrapStage.ValidatingDb -> false
+                            BootstrapStage.DownloadingImages,
+                            BootstrapStage.VerifyingImages,
+                            BootstrapStage.ExtractingImages,
+                            BootstrapStage.Ready -> true
+                            else -> st.hasDbReady
+                        }
+                        st.copy(progress = p, hasDbReady = hasDb)
+                    }
+                }
+                if (bootstrapGen.get() != gen) return@launch
+                res.onSuccess {
+                    val ready = withContext(Dispatchers.IO) {
+                        database.isReady() && database.hasImagesReadyQuick()
+                    }
+                    if (bootstrapGen.get() != gen) return@launch
+                    if (ready) {
+                        notifyImagesUpdated()
+                        _bootstrapState.update { it.copy(completed = true, hasDbReady = true, errorMsg = null) }
+                    } else {
+                        _bootstrapState.update {
+                            it.copy(errorMsg = "データの完全性検証に失敗しました。再試行してください。")
+                        }
+                    }
+                }.onFailure { err ->
+                    if (err is CancellationException) throw err
+                    if (bootstrapGen.get() != gen) return@launch
+                    val (saved, total, hasDb) = withContext(Dispatchers.IO) { syncEngine.peekPartialBootstrapState() }
+                    if (bootstrapGen.get() != gen) return@launch
+                    _bootstrapState.update { st ->
+                        st.copy(
+                            hasDbReady = hasDb,
+                            progress = st.progress.copy(
+                                downloadedBytes = saved,
+                                totalBytes = total.coerceAtLeast(st.progress.totalBytes),
+                                speedBytesPerSec = 0L
+                            ),
+                            errorMsg = friendlyBootstrapError(err)
+                        )
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            }
+        }
+    }
+
+    private fun friendlyBootstrapError(err: Throwable): String {
+        val raw = err.message.orEmpty()
+        return when {
+            err is java.net.UnknownHostException || raw.contains("Unable to resolve host", ignoreCase = true) ->
+                "ネットワークに接続できません。Wi-Fiまたはモバイル通信を確認してください。"
+            err is java.net.SocketTimeoutException || raw.contains("timed out", ignoreCase = true) ->
+                "通信がタイムアウトしました。電波状況の良い場所で再試行してください。"
+            raw.isNotBlank() -> raw
+            else -> "データの初期化に失敗しました。再試行してください。"
         }
     }
 }

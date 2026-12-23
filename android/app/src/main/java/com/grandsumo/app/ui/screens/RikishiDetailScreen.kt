@@ -34,6 +34,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -51,9 +52,12 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
+import kotlin.math.roundToInt
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grandsumo.app.data.BanzukeRow
@@ -97,12 +101,199 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.text.Collator
+import java.time.LocalDate
+import java.time.Period
+import java.time.ZoneId
 import java.util.Locale
 
 private val TOKUIWAZA_SPLIT_REGEX = Regex("[・、,/／\\s　]+")
+private val WHITESPACE_SPLIT_REGEX = Regex("[\\s　]+")
+private val DEATH_AGE_REGEX = Regex("[（(]\\s*(\\d+)\\s*歳\\s*[）)]")
+private val JP_ERA_YMD_REGEX = Regex("(令和|平成|昭和|大正|明治)(元|\\d+)年(?:(\\d{1,2})月(?:(\\d{1,2})日)?)?")
+private val ISO_DATE_REGEX = Regex("(\\d{4})-(\\d{1,2})-(\\d{1,2})")
 private val H2H_SORT_TABS = listOf(0 to "対戦回数順", 1 to "最近対戦順", 2 to "勝ち数順", 3 to "名前順")
-private val BANZUKE_GUIDE_FRACS = floatArrayOf(0.04f, 0.25f, 0.54f, 0.72f, 0.90f)
+private val BANZUKE_GUIDE_FRACS = floatArrayOf(0.04f, 0.19f, 0.34f, 0.49f, 0.64f, 0.79f, 0.94f)
+private val BANZUKE_GUIDE_LABELS = listOf("横綱", "三役", "幕内", "十両", "幕下", "三段目", "序ノ口")
 private val WEIGHT_GUIDE_FRACS = floatArrayOf(0f, 0.5f, 1f)
+
+private data class ShikonaStageStats(
+    val stageNumber: Int,
+    val shikona: String,
+    val startBashoId: String,
+    val endBashoId: String,
+    val bashoCount: Int,
+    val wins: Int,
+    val losses: Int,
+    val absences: Int,
+    val hasStats: Boolean,
+    val highestRankLabel: String,
+    val yushoCount: Int
+) {
+    val recordSummary: String
+        get() = if (!hasStats) "—" else buildString {
+            append("${wins}勝${losses}敗")
+            if (absences > 0) append("${absences}休")
+        }
+    val periodLabel: String
+        get() = if (startBashoId == endBashoId) {
+            "${formatBashoIdJp(startBashoId)}（${bashoCount}場所）"
+        } else {
+            "${formatBashoIdJp(startBashoId)}〜${formatBashoIdJp(endBashoId)}（${bashoCount}場所）"
+        }
+}
+
+private fun normalizeStageGlyphVariants(name: String): String {
+    if (name.isEmpty()) return name
+    val sb = StringBuilder(name.length)
+    var i = 0
+    while (i < name.length) {
+        val cp = name.codePointAt(i)
+        when (cp) {
+            '﨑'.code -> sb.append('崎')
+            '濵'.code -> sb.append('濱')
+            '髙'.code -> sb.append('高')
+            0x20BB7 -> sb.append('吉')
+            else -> sb.appendCodePoint(cp)
+        }
+        i += Character.charCount(cp)
+    }
+    return sb.toString()
+}
+
+private fun extractBaseShikonaForStage(raw: String): String {
+    val cleaned = cleanShikonaDisplay(raw).trim()
+    if (cleaned.isEmpty()) return ""
+    return cleaned.split(WHITESPACE_SPLIT_REGEX).firstOrNull().orEmpty()
+}
+
+private fun buildShikonaStages(rowsDesc: List<BanzukeRow>): List<ShikonaStageStats> {
+    if (rowsDesc.isEmpty()) return emptyList()
+    val chrono = rowsDesc.asReversed()
+    data class Acc(
+        var displayShikona: String,
+        val normKey: String,
+        val startBashoId: String,
+        var endBashoId: String,
+        var bashoCount: Int = 0,
+        var wins: Int = 0,
+        var losses: Int = 0,
+        var absences: Int = 0,
+        var hasStats: Boolean = false,
+        var bestNorm: Int = Int.MAX_VALUE,
+        var bestTier: Int = Int.MAX_VALUE,
+        var bestRankLabel: String = "",
+        var yushoCount: Int = 0
+    )
+    val stages = ArrayList<Acc>(4)
+    for (row in chrono) {
+        val base = extractBaseShikonaForStage(row.shikona)
+        if (base.isEmpty()) continue
+        val key = normalizeStageGlyphVariants(base)
+        val cur = if (stages.isNotEmpty() && stages.last().normKey == key) {
+            stages.last().also { it.endBashoId = row.bashoId }
+        } else {
+            Acc(displayShikona = base, normKey = key, startBashoId = row.bashoId, endBashoId = row.bashoId).also {
+                stages.add(it)
+            }
+        }
+        cur.bashoCount++
+        if (row.wins != null || row.losses != null || row.absences != null) {
+            cur.hasStats = true
+            cur.wins += row.wins ?: 0
+            cur.losses += row.losses ?: 0
+            cur.absences += row.absences ?: 0
+        }
+        if (row.awardMarks?.contains("優") == true) cur.yushoCount++
+        val tier = SumoDatabase.banzukeRankTier(row.divisionCode, row.rankValue, row.rankName)
+        val norm = SumoDatabase.banzukeNormCareerRankValue(row.divisionCode, row.rankValue, row.rankName)
+        val label = row.rankName.ifBlank { row.fullRankName.removePrefix("東").removePrefix("西") }
+        if (tier < cur.bestTier || (tier == cur.bestTier && norm < cur.bestNorm)) {
+            cur.bestTier = tier
+            cur.bestNorm = norm
+            cur.bestRankLabel = label
+        }
+    }
+    return stages.mapIndexed { idx, a ->
+        ShikonaStageStats(
+            stageNumber = idx + 1,
+            shikona = a.displayShikona,
+            startBashoId = a.startBashoId,
+            endBashoId = a.endBashoId,
+            bashoCount = a.bashoCount,
+            wins = a.wins,
+            losses = a.losses,
+            absences = a.absences,
+            hasStats = a.hasStats,
+            highestRankLabel = a.bestRankLabel,
+            yushoCount = a.yushoCount
+        )
+    }
+}
+
+/**
+ * Computes the top-right age badge for a Rikishi profile.
+ * Returns Pair(label, isDeceased): e.g. ("66歳", false) for living, ("72歳没", true) or ("故人", true) for deceased.
+ */
+private fun computeRikishiAgeBadge(birthDate: String?, sumodbExtraFieldsJson: String?): Pair<String, Boolean>? {
+    val deathRaw = sumodbExtraFieldsJson?.let { raw ->
+        try { JSONObject(raw).optString("没年月日", "").trim().ifBlank { null } } catch (_: Exception) { null }
+    }
+    val dob = birthDate?.trim()?.takeIf { it.length == 10 && it != "1899-01-01" }?.let {
+        try { LocalDate.parse(it) } catch (_: Exception) { null }
+    }
+    if (deathRaw != null) {
+        DEATH_AGE_REGEX.find(deathRaw)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { age ->
+            if (age in 10..120) return "${age}歳没" to true
+        }
+        if (dob != null) {
+            ISO_DATE_REGEX.find(deathRaw)?.let { m ->
+                val y = m.groupValues[1].toIntOrNull()
+                val mo = m.groupValues[2].toIntOrNull()
+                val dy = m.groupValues[3].toIntOrNull()
+                if (y != null && mo != null && dy != null) {
+                    val dod = try { LocalDate.of(y, mo, dy) } catch (_: Exception) { null }
+                    if (dod != null) {
+                        val age = Period.between(dob, dod).years
+                        if (age in 10..120) return "${age}歳没" to true
+                    }
+                }
+            }
+            JP_ERA_YMD_REGEX.find(deathRaw)?.let { m ->
+                val era = m.groupValues[1]
+                val num = if (m.groupValues[2] == "元") 1 else m.groupValues[2].toIntOrNull()
+                val baseYear = when (era) {
+                    "令和" -> 2018
+                    "平成" -> 1988
+                    "昭和" -> 1925
+                    "大正" -> 1911
+                    "明治" -> 1867
+                    else -> null
+                }
+                if (num != null && baseYear != null) {
+                    val deathYear = baseYear + num
+                    val deathMo = m.groupValues.getOrNull(3)?.toIntOrNull()
+                    val deathDay = m.groupValues.getOrNull(4)?.toIntOrNull()
+                    val age = when {
+                        deathMo != null && deathDay != null -> {
+                            val dod = try { LocalDate.of(deathYear, deathMo, deathDay) } catch (_: Exception) { null }
+                            dod?.let { Period.between(dob, it).years }
+                        }
+                        deathMo != null -> (deathYear - dob.year) - if (deathMo < dob.monthValue) 1 else 0
+                        else -> deathYear - dob.year
+                    }
+                    if (age != null && age in 10..120) return "${age}歳没" to true
+                }
+            }
+        }
+        return "故人" to true
+    }
+    if (dob != null) {
+        val todayJst = LocalDate.now(ZoneId.of("Asia/Tokyo"))
+        val age = Period.between(dob, todayJst).years
+        if (age in 14..100) return "${age}歳" to false
+    }
+    return null
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -152,13 +343,14 @@ fun RikishiDetailScreen(
         val p = db.peekRikishiProfile(rikishiId) ?: db.getRikishiProfile(rikishiId)
         profile = p
         profileLoaded = true
-        if (p?.nskId != null) {
-            coroutineScope {
-                val qDef = async { db.getRikishiQuestionnaire(p.nskId) }
-                val rDef = async { db.getRikishiRelated(p.nskId) }
-                questionnaire = qDef.await()
-                related = rDef.await()
-            }
+        coroutineScope {
+            val bDef = async { db.peekRikishiBanzukeHistory(rikishiId) ?: db.getRikishiBanzukeHistory(rikishiId) }
+            val qDef = if (p?.nskId != null) async { db.getRikishiQuestionnaire(p.nskId) } else null
+            val rDef = if (p?.nskId != null) async { db.getRikishiRelated(p.nskId) } else null
+            banzukeHist = bDef.await()
+            loadedTabRevs = loadedTabRevs + (1 to dataRevision)
+            if (qDef != null) questionnaire = qDef.await()
+            if (rDef != null) related = rDef.await()
         }
     }
 
@@ -183,6 +375,10 @@ fun RikishiDetailScreen(
     val p = profile
     val nav = LocalSumoNavigator.current
     val tabs = remember { listOf("基本情報", "場所戦績", "対戦相手", "決まり手", "体格推移") }
+    val shikonaStages = remember(banzukeHist) { buildShikonaStages(banzukeHist) }
+    val ageBadge = remember(p?.birthDate, p?.sumodbExtraFieldsJson) {
+        p?.let { computeRikishiAgeBadge(it.birthDate, it.sumodbExtraFieldsJson) }
+    }
 
     Column(
         modifier = Modifier
@@ -191,8 +387,36 @@ fun RikishiDetailScreen(
     ) {
         SumoTopBar(
             title = p?.shikona?.let(::cleanShikonaDisplay) ?: if (profileLoaded) "力士詳細" else "",
-            subtitle = p?.shikonaKana?.ifBlank { null },
-            onBack = onBack
+            subtitle = p?.shikonaKana?.let(::cleanShikonaDisplay)?.ifBlank { null },
+            onBack = onBack,
+            actions = {
+                ageBadge?.let { (label, isDeceased) ->
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(
+                                if (isDeceased) Color.White.copy(alpha = 0.11f)
+                                else SumoColors.Gold.copy(alpha = 0.18f)
+                            )
+                            .border(
+                                0.8.dp,
+                                if (isDeceased) Color.White.copy(alpha = 0.28f)
+                                else SumoColors.Gold.copy(alpha = 0.65f),
+                                RoundedCornerShape(8.dp)
+                            )
+                            .padding(horizontal = 9.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = label,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isDeceased) Color.White.copy(alpha = 0.88f) else SumoColors.Gold,
+                            softWrap = false,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
         )
 
         if (profileLoaded && p == null) {
@@ -212,10 +436,11 @@ fun RikishiDetailScreen(
         ) {
             val loadedProfile = p ?: return@AnimatedVisibility
             val mainPhoto = loadedProfile.photoLocalPath ?: loadedProfile.sumodbPhotoLocalPath ?: loadedProfile.thumbLocalPath
-            val rankLine = if (!loadedProfile.isRetired && !loadedProfile.currentRank.isNullOrBlank()) {
+            val isProfileActive = !loadedProfile.isRetired && !loadedProfile.currentRank.isNullOrBlank()
+            val rankLine = if (isProfileActive) {
                 "現役：${loadedProfile.currentRank}"
             } else {
-                "最高位：${loadedProfile.highestRank ?: loadedProfile.highestRankSumodb ?: "不明"}" + if (loadedProfile.isRetired) "（引退）" else ""
+                "最高位：${loadedProfile.highestRank ?: loadedProfile.highestRankSumodb ?: "不明"}（引退）"
             }
             val heroHeya = formatHeyaName(loadedProfile.heyaName)
             val heroShusshin = formatBirthplace(loadedProfile.shusshin)
@@ -249,7 +474,7 @@ fun RikishiDetailScreen(
                                 .background(SumoColors.Gold.copy(alpha = 0.16f))
                                 .border(0.9.dp, SumoColors.Gold.copy(alpha = 0.65f), RoundedCornerShape(6.dp))
                                 .clickable {
-                                    fullscreenPhoto = loadedProfile.tegataLocalPath to "${loadedProfile.shikona} 手形"
+                                    fullscreenPhoto = loadedProfile.tegataLocalPath to "${cleanShikonaDisplay(loadedProfile.shikona)} 手形"
                                 }
                                 .padding(horizontal = 8.dp, vertical = 3.dp)
                         ) {
@@ -355,11 +580,12 @@ fun RikishiDetailScreen(
                     ) { tabIdx ->
                         Box(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
                         when (tabIdx) {
-                            0 -> ProfileBasicTab(db, loadedProfile, questionnaire, related, onOpenRikishi, onOpenBanzuke, onOpenHeya) { path, title ->
+                            0 -> ProfileBasicTab(db, loadedProfile, shikonaStages, questionnaire, related, onOpenRikishi, onOpenBanzuke, onOpenHeya) { path, title ->
                                 fullscreenPhoto = path to title
                             }
                             1 -> ProfileBanzukeTab(
                                 rows = banzukeHist,
+                                shikonaStages = shikonaStages,
                                 loaded = 1 in loadedTabs,
                                 onOpenBanzuke = onOpenBanzuke,
                                 onOpenBashoBouts = { bid -> onOpenRikishiBasho(rikishiId, bid) }
@@ -417,10 +643,10 @@ fun RikishiDetailScreen(
                                 .height(photoH)
                                 .clip(RoundedCornerShape(12.dp))
                                 .border(1.6.dp, SumoColors.Gold.copy(alpha = 0.78f), RoundedCornerShape(12.dp))
-                                .let { m -> if (!mainPhoto.isNullOrBlank()) m.clickable { fullscreenPhoto = mainPhoto to loadedProfile.shikona } else m },
+                                .let { m -> if (!mainPhoto.isNullOrBlank()) m.clickable { fullscreenPhoto = mainPhoto to cleanShikonaDisplay(loadedProfile.shikona) } else m },
                             contentScale = ContentScale.Crop,
                             alignment = Alignment.TopCenter,
-                            placeholderText = loadedProfile.shikona,
+                            placeholderText = cleanShikonaDisplay(loadedProfile.shikona),
                             maxDecodePx = 960
                         )
                         heroRankAndTegata(true)
@@ -437,8 +663,8 @@ fun RikishiDetailScreen(
                     ) {
                         tabsArea(
                             Modifier
-                                .fillMaxSize()
                                 .widthIn(max = 880.dp)
+                                .fillMaxSize()
                         )
                     }
                 }
@@ -453,8 +679,8 @@ fun RikishiDetailScreen(
                     ) {
                         Column(
                             modifier = Modifier
-                                .fillMaxWidth()
                                 .widthIn(max = 820.dp)
+                                .fillMaxWidth()
                                 .padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
@@ -466,16 +692,16 @@ fun RikishiDetailScreen(
                                 LocalSumoImage(
                                     db = db,
                                     localPath = mainPhoto,
-                                    contentDescription = loadedProfile.shikona,
+                                    contentDescription = cleanShikonaDisplay(loadedProfile.shikona),
                                     modifier = Modifier
                                         .width(if (layout.isTabletOrWide) 92.dp else 80.dp)
                                         .height(if (layout.isTabletOrWide) 115.dp else 100.dp)
                                         .clip(RoundedCornerShape(10.dp))
                                         .border(1.5.dp, SumoColors.Gold.copy(alpha = 0.72f), RoundedCornerShape(10.dp))
-                                        .let { m -> if (!mainPhoto.isNullOrBlank()) m.clickable { fullscreenPhoto = mainPhoto to loadedProfile.shikona } else m },
+                                        .let { m -> if (!mainPhoto.isNullOrBlank()) m.clickable { fullscreenPhoto = mainPhoto to cleanShikonaDisplay(loadedProfile.shikona) } else m },
                                     contentScale = ContentScale.Crop,
                                     alignment = Alignment.TopCenter,
-                                    placeholderText = loadedProfile.shikona,
+                                    placeholderText = cleanShikonaDisplay(loadedProfile.shikona),
                                     maxDecodePx = 640
                                 )
 
@@ -502,8 +728,8 @@ fun RikishiDetailScreen(
                     ) {
                         tabsArea(
                             Modifier
-                                .fillMaxSize()
                                 .widthIn(max = 820.dp)
+                                .fillMaxSize()
                         )
                     }
                 }
@@ -579,6 +805,7 @@ private fun HeroStatsBar(
 private fun ProfileBasicTab(
     db: SumoDatabase,
     p: RikishiProfile,
+    shikonaStages: List<ShikonaStageStats>,
     questionnaire: List<QuestionnaireItem>,
     related: List<RelatedRikishiItem>,
     onOpenRikishi: (Int) -> Unit,
@@ -619,7 +846,7 @@ private fun ProfileBasicTab(
 
     val captureTarget = rememberLazyCaptureTarget(
         listState = listState,
-        title = "${p.shikona}_基本情報",
+        title = "${cleanShikonaDisplay(p.shikona)}_基本情報",
         alwaysFull = true
     )
 
@@ -627,7 +854,8 @@ private fun ProfileBasicTab(
         LazyColumn(state = listState, modifier = Modifier.fillMaxSize().captureViewport(captureTarget)) {
             item { SectionBanner("基本プロフィール") }
             item {
-                InfoKeyValueRow("四股名", listOfNotNull(cleanShikonaDisplay(p.shikona), p.shikonaKana?.let { "（$it）" }).joinToString(" "))
+                val cleanKana = remember(p.shikonaKana) { cleanShikonaDisplay(p.shikonaKana).ifBlank { null } }
+                InfoKeyValueRow("四股名", listOfNotNull(cleanShikonaDisplay(p.shikona).ifBlank { null }, cleanKana?.let { "（$it）" }).joinToString(" "))
                 InfoKeyValueRow("本名", p.realName ?: p.realNameSumodb)
                 if (!p.realNameSumodb.isNullOrBlank() && p.realNameSumodb != p.realName) {
                     InfoKeyValueRow("本名変遷", p.realNameSumodb)
@@ -657,21 +885,23 @@ private fun ProfileBasicTab(
                     }
                 )
                 InfoKeyValueRow("身長・体重", remember(p.heightCm, p.weightKg) {
+                    val h = p.heightCm?.takeIf { it > 0.0 }
+                    val w = p.weightKg?.takeIf { it > 0.0 }
                     buildString {
-                        p.heightCm?.let { append(String.format(Locale.US, "%.1fcm", it)) }
-                        if (p.heightCm != null && p.weightKg != null) append(" ／ ")
-                        p.weightKg?.let { append(String.format(Locale.US, "%.1fkg", it)) }
+                        h?.let { append(String.format(Locale.US, "%.1fcm", it)) }
+                        if (h != null && w != null) append(" ／ ")
+                        w?.let { append(String.format(Locale.US, "%.1fkg", it)) }
                     }.ifBlank { null }
                 })
                 if (tokuiTokens.isNotEmpty()) {
-                    var kimMapReady by remember { mutableStateOf(db.peekAllKimarite().isNotEmpty()) }
-                    LaunchedEffect(kimMapReady) {
-                        if (!kimMapReady) {
+                    val dataRevision = LocalDataRevision.current
+                    val kimMapRev by db.kimariteCacheVersion.collectAsState()
+                    LaunchedEffect(dataRevision, kimMapRev) {
+                        if (db.peekKimariteIdxSync("寄り切り") == null) {
                             withContext(Dispatchers.IO) { db.resolveKimariteIdxSync("寄り切り") }
-                            kimMapReady = true
                         }
                     }
-                    val tokuiChips = remember(tokuiTokens, nav, kimMapReady) {
+                    val tokuiChips = remember(tokuiTokens, nav, kimMapRev) {
                         tokuiTokens.map { tok ->
                             val hasKim = db.peekKimariteIdxSync(tok) != null
                             Triple(tok, false, if (hasKim) ({ nav.openKimariteByName(tok) }) else null)
@@ -703,7 +933,10 @@ private fun ProfileBasicTab(
                 InfoKeyValueRow("新三役", p.shinSanyakuRaw, onClick = promoBids[3]?.let { bid -> { onOpenBanzuke(bid) } })
                 InfoKeyValueRow("大関昇進", p.ozekiPromoRaw, onClick = promoBids[4]?.let { bid -> { onOpenBanzuke(bid) } })
                 InfoKeyValueRow("横綱昇進", p.yokozunaPromoRaw, onClick = promoBids[5]?.let { bid -> { onOpenBanzuke(bid) } })
-                InfoKeyValueRow("引退・最終", p.intaiRaw ?: p.intaiBasho?.let(::formatBashoIdJp), onClick = promoBids[6]?.let { bid -> { onOpenBanzuke(bid) } })
+                val isBasicActive = !p.isRetired && !p.currentRank.isNullOrBlank()
+                if (!isBasicActive) {
+                    InfoKeyValueRow("引退・最終", p.intaiRaw ?: p.intaiBasho?.let(::formatBashoIdJp), onClick = promoBids[6]?.let { bid -> { onOpenBanzuke(bid) } })
+                }
             }
 
             item { SectionBanner("生涯成績・各賞") }
@@ -730,6 +963,108 @@ private fun ProfileBasicTab(
                 }
                 if (prizeChips.isNotEmpty()) {
                     ProfileActionChipRow("三賞・金星", prizeChips)
+                }
+            }
+
+            if (shikonaStages.size >= 2) {
+                item(key = "sec_shikona_stages") {
+                    SectionBanner("改名歴・四股名別戦績", "全${shikonaStages.size}期・番付へ")
+                }
+                itemsIndexed(shikonaStages, key = { idx, st -> "stage_${idx}_${st.startBashoId}" }) { _, st ->
+                    val isKachi = st.wins > st.losses
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 2.5.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(SumoColors.CardBg)
+                            .border(0.6.dp, SumoColors.TableBorder, RoundedCornerShape(10.dp))
+                            .clickable { onOpenBanzuke(st.startBashoId) }
+                            .padding(horizontal = 11.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(9.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(22.dp)
+                                .height(22.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(SumoColors.IndigoSoft),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "${st.stageNumber}",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = SumoColors.Indigo
+                            )
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(1.dp),
+                                itemVerticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = st.shikona,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = SumoColors.Heading,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (st.highestRankLabel.isNotBlank()) {
+                                    Text(
+                                        text = "最高 ${st.highestRankLabel}",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = SumoColors.IndigoMid,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Text(
+                                text = st.periodLabel,
+                                fontSize = 10.5.sp,
+                                color = SumoColors.MutedText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Column(
+                            horizontalAlignment = Alignment.End,
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(if (isKachi) SumoColors.GoldSoft else SumoColors.ChipBg)
+                                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = st.recordSummary,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isKachi) SumoColors.AwardGold else SumoColors.Indigo,
+                                    softWrap = false
+                                )
+                            }
+                            if (st.yushoCount > 0) {
+                                Text(
+                                    text = "優勝${st.yushoCount}回",
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = SumoColors.AwardGold,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                        ChevronGlyph(isLeft = false, color = SumoColors.MutedText, size = 11.dp)
+                    }
                 }
             }
 
@@ -761,7 +1096,7 @@ private fun ProfileBasicTab(
                                 .width(160.dp)
                                 .height(200.dp)
                                 .clip(RoundedCornerShape(8.dp))
-                                .clickable { onOpenImage(p.sumodbPhotoLocalPath, "${p.shikona}（歴史写真）") },
+                                .clickable { onOpenImage(p.sumodbPhotoLocalPath, "${cleanShikonaDisplay(p.shikona)}（歴史写真）") },
                             contentScale = ContentScale.Fit,
                             maxDecodePx = 640
                         )
@@ -819,35 +1154,57 @@ private fun banzukeRowNormalizedY(r: BanzukeRow): Float {
     val tier = SumoDatabase.banzukeRankTier(r.divisionCode, r.rankValue, r.rankName)
     return when (tier) {
         1 -> 0.04f // 横綱（張出含む）
-        2 -> 0.14f // 大関（張出含む）
-        3 -> 0.22f // 関脇（張出含む）
-        4 -> 0.28f // 小結（張出含む）
+        2 -> 0.115f // 大関（張出含む）
+        3 -> 0.17f // 関脇（張出含む）
+        4 -> 0.21f // 小結（張出含む）
         5 -> {
             val norm = SumoDatabase.banzukeNormCareerRankValue(1, r.rankValue, r.rankName)
-            val mFrac = ((norm - 5001).coerceIn(0, 17)) / 17f
-            0.34f + mFrac * 0.20f // 前頭 (0.34 .. 0.54)
+            val frac = ((norm - 5001).coerceIn(0, 17)) / 17f
+            0.26f + frac * 0.16f // 前頭 (0.26 .. 0.42, centered on 幕内 0.34)
         }
         6 -> {
             val norm = SumoDatabase.banzukeNormCareerRankValue(2, r.rankValue, r.rankName)
-            val jFrac = ((norm - 6001).coerceIn(0, 14)) / 14f
-            0.58f + jFrac * 0.12f // 十両 (0.58 .. 0.70)
+            val frac = ((norm - 6001).coerceIn(0, 14)) / 14f
+            0.45f + frac * 0.09f // 十両 (0.45 .. 0.54, centered on 十両 0.49)
         }
-        7 -> 0.77f // 幕下
-        8 -> 0.84f // 三段目
-        9 -> 0.90f // 序二段
-        else -> 0.96f // 序ノ口・前相撲・番付外
+        7 -> {
+            val norm = SumoDatabase.banzukeNormCareerRankValue(3, r.rankValue, r.rankName)
+            val frac = ((norm - 7001).coerceIn(0, 60)) / 60f
+            0.58f + frac * 0.11f // 幕下 (0.58 .. 0.69, centered on 幕下 0.64)
+        }
+        8 -> {
+            val norm = SumoDatabase.banzukeNormCareerRankValue(4, r.rankValue, r.rankName)
+            val frac = ((norm - 8001).coerceIn(0, 100)) / 100f
+            0.73f + frac * 0.11f // 三段目 (0.73 .. 0.84, centered on 三段目 0.79)
+        }
+        9 -> {
+            val norm = SumoDatabase.banzukeNormCareerRankValue(5, r.rankValue, r.rankName)
+            val frac = ((norm - 9001).coerceIn(0, 110)) / 110f
+            0.86f + frac * 0.055f // 序二段 (0.86 .. 0.915)
+        }
+        10 -> {
+            val norm = SumoDatabase.banzukeNormCareerRankValue(6, r.rankValue, r.rankName)
+            val frac = ((norm - 10001).coerceIn(0, 40)) / 40f
+            0.935f + frac * 0.03f // 序ノ口 (0.935 .. 0.965, centered on 序ノ口 0.94)
+        }
+        else -> 0.99f // 前相撲・番付外
     }
 }
 
 @Composable
 private fun ProfileBanzukeTab(
     rows: List<BanzukeRow>,
+    shikonaStages: List<ShikonaStageStats>,
     loaded: Boolean,
     onOpenBanzuke: (String) -> Unit,
     onOpenBashoBouts: (String) -> Unit
 ) {
     val listState = rememberLazyListState()
     val chronoRows = remember(rows) { rows.asReversed() }
+    val showStageHeaders = shikonaStages.size >= 2
+    val stageByEndBasho = remember(shikonaStages) {
+        if (shikonaStages.size >= 2) shikonaStages.associateBy { it.endBashoId } else emptyMap()
+    }
     val captureTarget = rememberLazyCaptureTarget(
         listState = listState,
         title = "力士_場所戦績",
@@ -909,32 +1266,62 @@ private fun ProfileBanzukeTab(
                                 )
                             }
                             Row(
-                                modifier = Modifier.fillMaxWidth().height(124.dp),
+                                modifier = Modifier.fillMaxWidth().height(152.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Column(
-                                    modifier = Modifier.width(28.dp).height(124.dp),
-                                    verticalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text("横綱", fontSize = 8.5.sp, fontWeight = FontWeight.Bold, color = SumoColors.AwardGold)
-                                    Text("三役", fontSize = 8.5.sp, color = SumoColors.Indigo)
-                                    Text("幕内", fontSize = 8.5.sp, color = SumoColors.IndigoMid)
-                                    Text("十両", fontSize = 8.5.sp, color = SumoColors.MutedText)
-                                    Text("幕下", fontSize = 8.5.sp, color = SumoColors.MutedText)
+                                Layout(
+                                    modifier = Modifier.widthIn(min = 34.dp).height(152.dp),
+                                    content = {
+                                        BANZUKE_GUIDE_LABELS.forEachIndexed { idx, label ->
+                                            Text(
+                                                text = label,
+                                                fontSize = 8.5.sp,
+                                                fontWeight = if (idx == 0) FontWeight.Bold else FontWeight.Normal,
+                                                color = when (idx) {
+                                                    0 -> SumoColors.AwardGold
+                                                    1 -> SumoColors.Indigo
+                                                    2 -> SumoColors.IndigoMid
+                                                    else -> SumoColors.MutedText
+                                                },
+                                                softWrap = false,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                ) { measurables, constraints ->
+                                    val h = constraints.maxHeight
+                                    val padY = 8.dp.toPx()
+                                    val plotH = (h - padY * 2f).coerceAtLeast(1f)
+                                    val childConstraints = constraints.copy(minWidth = 0, maxWidth = Constraints.Infinity, minHeight = 0)
+                                    val placeables = measurables.map { it.measure(childConstraints) }
+                                    val w = maxOf(
+                                        constraints.minWidth,
+                                        (placeables.maxOfOrNull { it.width } ?: 0) + 4.dp.roundToPx()
+                                    ).coerceAtMost(constraints.maxWidth)
+                                    layout(w, h) {
+                                        placeables.forEachIndexed { idx, p ->
+                                            val frac = BANZUKE_GUIDE_FRACS.getOrElse(idx) { 1f }
+                                            val centerY = padY + frac * plotH
+                                            val y = (centerY - p.height / 2f).roundToInt().coerceIn(0, (h - p.height).coerceAtLeast(0))
+                                            p.placeRelative(0, y)
+                                        }
+                                    }
                                 }
                                 Spacer(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .height(124.dp)
+                                        .height(152.dp)
                                         .drawWithCache {
-                                            val padY = 6.dp.toPx()
+                                            val padX = 4.dp.toPx()
+                                            val padY = 8.dp.toPx()
+                                            val plotW = (size.width - padX * 2f).coerceAtLeast(1f)
                                             val plotH = (size.height - padY * 2f).coerceAtLeast(1f)
-                                            val stepX = size.width / (chronoRows.size - 1).coerceAtLeast(1)
+                                            val stepX = plotW / (chronoRows.size - 1).coerceAtLeast(1)
                                             val path = Path()
                                             var minY = Float.MAX_VALUE
                                             var peakOffset = Offset.Zero
                                             chronoRows.forEachIndexed { idx, row ->
-                                                val x = idx * stepX
+                                                val x = padX + idx * stepX
                                                 val y = padY + banzukeRowNormalizedY(row) * plotH
                                                 if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
                                                 if (y < minY) {
@@ -944,7 +1331,7 @@ private fun ProfileBanzukeTab(
                                             }
                                             val lineStroke = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
                                             val thinW = 0.7.dp.toPx()
-                                            val midW = 1.2.dp.toPx()
+                                            val midW = 1.1.dp.toPx()
                                             val dotR = 3.5.dp.toPx()
                                             val goldGuide = SumoColors.Gold.copy(alpha = 0.45f)
                                             onDrawBehind {
@@ -954,7 +1341,7 @@ private fun ProfileBanzukeTab(
                                                         color = if (i == 0) goldGuide else SumoColors.TableBorder,
                                                         start = Offset(0f, gy),
                                                         end = Offset(size.width, gy),
-                                                        strokeWidth = if (i == 2) midW else thinW
+                                                        strokeWidth = if (i == 2 || i == 3) midW else thinW
                                                     )
                                                 }
                                                 drawPath(path = path, color = SumoColors.Indigo, style = lineStroke)
@@ -967,7 +1354,46 @@ private fun ProfileBanzukeTab(
                     }
                 }
 
-                itemsIndexed(rows, key = { idx, r -> "${r.bashoId}_${r.divisionCode}_${r.rankOrder}_$idx" }) { _, r ->
+                itemsIndexed(rows, key = { idx, r -> "${r.bashoId}_${r.divisionCode}_${r.rankOrder}_$idx" }) { idx, r ->
+                    val stageHeader = if (showStageHeaders) stageByEndBasho[r.bashoId] else null
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    if (stageHeader != null) {
+                        val stageKachi = stageHeader.wins > stageHeader.losses
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 10.dp, end = 10.dp, top = if (idx == 0) 2.dp else 8.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(SumoColors.IndigoSoft)
+                                .border(0.7.dp, SumoColors.Indigo.copy(alpha = 0.22f), RoundedCornerShape(8.dp))
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "「${stageHeader.shikona}」期",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = SumoColors.Indigo,
+                                softWrap = false
+                            )
+                            Text(
+                                text = stageHeader.periodLabel,
+                                fontSize = 10.5.sp,
+                                color = SumoColors.MutedText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = stageHeader.recordSummary,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (stageKachi) SumoColors.AwardGold else SumoColors.Indigo,
+                                softWrap = false
+                            )
+                        }
+                    }
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1049,6 +1475,7 @@ private fun ProfileBanzukeTab(
                             }
                         }
                     }
+                    }
                 }
             }
             item { Spacer(Modifier.height(24.dp)) }
@@ -1070,13 +1497,17 @@ private fun ProfileMeasurementsTab(
         itemCount = points.size,
         alwaysFull = true
     )
-    val validPoints = remember(points) { points.filter { it.heightCm != null || it.weightKg != null } }
+    val validPoints = remember(points) {
+        points.filter { (it.heightCm ?: 0.0) > 0.0 || (it.weightKg ?: 0.0) > 0.0 }
+    }
     val reversedPoints = remember(validPoints) { validPoints.asReversed() }
-    val weights = remember(validPoints) { validPoints.mapNotNull { p -> p.weightKg?.let { p.bashoId to it } } }
+    val weights = remember(validPoints) {
+        validPoints.mapNotNull { p -> p.weightKg?.takeIf { it > 0.0 }?.let { p.bashoId to it } }
+    }
     val minW = remember(weights) { weights.minOfOrNull { it.second } ?: 0.0 }
     val maxW = remember(weights) { weights.maxOfOrNull { it.second } ?: 0.0 }
     val latestBmi = remember(validPoints) {
-        val last = validPoints.lastOrNull { it.heightCm != null && it.weightKg != null && it.heightCm > 0 }
+        val last = validPoints.lastOrNull { (it.heightCm ?: 0.0) > 0.0 && (it.weightKg ?: 0.0) > 0.0 }
         if (last != null) {
             val hm = last.heightCm!! / 100.0
             last.weightKg!! / (hm * hm)
@@ -1127,15 +1558,17 @@ private fun ProfileMeasurementsTab(
                                     .fillMaxWidth()
                                     .height(136.dp)
                                     .drawWithCache {
+                                        val padX = 4.dp.toPx()
                                         val padY = 10.dp.toPx()
+                                        val plotW = (size.width - padX * 2f).coerceAtLeast(1f)
                                         val plotH = (size.height - padY * 2f).coerceAtLeast(1f)
                                         val span = maxW - minW
-                                        val stepX = size.width / (weights.size - 1).coerceAtLeast(1)
+                                        val stepX = plotW / (weights.size - 1).coerceAtLeast(1)
                                         val path = Path()
                                         var peakPos = Offset.Zero
                                         var peakVal = Double.NEGATIVE_INFINITY
                                         weights.forEachIndexed { idx, (_, w) ->
-                                            val x = idx * stepX
+                                            val x = padX + idx * stepX
                                             val y = if (span <= 0.01) {
                                                 size.height / 2f
                                             } else {
@@ -1169,10 +1602,12 @@ private fun ProfileMeasurementsTab(
                     }
                 }
                 itemsIndexed(reversedPoints, key = { idx, pt -> "ms_${pt.bashoId}_$idx" }) { _, pt ->
+                    val h = pt.heightCm?.takeIf { it > 0.0 }
+                    val w = pt.weightKg?.takeIf { it > 0.0 }
                     val measureText = buildString {
-                        pt.heightCm?.let { append(String.format(Locale.US, "%.1f cm", it)) }
-                        if (pt.heightCm != null && pt.weightKg != null) append("  ／  ")
-                        pt.weightKg?.let { append(String.format(Locale.US, "%.1f kg", it)) }
+                        h?.let { append(String.format(Locale.US, "%.1f cm", it)) }
+                        if (h != null && w != null) append("  ／  ")
+                        w?.let { append(String.format(Locale.US, "%.1f kg", it)) }
                     }
                     Row(
                         modifier = Modifier
@@ -1224,10 +1659,18 @@ private fun ProfileH2HTab(
         Triple(w, l, e)
     }
 
-    // Debounced off-main-thread filtering & Japanese Collator sorting (zero typing/sort jank on 300+ opponents)
-    var filtered by remember(list) { mutableStateOf(list) }
+    // Debounced off-main-thread filtering & Japanese Collator sorting (zero stale or empty flash on return)
+    var filtered by remember(rikishiId) {
+        mutableStateOf(if (query.isBlank() && sortMode == 0) list else emptyList())
+    }
+    var filterReady by remember(rikishiId) {
+        mutableStateOf(query.isBlank() && sortMode == 0)
+    }
+    var lastAppliedQuery by remember(rikishiId) { mutableStateOf(query) }
     LaunchedEffect(list, query, sortMode) {
-        if (query.isNotBlank()) delay(100)
+        val isTyping = query != lastAppliedQuery && query.isNotBlank()
+        lastAppliedQuery = query
+        if (isTyping) delay(100)
         val computed = withContext(Dispatchers.Default) {
             val q = query.trim()
             val qNoSuffix = q.removeSuffix("部屋")
@@ -1256,13 +1699,17 @@ private fun ProfileH2HTab(
             }
         }
         filtered = computed
+        filterReady = true
     }
+
+    val effectiveFiltered = if (query.isBlank() && sortMode == 0) list else filtered
+    val effectiveReady = if (query.isBlank() && sortMode == 0) loaded else filterReady
 
     val listState = rememberLazyListState()
     val captureTarget = rememberLazyCaptureTarget(
         listState = listState,
         title = "力士_対戦相手",
-        itemCount = filtered.size,
+        itemCount = effectiveFiltered.size,
         alwaysFull = false,
         largeListThreshold = 30,
         maxSelectableCount = 150,
@@ -1302,7 +1749,7 @@ private fun ProfileH2HTab(
                         CircularProgressIndicator(color = SumoColors.Indigo)
                     }
                 }
-            } else if (filtered.isEmpty()) {
+            } else if (effectiveReady && effectiveFiltered.isEmpty()) {
                 item {
                     Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
                         Text(
@@ -1312,7 +1759,7 @@ private fun ProfileH2HTab(
                     }
                 }
             }
-            items(filtered, key = { it.opponentId }) { item ->
+            items(effectiveFiltered, key = { it.opponentId }) { item ->
                 val oppShort = item.opponentShikona.substringBefore(" ")
                 val leadBg = when {
                     item.wins > item.losses -> SumoColors.GoldSoft
@@ -1355,7 +1802,7 @@ private fun ProfileH2HTab(
                     )
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
-                            item.opponentShikona,
+                            cleanShikonaDisplay(item.opponentShikona),
                             fontSize = 15.5.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = SumoColors.Heading,
@@ -1460,11 +1907,11 @@ private fun ProfileKimariteTab(
     val maxLose = (losses.firstOrNull()?.count ?: 1).coerceAtLeast(1)
     val totalWins = remember(wins) { wins.sumOf { it.count }.coerceAtLeast(1) }
     val totalLosses = remember(losses) { losses.sumOf { it.count }.coerceAtLeast(1) }
-    var kimMapReady by remember { mutableStateOf(db.peekAllKimarite().isNotEmpty()) }
-    LaunchedEffect(kimMapReady) {
-        if (!kimMapReady) {
+    val dataRevision = LocalDataRevision.current
+    val kimMapRev by db.kimariteCacheVersion.collectAsState()
+    LaunchedEffect(dataRevision, kimMapRev) {
+        if (db.peekKimariteIdxSync("寄り切り") == null) {
             withContext(Dispatchers.IO) { db.resolveKimariteIdxSync("寄り切り") }
-            kimMapReady = true
         }
     }
 
@@ -1487,7 +1934,7 @@ private fun ProfileKimariteTab(
                 items(wins, key = { "w_${it.kimariteName}" }) { k ->
                     KimariteStatBarRow(
                         db = db,
-                        kimMapReady = kimMapReady,
+                        kimMapRev = kimMapRev,
                         name = k.kimariteName,
                         count = k.count,
                         totalCount = totalWins,
@@ -1501,7 +1948,7 @@ private fun ProfileKimariteTab(
                 items(losses, key = { "l_${it.kimariteName}" }) { k ->
                     KimariteStatBarRow(
                         db = db,
-                        kimMapReady = kimMapReady,
+                        kimMapRev = kimMapRev,
                         name = k.kimariteName,
                         count = k.count,
                         totalCount = totalLosses,
@@ -1521,7 +1968,7 @@ private fun ProfileKimariteTab(
 @Composable
 private fun KimariteStatBarRow(
     db: SumoDatabase,
-    kimMapReady: Boolean,
+    kimMapRev: Int,
     name: String,
     count: Int,
     totalCount: Int,
@@ -1530,7 +1977,7 @@ private fun KimariteStatBarRow(
     onClick: () -> Unit
 ) {
     val nav = LocalSumoNavigator.current
-    val hasEncyclopedia = remember(name, kimMapReady) { db.peekKimariteIdxSync(name) != null }
+    val hasEncyclopedia = remember(name, kimMapRev) { db.peekKimariteIdxSync(name) != null }
     val pct = (count * 100.0 / totalCount)
     Row(
         modifier = Modifier

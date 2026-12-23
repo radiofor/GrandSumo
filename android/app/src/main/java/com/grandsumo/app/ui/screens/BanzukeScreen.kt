@@ -79,6 +79,7 @@ import com.grandsumo.app.ui.components.SectionBanner
 import com.grandsumo.app.ui.components.StatusDotGlyph
 import com.grandsumo.app.ui.components.SumoTopBar
 import com.grandsumo.app.ui.components.TopBarActionButton
+import com.grandsumo.app.ui.components.cleanShikonaDisplay
 import com.grandsumo.app.ui.components.extractBirthplaceFilterKey
 import com.grandsumo.app.ui.components.sumoOpaqueCrossfade
 import com.grandsumo.app.ui.components.formatBirthDateJp
@@ -241,7 +242,9 @@ fun BanzukeScreen(
             subtitle = listOfNotNull(currentBasho?.venueJp, currentBasho?.dateRangeJp).joinToString(" ／ "),
             onBack = onBack,
             actions = {
-                TopBarActionButton("この場所の取組") { onOpenTorikumi(selectedBashoId) }
+                if (selectedBashoId >= "195801") {
+                    TopBarActionButton("この場所の取組") { onOpenTorikumi(selectedBashoId) }
+                }
             }
         )
 
@@ -255,8 +258,8 @@ fun BanzukeScreen(
         ) {
             Row(
                 modifier = Modifier
-                    .fillMaxWidth()
                     .widthIn(max = 980.dp)
+                    .fillMaxWidth()
                     .padding(horizontal = 10.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
@@ -307,8 +310,8 @@ fun BanzukeScreen(
         ) {
             Column(
                 modifier = Modifier
-                    .fillMaxSize()
                     .widthIn(max = 980.dp)
+                    .fillMaxSize()
             ) {
         // Division & Event Grid (1 row of 11 on wide landscape tablets >= 880dp; 2 rows on phone & portrait tablet)
         val row1Divs = remember { DivisionNames.ALL.take(6) }
@@ -682,10 +685,12 @@ fun BanzukeScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        val cleanRowName = remember(r.shikona) { cleanShikonaDisplay(r.shikona) }
+                        val cleanRowKana = remember(r.shikonaKana) { cleanShikonaDisplay(r.shikonaKana).ifBlank { null } }
                         LocalSumoImage(
                             db = db,
                             localPath = r.thumbLocalPath,
-                            contentDescription = r.shikona,
+                            contentDescription = cleanRowName,
                             modifier = Modifier
                                 .width(40.dp)
                                 .height(50.dp)
@@ -693,12 +698,12 @@ fun BanzukeScreen(
                                 .border(0.5.dp, SumoColors.TableBorder, BZ_SHAPE_8),
                             contentScale = ContentScale.Crop,
                             alignment = Alignment.TopCenter,
-                            placeholderText = r.shikona
+                            placeholderText = cleanRowName
                         )
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             Text(
-                                remember(r.shikona, r.shikonaKana) {
-                                    if (r.shikonaKana.isNullOrBlank()) r.shikona else "${r.shikona}（${r.shikonaKana}）"
+                                remember(cleanRowName, cleanRowKana) {
+                                    if (cleanRowKana == null) cleanRowName else "$cleanRowName（$cleanRowKana）"
                                 },
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold,
@@ -729,7 +734,7 @@ fun BanzukeScreen(
                 }
                 itemsIndexed(
                     items = list,
-                    key = { idx, k -> "km_${snapBashoId}_${k.rikishiId ?: idx}_${k.newShikona}" },
+                    key = { idx, k -> "km_${snapBashoId}_${k.rikishiId ?: "n"}_${k.newShikona}_$idx" },
                     contentType = { _, _ -> "event_card" }
                 ) { _, k ->
                     val extra = remember(k.highestRank) { listOfNotNull(k.highestRank?.let { "最高位 $it" }) }
@@ -754,7 +759,7 @@ fun BanzukeScreen(
                 }
                 itemsIndexed(
                     items = list,
-                    key = { idx, s -> "sd_${snapBashoId}_${s.rikishiId ?: idx}_${s.shikona}" },
+                    key = { idx, s -> "sd_${snapBashoId}_${s.rikishiId ?: "n"}_${s.shikona}_$idx" },
                     contentType = { _, _ -> "event_card" }
                 ) { _, s ->
                     val extra = remember(s.birthDateRaw, s.highestRank) {
@@ -781,7 +786,7 @@ fun BanzukeScreen(
                 }
                 itemsIndexed(
                     items = list,
-                    key = { idx, itRow -> "it_${snapBashoId}_${itRow.rikishiId ?: idx}_${itRow.shikona}" },
+                    key = { idx, itRow -> "it_${snapBashoId}_${itRow.rikishiId ?: "n"}_${itRow.shikona}_$idx" },
                     contentType = { _, _ -> "event_card" }
                 ) { _, itRow ->
                     val extra = remember(itRow.highestRank, itRow.careerWins, itRow.careerLosses) {
@@ -1247,6 +1252,8 @@ private fun ModernBanzukeCard(
         showHoshi && (!pair.east?.hoshiStr.isNullOrBlank() || !pair.west?.hoshiStr.isNullOrBlank())
     }
     val spineHeight = if (hasAnyRecord) 82.dp else 74.dp
+    // Exact deterministic row height matches ModernBanzukeSideSlot's fixed heights, eliminating IntrinsicSize.Max double-measure
+    val cardRowHeight = spineHeight + (if (hasAnyHoshi) 22.dp else 6.dp) + 14.dp
 
     Box(
         modifier = Modifier
@@ -1263,7 +1270,7 @@ private fun ModernBanzukeCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(IntrinsicSize.Max)
+                .height(cardRowHeight)
                 .padding(vertical = 7.dp, horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -1372,7 +1379,8 @@ private fun ModernBanzukeSideSlot(
                         .border(rankStyle.portraitBorderWidth, rankStyle.portraitBorderColor, BZ_SHAPE_8)
                         .clickable { onOpenRikishi(r.rikishiId) },
                     contentScale = ContentScale.Crop,
-                    alignment = Alignment.TopCenter
+                    alignment = Alignment.TopCenter,
+                    maxDecodePx = 180
                 )
             }
 
@@ -1534,7 +1542,8 @@ private fun ModernBanzukeSideSlot(
                         .border(rankStyle.portraitBorderWidth, rankStyle.portraitBorderColor, BZ_SHAPE_8)
                         .clickable { onOpenRikishi(r.rikishiId) },
                     contentScale = ContentScale.Crop,
-                    alignment = Alignment.TopCenter
+                    alignment = Alignment.TopCenter,
+                    maxDecodePx = 180
                 )
             }
         }

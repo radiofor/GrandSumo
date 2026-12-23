@@ -1,8 +1,10 @@
 package com.grandsumo.app.ui.capture
 
+import android.content.ClipData
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import androidx.core.content.FileProvider
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
@@ -41,6 +43,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
@@ -66,6 +69,7 @@ interface CaptureScrollAdapter {
     fun visibleItemBottomPx(index: Int): Int?
     fun savePosition(): Any
     suspend fun scrollToTop()
+    suspend fun scrollToItem(index: Int, offset: Int = 0) {}
     suspend fun restorePosition(saved: Any)
     suspend fun scrollBy(px: Float): Float
 }
@@ -91,6 +95,10 @@ private class LazyListCaptureAdapter(
     override fun savePosition(): Any = SavedLazyPos(state.firstVisibleItemIndex, state.firstVisibleItemScrollOffset)
     override suspend fun scrollToTop() {
         state.scrollToItem(0, 0)
+    }
+
+    override suspend fun scrollToItem(index: Int, offset: Int) {
+        state.scrollToItem(index.coerceAtLeast(0), offset.coerceAtLeast(0))
     }
 
     override suspend fun restorePosition(saved: Any) {
@@ -358,6 +366,7 @@ class LongCaptureController(
         requestedCount: Int?
     ) {
         val strips = mutableListOf<Bitmap>()
+        var firstRawRef: Bitmap? = null
         var bottomChromeStrip: Bitmap? = null
         var leftEdgeStrip: Bitmap? = null
         var savedPosition: Any? = null
@@ -452,10 +461,16 @@ class LongCaptureController(
 
                 if (mode == CaptureMode.FULL_FROM_TOP || mode == CaptureMode.COUNT_FROM_TOP) {
                     nonNullTarget.adapter.scrollToTop()
+                } else if (mode == CaptureMode.COUNT_FROM_CURRENT) {
+                    // Align first visible item to offset 0 so the top card of Slice 0 is never sliced in half
+                    nonNullTarget.adapter.scrollToItem(startRowIdx, 0)
                 }
                 waitForImagesAndFrame()
 
-                val firstRaw = ensureSoftwareBitmap(layer.toImageBitmap().asAndroidBitmap())
+                val firstLayerImg = layer.toImageBitmap()
+                val firstRaw = withContext(Dispatchers.Default) {
+                    ensureSoftwareBitmap(firstLayerImg.asAndroidBitmap()).also { firstRawRef = it }
+                }
                 val hostW = firstRaw.width
                 val hostH = firstRaw.height
 
@@ -472,44 +487,90 @@ class LongCaptureController(
                 val outScale = outW.toFloat() / hostW.toFloat()
 
                 if (vpHeight < 100) {
-                    strips.add(scaleBitmapIfNeeded(firstRaw, outW))
-                } else {
-                    // Preserve the clean bottom bar chrome ([vpBottom..hostH]) from the pre-capture frozen frame
-                    // so the saved screenshot ends with the real app navigation bar (not in busy/gold state).
-                    val bottomBarSrcH = (hostH - vpBottom).coerceAtLeast(0)
-                    if (bottomBarSrcH >= 8) {
-                        val frozenCopy = frozenImg.asAndroidBitmap().copy(Bitmap.Config.ARGB_8888, false)
-                        if (frozenCopy != null) {
-                            try {
-                                val barOutH = (bottomBarSrcH * outScale).roundToInt().coerceAtLeast(1)
-                                val barBmp = Bitmap.createBitmap(outW, barOutH, Bitmap.Config.ARGB_8888)
-                                Canvas(barBmp).drawBitmap(
-                                    frozenCopy,
-                                    AndroidRect(0, vpBottom.coerceIn(0, frozenCopy.height - 1), frozenCopy.width, frozenCopy.height),
-                                    AndroidRect(0, 0, outW, barOutH),
-                                    SCALE_PAINT
-                                )
-                                bottomChromeStrip = barBmp
-                            } finally {
-                                if (!frozenCopy.isRecycled) frozenCopy.recycle()
-                            }
-                        }
+                    withContext(Dispatchers.Default) {
+                        val scaled = scaleBitmapIfNeeded(firstRaw, outW)
+                        firstRawRef = null
+                        strips.add(scaled)
                     }
-
+                } else {
+                    // Preserve the clean bottom bar chrome ([vpBottom..hostH]) & left edge strip off the Main thread;
+                    // assign directly to tracked vars so cancellation/OOM mid-block always recycles in outer finally.
+                    val bottomBarSrcH = (hostH - vpBottom).coerceAtLeast(0)
                     val hasLeftChrome = vpLeft > 16
                     val scaledVpLeft = (vpLeft * outScale).roundToInt().coerceIn(0, outW)
-                    if (hasLeftChrome && scaledVpLeft > 0 && vpBottom > 4) {
-                        // Capture a 1px-tall horizontal cross-section of the left chrome (NavigationRail + divider + sidebar)
-                        // so Slices 1..N extend the exact multi-region left chrome seamlessly without uniform solid-color bands.
-                        val sampleY = (vpBottom - 2).coerceIn(0, hostH - 1)
-                        val edgeBmp = Bitmap.createBitmap(scaledVpLeft, 1, Bitmap.Config.ARGB_8888)
-                        Canvas(edgeBmp).drawBitmap(
-                            firstRaw,
-                            AndroidRect(0, sampleY, vpLeft.coerceIn(1, hostW), (sampleY + 1).coerceAtMost(hostH)),
-                            AndroidRect(0, 0, scaledVpLeft, 1),
-                            SCALE_PAINT
-                        )
-                        leftEdgeStrip = edgeBmp
+                    withContext(Dispatchers.Default) {
+                        if (bottomBarSrcH >= 8) {
+                            val frozenCopy = frozenImg.asAndroidBitmap().copy(Bitmap.Config.ARGB_8888, false)
+                            if (frozenCopy != null) {
+                                try {
+                                    val barOutH = (bottomBarSrcH * outScale).roundToInt().coerceAtLeast(1)
+                                    val barBmp = Bitmap.createBitmap(outW, barOutH, Bitmap.Config.ARGB_8888)
+                                    bottomChromeStrip = barBmp
+                                    Canvas(barBmp).drawBitmap(
+                                        frozenCopy,
+                                        AndroidRect(0, vpBottom.coerceIn(0, frozenCopy.height - 1), frozenCopy.width, frozenCopy.height),
+                                        AndroidRect(0, 0, outW, barOutH),
+                                        SCALE_PAINT
+                                    )
+                                } finally {
+                                    if (!frozenCopy.isRecycled) frozenCopy.recycle()
+                                }
+                            }
+                        }
+                        if (hasLeftChrome && scaledVpLeft > 0 && vpBottom > 4) {
+                            // Build a clean 1px-tall horizontal background cross-section of the left chrome
+                            // using 7 evenly-spaced rows strictly inside [vpTop, vpBottom - 1]
+                            // so no localized sidebar card (e.g. HeroStatsBar) or nav-bar gutter contaminates Slices 1..N.
+                            val minY = vpTop.coerceIn(0, hostH - 1)
+                            val maxY = (vpBottom - 1).coerceIn(minY, hostH - 1)
+                            val spanY = (maxY - minY).coerceAtLeast(0)
+                            val sampleYs = intArrayOf(
+                                (minY + (spanY * 0.02f).roundToInt()).coerceIn(minY, maxY),
+                                (minY + (spanY * 0.16f).roundToInt()).coerceIn(minY, maxY),
+                                (minY + (spanY * 0.32f).roundToInt()).coerceIn(minY, maxY),
+                                (minY + (spanY * 0.48f).roundToInt()).coerceIn(minY, maxY),
+                                (minY + (spanY * 0.64f).roundToInt()).coerceIn(minY, maxY),
+                                (minY + (spanY * 0.80f).roundToInt()).coerceIn(minY, maxY),
+                                (minY + (spanY * 0.96f).roundToInt()).coerceIn(minY, maxY)
+                            )
+                            val srcLeftW = vpLeft.coerceIn(1, hostW)
+                            val cleanSrcStrip = Bitmap.createBitmap(srcLeftW, 1, Bitmap.Config.ARGB_8888)
+                            try {
+                                val rowBufs = Array(sampleYs.size) { IntArray(srcLeftW) }
+                                for (r in sampleYs.indices) {
+                                    firstRaw.getPixels(rowBufs[r], 0, srcLeftW, 0, sampleYs[r], srcLeftW, 1)
+                                }
+                                val outRow = IntArray(srcLeftW)
+                                for (x in 0 until srcLeftW) {
+                                    val c0 = rowBufs[0][x]
+                                    var bestColor = c0
+                                    var bestCount = 0
+                                    for (i in rowBufs.indices) {
+                                        val ci = rowBufs[i][x]
+                                        var cnt = 0
+                                        for (j in rowBufs.indices) {
+                                            if (rowBufs[j][x] == ci) cnt++
+                                        }
+                                        if (cnt > bestCount) {
+                                            bestCount = cnt
+                                            bestColor = ci
+                                        }
+                                    }
+                                    outRow[x] = bestColor
+                                }
+                                cleanSrcStrip.setPixels(outRow, 0, srcLeftW, 0, 0, srcLeftW, 1)
+                                val edgeBmp = Bitmap.createBitmap(scaledVpLeft, 1, Bitmap.Config.ARGB_8888)
+                                leftEdgeStrip = edgeBmp
+                                Canvas(edgeBmp).drawBitmap(
+                                    cleanSrcStrip,
+                                    AndroidRect(0, 0, srcLeftW, 1),
+                                    AndroidRect(0, 0, scaledVpLeft, 1),
+                                    SCALE_PAINT
+                                )
+                            } finally {
+                                if (!cleanSrcStrip.isRecycled) cleanSrcStrip.recycle()
+                            }
+                        }
                     }
 
                     // Check if the entire requested item range already fits inside Slice 0
@@ -524,18 +585,23 @@ class LongCaptureController(
                         vpBottom.coerceIn(1, hostH)
                     }
                     val firstSliceOutH = (firstSliceSrcH * outScale).roundToInt().coerceAtLeast(1)
-                    val strip0 = Bitmap.createBitmap(outW, firstSliceOutH, Bitmap.Config.ARGB_8888)
-                    Canvas(strip0).drawBitmap(
-                        firstRaw,
-                        AndroidRect(0, 0, hostW, firstSliceSrcH),
-                        AndroidRect(0, 0, outW, firstSliceOutH),
-                        SCALE_PAINT
-                    )
-                    firstRaw.recycle()
-                    strips.add(strip0)
+                    withContext(Dispatchers.Default) {
+                        val strip0 = Bitmap.createBitmap(outW, firstSliceOutH, Bitmap.Config.ARGB_8888)
+                        strips.add(strip0)
+                        Canvas(strip0).drawBitmap(
+                            firstRaw,
+                            AndroidRect(0, 0, hostW, firstSliceSrcH),
+                            AndroidRect(0, 0, outW, firstSliceOutH),
+                            SCALE_PAINT
+                        )
+                        firstRaw.recycle()
+                        firstRawRef = null
+                    }
 
                     var totalOutHeight = firstSliceOutH
-                    val maxOutHeight = MAX_FULL_OUTPUT_HEIGHT_PX
+                    // Cap pre-stitch strips to ~1.15x MAX_TOTAL_OUTPUT_PIXELS so peak RAM (strips + stitched) stays safely bounded on mid-range devices
+                    val pixelBudgetMaxH = ((MAX_TOTAL_OUTPUT_PIXELS * 1.15) / outW.coerceAtLeast(1)).toInt().coerceAtLeast(8_000)
+                    val maxOutHeight = min(MAX_FULL_OUTPUT_HEIGHT_PX, pixelBudgetMaxH)
                     val maxSteps = 80
                     var step = 0
                     var fractionalCarry = 0f
@@ -587,7 +653,7 @@ class LongCaptureController(
                         fractionalCarry = exactAdvance - advPx
 
                         waitForImagesAndFrame()
-                        val frameRaw = ensureSoftwareBitmap(layer.toImageBitmap().asAndroidBitmap())
+                        val frameLayerImg = layer.toImageBitmap()
                         val srcTop = (vpBottom - advPx).coerceIn(0, hostH - 1)
 
                         // Check if target last item is now fully inside viewport -> crop right at its bottom border!
@@ -603,38 +669,43 @@ class LongCaptureController(
 
                         val actualSrcH = (srcBottom - srcTop).coerceAtLeast(1)
                         val stripOutH = (actualSrcH * outScale).roundToInt().coerceAtLeast(1)
-                        val strip = Bitmap.createBitmap(outW, stripOutH, Bitmap.Config.ARGB_8888)
-                        val c = Canvas(strip)
-
-                        if (hasLeftChrome && scaledVpLeft > 0) {
-                            val edge = leftEdgeStrip
-                            if (edge != null && !edge.isRecycled) {
-                                c.drawBitmap(
-                                    edge,
-                                    AndroidRect(0, 0, edge.width, edge.height),
-                                    AndroidRect(0, 0, scaledVpLeft, stripOutH),
-                                    SCALE_PAINT
-                                )
-                            } else {
-                                val bgPaint = Paint().apply { color = AndroidColor.WHITE }
-                                c.drawRect(0f, 0f, scaledVpLeft.toFloat(), stripOutH.toFloat(), bgPaint)
+                        val edgeRef = leftEdgeStrip
+                        withContext(Dispatchers.Default) {
+                            val frameRaw = ensureSoftwareBitmap(frameLayerImg.asAndroidBitmap())
+                            try {
+                                val outStrip = Bitmap.createBitmap(outW, stripOutH, Bitmap.Config.ARGB_8888)
+                                strips.add(outStrip)
+                                val c = Canvas(outStrip)
+                                if (hasLeftChrome && scaledVpLeft > 0) {
+                                    if (edgeRef != null && !edgeRef.isRecycled) {
+                                        c.drawBitmap(
+                                            edgeRef,
+                                            AndroidRect(0, 0, edgeRef.width, edgeRef.height),
+                                            AndroidRect(0, 0, scaledVpLeft, stripOutH),
+                                            SCALE_PAINT
+                                        )
+                                    } else {
+                                        val bgPaint = Paint().apply { color = AndroidColor.WHITE }
+                                        c.drawRect(0f, 0f, scaledVpLeft.toFloat(), stripOutH.toFloat(), bgPaint)
+                                    }
+                                    c.drawBitmap(
+                                        frameRaw,
+                                        AndroidRect(vpLeft, srcTop, hostW, srcBottom),
+                                        AndroidRect(scaledVpLeft, 0, outW, stripOutH),
+                                        SCALE_PAINT
+                                    )
+                                } else {
+                                    c.drawBitmap(
+                                        frameRaw,
+                                        AndroidRect(0, srcTop, hostW, srcBottom),
+                                        AndroidRect(0, 0, outW, stripOutH),
+                                        SCALE_PAINT
+                                    )
+                                }
+                            } finally {
+                                if (!frameRaw.isRecycled) frameRaw.recycle()
                             }
-                            c.drawBitmap(
-                                frameRaw,
-                                AndroidRect(vpLeft, srcTop, hostW, srcBottom),
-                                AndroidRect(scaledVpLeft, 0, outW, stripOutH),
-                                SCALE_PAINT
-                            )
-                        } else {
-                            c.drawBitmap(
-                                frameRaw,
-                                AndroidRect(0, srcTop, hostW, srcBottom),
-                                AndroidRect(0, 0, outW, stripOutH),
-                                SCALE_PAINT
-                            )
                         }
-                        frameRaw.recycle()
-                        strips.add(strip)
                         totalOutHeight += stripOutH
                     }
 
@@ -689,7 +760,10 @@ class LongCaptureController(
                 }
             }
 
-            progress = progress?.copy(canStopEarly = false, statusText = "アルバムに保存中…")
+            val savingText = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) "アルバムに保存中…" else "画像を保存中…"
+            progress = progress?.copy(canStopEarly = false, statusText = savingText)
+            leftEdgeStrip?.let { if (!it.isRecycled) it.recycle() }
+            leftEdgeStrip = null
 
             val saved = withContext(Dispatchers.Default) {
                 stitchAndSave(
@@ -702,9 +776,14 @@ class LongCaptureController(
             }
             bottomChromeStrip = null
 
+            val savedMsg = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                "画像を保存しました（${saved.width}×${saved.height}）"
+            } else {
+                "アプリ内に保存しました（${saved.width}×${saved.height}）"
+            }
             resultToast = CaptureResultToast(
                 id = nextCaptureToastId.getAndIncrement(),
-                message = "画像を保存しました（${saved.width}×${saved.height}）",
+                message = savedMsg,
                 isError = false,
                 savedUri = saved.uri,
                 mimeType = saved.mimeType
@@ -724,6 +803,8 @@ class LongCaptureController(
                 isError = true
             )
         } finally {
+            firstRawRef?.let { if (!it.isRecycled) it.recycle() }
+            firstRawRef = null
             strips.forEach { if (!it.isRecycled) it.recycle() }
             strips.clear()
             bottomChromeStrip?.let { if (!it.isRecycled) it.recycle() }
@@ -732,7 +813,9 @@ class LongCaptureController(
             leftEdgeStrip = null
             if (shouldRestoreScroll && target != null && savedPosition != null) {
                 try {
-                    target.adapter.restorePosition(savedPosition)
+                    withContext(kotlinx.coroutines.NonCancellable) {
+                        target.adapter.restorePosition(savedPosition)
+                    }
                 } catch (_: Throwable) {
                 }
             }
@@ -761,10 +844,11 @@ class LongCaptureController(
             val intent = Intent(Intent.ACTION_SEND).apply {
                 type = toast.mimeType
                 putExtra(Intent.EXTRA_STREAM, uri)
+                clipData = ClipData.newRawUri(null, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             val chooser = Intent.createChooser(intent, "画像を共有").apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             context.startActivity(chooser)
         } catch (_: Throwable) {
@@ -925,9 +1009,12 @@ class LongCaptureController(
             val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
                 ?: error("アルバムへの保存先を作成できませんでした")
             try {
-                resolver.openOutputStream(uri)?.use { os ->
-                    if (!bitmap.compress(format, quality, os)) {
-                        error("画像のエンコードに失敗しました")
+                resolver.openOutputStream(uri)?.use { rawOs ->
+                    BufferedOutputStream(rawOs, 64 * 1024).use { os ->
+                        if (!bitmap.compress(format, quality, os)) {
+                            error("画像のエンコードに失敗しました")
+                        }
+                        os.flush()
                     }
                 } ?: error("出力ストリームを開けませんでした")
                 val done = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
@@ -944,12 +1031,15 @@ class LongCaptureController(
             )
             if (!dir.exists()) dir.mkdirs()
             val outFile = File(dir, displayName)
-            FileOutputStream(outFile).use { fos ->
+            BufferedOutputStream(FileOutputStream(outFile), 64 * 1024).use { fos ->
                 if (!bitmap.compress(format, quality, fos)) {
                     error("画像のエンコードに失敗しました")
                 }
+                fos.flush()
             }
-            return null
+            return runCatching {
+                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
+            }.getOrNull()
         }
     }
 

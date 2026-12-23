@@ -36,15 +36,20 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.windowInsetsTopHeight
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedTextField
@@ -79,7 +84,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.grandsumo.app.ui.capture.CaptureMode
 import com.grandsumo.app.ui.capture.CaptureProgressState
@@ -123,8 +130,13 @@ private data class NavSnapshot(val depth: Int, val route: AppRoute)
 @Immutable
 sealed interface AppRoute {
     @Immutable data object Home : AppRoute
-    @Immutable data class Banzuke(val bashoId: String) : AppRoute
-    @Immutable data class Torikumi(val bashoId: String, val initialDay: Int? = null, val initialDiv: Int? = null) : AppRoute
+    @Immutable data class Banzuke(val bashoId: String, val reloadNonce: Int = 0) : AppRoute
+    @Immutable data class Torikumi(
+        val bashoId: String,
+        val initialDay: Int? = null,
+        val initialDiv: Int? = null,
+        val reloadNonce: Int = 0
+    ) : AppRoute
     @Immutable data class Rikishi(val rikishiId: Int) : AppRoute
     @Immutable data class RikishiBasho(val rikishiId: Int, val bashoId: String?) : AppRoute
     @Immutable data class RikishiOpponent(val rikishiId: Int, val opponentId: Int) : AppRoute
@@ -150,7 +162,7 @@ class MainActivity : ComponentActivity() {
     private var popHandler: (() -> Unit)? = null
     private var captureCancelHandler: (() -> Boolean)? = null
 
-    private val backCallback = object : OnBackPressedCallback(true) {
+    private val backCallback = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() {
             if (captureCancelHandler?.invoke() == true) return
             val stack = app.navBackStack
@@ -159,7 +171,6 @@ class MainActivity : ComponentActivity() {
             } else {
                 isEnabled = false
                 onBackPressedDispatcher.onBackPressed()
-                isEnabled = true
             }
         }
     }
@@ -191,6 +202,7 @@ class MainActivity : ComponentActivity() {
                             database.isReady() && database.hasImagesReadyQuick()
                         }
                         if (!valid) {
+                            app.resetBootstrapForReacquire()
                             dataReady = false
                             return@LaunchedEffect
                         }
@@ -207,16 +219,10 @@ class MainActivity : ComponentActivity() {
                 }
 
                 if (!dataReady) {
+                    SideEffect { backCallback.isEnabled = false }
                     LaunchSplashScreen(
-                        syncEngine = syncEngine,
-                        onReady = {
-                            val ok = database.isReady() && database.hasImagesReadyQuick()
-                            if (ok) {
-                                app.notifyImagesUpdated()
-                            }
-                            dataReady = ok
-                            ok
-                        }
+                        app = app,
+                        onReady = { dataReady = true }
                     )
                 } else {
                     CompositionLocalProvider(
@@ -229,8 +235,8 @@ class MainActivity : ComponentActivity() {
 
                         fun rootStateKey(route: AppRoute): String = when (route) {
                             is AppRoute.Home -> "root:Home"
-                            is AppRoute.Banzuke -> "root:Banzuke:${route.bashoId}"
-                            is AppRoute.Torikumi -> "root:Torikumi:${route.bashoId}:${route.initialDay ?: ""}"
+                            is AppRoute.Banzuke -> "root:Banzuke:${route.bashoId}${if (route.reloadNonce > 0) ":r${route.reloadNonce}" else ""}"
+                            is AppRoute.Torikumi -> "root:Torikumi:${route.bashoId}:${route.initialDay ?: ""}${if (route.reloadNonce > 0) ":r${route.reloadNonce}" else ""}"
                             is AppRoute.Search -> "root:Search"
                             is AppRoute.Records -> "root:Records"
                             else -> "root:$route"
@@ -239,11 +245,14 @@ class MainActivity : ComponentActivity() {
                         fun stateKeyOf(depth: Int, route: AppRoute): String =
                             if (depth == 1) rootStateKey(route) else "$depth:$route"
 
+                        val pendingNavJob = remember { arrayOfNulls<Job>(1) }
                         val push: (AppRoute) -> Unit = remember(backStack) {
                             { route -> backStack.add(route) }
                         }
                         val pop: () -> Unit = remember(backStack, stateHolder) {
                             {
+                                pendingNavJob[0]?.cancel()
+                                pendingNavJob[0] = null
                                 if (backStack.size > 1) {
                                     val removedDepth = backStack.size
                                     val removedRoute = backStack.removeAt(backStack.lastIndex)
@@ -255,6 +264,8 @@ class MainActivity : ComponentActivity() {
 
                         val switchRootTab: (Int) -> Unit = remember(backStack, stateHolder) {
                             { tabIdx ->
+                                pendingNavJob[0]?.cancel()
+                                pendingNavJob[0] = null
                                 val bid = latestBashoState
                                 val toriBid = latestTorikumiBashoState.ifBlank { bid }
                                 val target = when (tabIdx) {
@@ -264,11 +275,20 @@ class MainActivity : ComponentActivity() {
                                     3 -> AppRoute.Search()
                                     else -> AppRoute.Records
                                 }
-                                // Keep root tab saved states intact; only clear popped detail screens (depth > 1)
+                                // Keep normal root tab saved states intact; clear popped detail screens (depth > 1)
+                                // and any transient depth-1 reloadNonce / deep-linked day state keys.
                                 for (idx in backStack.lastIndex downTo 1) {
                                     stateHolder.removeState(stateKeyOf(idx + 1, backStack[idx]))
                                 }
-                                if (backStack.size != 1 || backStack[0]::class != target::class) {
+                                val prevRoot = backStack.firstOrNull()
+                                if (backStack.size != 1 || prevRoot == null || prevRoot::class != target::class) {
+                                    if (prevRoot != null && (
+                                            (prevRoot is AppRoute.Banzuke && prevRoot.reloadNonce > 0) ||
+                                            (prevRoot is AppRoute.Torikumi && (prevRoot.reloadNonce > 0 || prevRoot.initialDay != null))
+                                        )
+                                    ) {
+                                        stateHolder.removeState(stateKeyOf(1, prevRoot))
+                                    }
                                     backStack.clear()
                                     backStack.add(target)
                                 }
@@ -286,24 +306,51 @@ class MainActivity : ComponentActivity() {
                             else -> 0
                         }
 
-                        val sumoNavigator = remember(database, push) {
+                        val navScope = rememberCoroutineScope()
+                        val sumoNavigator = remember(database, push, navScope) {
                             SumoNavigator(
                                 openBanzuke = { push(AppRoute.Banzuke(it)) },
                                 openRikishiBasho = { rid, bid -> push(AppRoute.RikishiBasho(rid, bid)) },
                                 openOpponent = { r1, r2 -> push(AppRoute.RikishiOpponent(r1, r2)) },
                                 openHeyaByName = { name ->
                                     val clean = name.substringAfterLast("→").trim().removeSuffix("部屋")
-                                    val hid = database.resolveHeyaIdSync(clean)
-                                    if (hid != null) {
-                                        push(AppRoute.HeyaDetail(hid))
+                                    if (database.isHeyaNameCacheReady()) {
+                                        val cachedHid = database.peekHeyaIdSync(clean)
+                                        if (cachedHid != null) {
+                                            push(AppRoute.HeyaDetail(cachedHid))
+                                        } else if (clean.isNotBlank()) {
+                                            push(AppRoute.Search(initialHeya = clean))
+                                        }
                                     } else if (clean.isNotBlank()) {
-                                        push(AppRoute.Search(initialHeya = clean))
+                                        val originDepth = backStack.size
+                                        val originRoute = backStack.lastOrNull()
+                                        pendingNavJob[0]?.cancel()
+                                        pendingNavJob[0] = navScope.launch {
+                                            val resolvedHid = withContext(Dispatchers.IO) { database.resolveHeyaIdSync(clean) }
+                                            if (backStack.size == originDepth && backStack.lastOrNull() == originRoute) {
+                                                if (resolvedHid != null) {
+                                                    push(AppRoute.HeyaDetail(resolvedHid))
+                                                } else {
+                                                    push(AppRoute.Search(initialHeya = clean))
+                                                }
+                                            }
+                                        }
                                     }
                                 },
                                 openKimariteByName = { kName ->
-                                    val idx = database.resolveKimariteIdxSync(kName)
-                                    if (idx != null) {
-                                        push(AppRoute.KimariteDetail(idx))
+                                    val cachedIdx = database.peekKimariteIdxSync(kName)
+                                    if (cachedIdx != null) {
+                                        push(AppRoute.KimariteDetail(cachedIdx))
+                                    } else if (kName.isNotBlank()) {
+                                        val originDepth = backStack.size
+                                        val originRoute = backStack.lastOrNull()
+                                        pendingNavJob[0]?.cancel()
+                                        pendingNavJob[0] = navScope.launch {
+                                            val resolvedIdx = withContext(Dispatchers.IO) { database.resolveKimariteIdxSync(kName) }
+                                            if (resolvedIdx != null && backStack.size == originDepth && backStack.lastOrNull() == originRoute) {
+                                                push(AppRoute.KimariteDetail(resolvedIdx))
+                                            }
+                                        }
                                     }
                                 },
                                 openSearchFiltered = { heya, bp, tier, uni ->
@@ -324,7 +371,11 @@ class MainActivity : ComponentActivity() {
                         val captureController = remember(captureScope) {
                             LongCaptureController(applicationContext, captureScope)
                         }
+                        val shouldInterceptBack = backStack.size > 1 ||
+                            captureController.isCapturing ||
+                            captureController.pendingPrompt != null
                         SideEffect {
+                            backCallback.isEnabled = shouldInterceptBack
                             captureCancelHandler = {
                                 when {
                                     captureController.pendingPrompt != null -> {
@@ -556,10 +607,25 @@ class MainActivity : ComponentActivity() {
                                                         .weight(1f)
                                                         .fillMaxHeight()
                                                         .background(SumoColors.Page)
-                                                        .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.End))
-                                                        .navigationBarsPadding()
                                                 ) {
-                                                    screenContent()
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .windowInsetsTopHeight(WindowInsets.statusBars)
+                                                            .background(SumoColors.Indigo)
+                                                    )
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxSize()
+                                                            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.End))
+                                                            .windowInsetsPadding(
+                                                                WindowInsets.navigationBars.only(
+                                                                    WindowInsetsSides.End + WindowInsetsSides.Bottom
+                                                                )
+                                                            )
+                                                    ) {
+                                                        screenContent()
+                                                    }
                                                 }
                                             }
                                         } else {
@@ -588,19 +654,23 @@ class MainActivity : ComponentActivity() {
                                         app = app,
                                         useNavigationRail = windowLayout.useNavigationRail,
                                         onOpenLatestTorikumi = { bid, day ->
-                                            val target = AppRoute.Torikumi(bid, initialDay = day)
-                                            if (backStack.lastOrNull() is AppRoute.Torikumi) {
+                                            val curTop = backStack.lastOrNull()
+                                            if (curTop is AppRoute.Torikumi) {
+                                                val target = AppRoute.Torikumi(bid, initialDay = day, reloadNonce = curTop.reloadNonce + 1)
+                                                stateHolder.removeState(stateKeyOf(backStack.size, curTop))
                                                 backStack[backStack.lastIndex] = target
                                             } else {
-                                                push(target)
+                                                push(AppRoute.Torikumi(bid, initialDay = day))
                                             }
                                         },
                                         onOpenLatestBanzuke = { bid ->
-                                            val target = AppRoute.Banzuke(bid)
-                                            if (backStack.lastOrNull() is AppRoute.Banzuke) {
+                                            val curTop = backStack.lastOrNull()
+                                            if (curTop is AppRoute.Banzuke) {
+                                                val target = AppRoute.Banzuke(bid, reloadNonce = curTop.reloadNonce + 1)
+                                                stateHolder.removeState(stateKeyOf(backStack.size, curTop))
                                                 backStack[backStack.lastIndex] = target
                                             } else {
-                                                push(target)
+                                                push(AppRoute.Banzuke(bid))
                                             }
                                         }
                                     )
@@ -925,7 +995,10 @@ private fun CaptureRangeDialog(
         },
         text = {
             Column(
-                modifier = Modifier.fillMaxWidth().widthIn(max = 420.dp),
+                modifier = Modifier
+                    .widthIn(max = 420.dp)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(

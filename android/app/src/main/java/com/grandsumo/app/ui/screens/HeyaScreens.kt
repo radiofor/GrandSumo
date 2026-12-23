@@ -104,7 +104,7 @@ fun HeyaListScreen(
             onBack = onBack
         )
         Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-            Column(modifier = Modifier.fillMaxSize().widthIn(max = 1160.dp)) {
+            Column(modifier = Modifier.widthIn(max = 1160.dp).fillMaxSize()) {
                 // Compact 4-way sort bar (五十音順 / 力士数順 / 関取数順 / 協会員順)
                 Row(
                     modifier = Modifier
@@ -324,7 +324,7 @@ fun HeyaDetailScreen(
             alwaysFull = true
         )
         Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-        Box(modifier = Modifier.fillMaxSize().widthIn(max = 900.dp)) {
+        Box(modifier = Modifier.widthIn(max = 900.dp).fillMaxSize()) {
             LazyColumn(state = listState, modifier = Modifier.fillMaxSize().captureViewport(heyaDetailCaptureTarget)) {
                 if (hasLoaded && heya == null) {
                     item {

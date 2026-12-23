@@ -118,8 +118,8 @@ fun DataSyncScreen(
         ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
                 .widthIn(max = 760.dp)
+                .fillMaxWidth()
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {

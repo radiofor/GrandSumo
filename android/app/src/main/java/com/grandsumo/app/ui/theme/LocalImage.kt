@@ -25,6 +25,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -86,22 +87,29 @@ private object LocalBitmapCache {
     }
 
     private val inFlight = ConcurrentHashMap<String, Deferred<ImageBitmap?>>()
+    private val cacheEpoch = AtomicInteger(0)
 
     fun get(key: String): ImageBitmap? = cache.get(key)?.bitmap
 
     fun hasInFlight(): Boolean = inFlight.isNotEmpty()
 
     fun clear() {
+        cacheEpoch.incrementAndGet()
+        inFlight.clear()
         cache.evictAll()
     }
 
     suspend fun getOrDecode(key: String, file: File, maxDimPx: Int): ImageBitmap? {
         cache.get(key)?.let { return it.bitmap }
+        val startEpoch = cacheEpoch.get()
+        val flightKey = "$startEpoch:$key"
         val candidate = ImageDecodeScope.async(start = CoroutineStart.LAZY) {
             try {
-                cache.get(key)?.let { return@async it.bitmap }
+                if (cacheEpoch.get() == startEpoch) {
+                    cache.get(key)?.let { return@async it.bitmap }
+                }
                 val decoded = decodeSampled(file, maxDimPx)
-                if (decoded != null) {
+                if (decoded != null && cacheEpoch.get() == startEpoch) {
                     cache.put(key, decoded)
                 }
                 decoded?.bitmap
@@ -109,12 +117,12 @@ private object LocalBitmapCache {
                 null
             }
         }
-        val existing = inFlight.putIfAbsent(key, candidate)
+        val existing = inFlight.putIfAbsent(flightKey, candidate)
         val active = if (existing != null) {
             candidate.cancel()
             existing
         } else {
-            candidate.invokeOnCompletion { inFlight.remove(key, candidate) }
+            candidate.invokeOnCompletion { inFlight.remove(flightKey, candidate) }
             candidate.start()
             candidate
         }
@@ -127,6 +135,9 @@ fun clearLocalBitmapCache() {
     LocalBitmapCache.clear()
 }
 
+private fun isAnimatedGifSupported(f: File): Boolean =
+    f.name.endsWith(".gif", ignoreCase = true) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+
 @Composable
 fun LocalSumoImage(
     db: SumoDatabase,
@@ -136,14 +147,16 @@ fun LocalSumoImage(
     contentScale: ContentScale = ContentScale.Crop,
     alignment: Alignment? = null,
     placeholderText: String = "",
-    maxDecodePx: Int = 256
+    maxDecodePx: Int = 256,
+    placeholderBackground: Color = SumoColors.IndigoSoft,
+    animateGif: Boolean = true
 ) {
     val reloadTick = LocalImageReloadTick.current
 
     // Fast synchronous Frame-0 lookup: O(1) image inventory + O(1) LRU bitmap cache (zero syscalls, zero coroutines!)
-    val initialPair = remember(localPath, maxDecodePx, reloadTick) {
+    val initialPair = remember(localPath, maxDecodePx, reloadTick, animateGif) {
         val f = db.peekImageFile(localPath)
-        val bmp = if (f != null && !f.name.endsWith(".gif", ignoreCase = true)) {
+        val bmp = if (f != null && !(animateGif && isAnimatedGifSupported(f))) {
             LocalBitmapCache.get("${f.absolutePath}@$maxDecodePx")
         } else {
             null
@@ -153,14 +166,14 @@ fun LocalSumoImage(
     }
 
     val cachedAtStart = initialPair.second
-    var resolvedFile by remember(localPath, maxDecodePx, reloadTick) { mutableStateOf(initialPair.first) }
-    var bitmap by remember(localPath, maxDecodePx, reloadTick) { mutableStateOf(cachedAtStart) }
-    var fileResolved by remember(localPath, maxDecodePx, reloadTick) { mutableStateOf(initialPair.third) }
-    var decodeFailed by remember(localPath, maxDecodePx, reloadTick) { mutableStateOf(false) }
+    var resolvedFile by remember(localPath, maxDecodePx, reloadTick, animateGif) { mutableStateOf(initialPair.first) }
+    var bitmap by remember(localPath, maxDecodePx, reloadTick, animateGif) { mutableStateOf(cachedAtStart) }
+    var fileResolved by remember(localPath, maxDecodePx, reloadTick, animateGif) { mutableStateOf(initialPair.third) }
+    var decodeFailed by remember(localPath, maxDecodePx, reloadTick, animateGif) { mutableStateOf(false) }
 
     // Single combined IO hop only on cache miss (resolves file if needed + decodes on app-scoped bounded pool)
     if (cachedAtStart == null && !localPath.isNullOrBlank()) {
-        LaunchedEffect(localPath, maxDecodePx, reloadTick) {
+        LaunchedEffect(localPath, maxDecodePx, reloadTick, animateGif) {
             activeImageLoadCount.incrementAndGet()
             try {
                 val f = if (fileResolved) {
@@ -171,7 +184,7 @@ fun LocalSumoImage(
                     fileResolved = true
                     found
                 }
-                if (f != null && !f.name.endsWith(".gif", ignoreCase = true)) {
+                if (f != null && !(animateGif && isAnimatedGifSupported(f))) {
                     val cacheKey = "${f.absolutePath}@$maxDecodePx"
                     val loaded = LocalBitmapCache.getOrDecode(cacheKey, f, maxDecodePx)
                     if (loaded != null) {
@@ -190,7 +203,7 @@ fun LocalSumoImage(
     val file = resolvedFile
     if (file == null) {
         Box(
-            modifier = modifier.background(SumoColors.IndigoSoft),
+            modifier = modifier.background(placeholderBackground),
             contentAlignment = Alignment.Center
         ) {
             if (fileResolved && placeholderText.isNotEmpty()) {
@@ -205,16 +218,35 @@ fun LocalSumoImage(
         return
     }
 
-    if (file.name.endsWith(".gif", ignoreCase = true) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-        var gifDrawable by remember(file.absolutePath, reloadTick) { mutableStateOf<Drawable?>(null) }
-        LaunchedEffect(file.absolutePath, reloadTick) {
-            gifDrawable = withContext(ImageDecodeDispatcher) {
-                try {
-                    val src = ImageDecoder.createSource(file)
-                    ImageDecoder.decodeDrawable(src)
-                } catch (_: Throwable) {
-                    null
+    if (animateGif && isAnimatedGifSupported(file)) {
+        var gifDrawable by remember(file.absolutePath, maxDecodePx, reloadTick) { mutableStateOf<Drawable?>(null) }
+        var gifFailed by remember(file.absolutePath, maxDecodePx, reloadTick) { mutableStateOf(false) }
+        LaunchedEffect(file.absolutePath, maxDecodePx, reloadTick) {
+            activeImageLoadCount.incrementAndGet()
+            try {
+                val decoded = withContext(ImageDecodeDispatcher) {
+                    try {
+                        val src = ImageDecoder.createSource(file)
+                        ImageDecoder.decodeDrawable(src) { decoder, info, _ ->
+                            val sz = info.size
+                            val maxEdge = maxOf(sz.width, sz.height)
+                            val cap = maxDecodePx.coerceAtLeast(128)
+                            if (maxEdge > cap && maxEdge > 0) {
+                                val scale = cap.toFloat() / maxEdge.toFloat()
+                                decoder.setTargetSize(
+                                    (sz.width * scale).toInt().coerceAtLeast(1),
+                                    (sz.height * scale).toInt().coerceAtLeast(1)
+                                )
+                            }
+                        }
+                    } catch (_: Throwable) {
+                        null
+                    }
                 }
+                gifDrawable = decoded
+                gifFailed = decoded == null
+            } finally {
+                activeImageLoadCount.decrementAndGet()
             }
         }
         DisposableEffect(gifDrawable) {
@@ -226,7 +258,19 @@ fun LocalSumoImage(
         }
         val currentDr = gifDrawable
         if (currentDr == null) {
-            Box(modifier = modifier.background(SumoColors.IndigoSoft))
+            Box(
+                modifier = modifier.background(placeholderBackground),
+                contentAlignment = Alignment.Center
+            ) {
+                if (gifFailed && placeholderText.isNotEmpty()) {
+                    Text(
+                        placeholderText.take(2),
+                        color = SumoColors.IndigoMid,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
         } else {
             AndroidView(
                 modifier = modifier,
@@ -265,13 +309,19 @@ fun LocalSumoImage(
 
     val bmp = bitmap
     val isCapturing = LocalIsCapturing.current
-    val revealAlpha by animateFloatAsState(
-        targetValue = if (bmp != null) 1f else 0f,
-        animationSpec = tween(durationMillis = if (cachedAtStart != null || isCapturing) 0 else 90),
-        label = "localImgAlpha"
-    )
+    // Skip creating an Animatable + Channel + LaunchedEffect coroutine pipeline for cached thumbnails & capture mode
+    val revealAlpha = if (cachedAtStart != null || isCapturing) {
+        1f
+    } else {
+        val animated by animateFloatAsState(
+            targetValue = if (bmp != null) 1f else 0f,
+            animationSpec = tween(durationMillis = 90),
+            label = "localImgAlpha"
+        )
+        animated
+    }
     Box(
-        modifier = modifier.background(SumoColors.IndigoSoft),
+        modifier = modifier.background(placeholderBackground),
         contentAlignment = Alignment.Center
     ) {
         if (bmp != null) {
@@ -308,11 +358,21 @@ fun LocalSumoImage(
 private fun decodeSampled(file: File, maxDimPx: Int): CachedBitmapEntry? {
     return try {
         val path = file.absolutePath
+        val isOpaqueJpeg = path.endsWith(".jpg", ignoreCase = true) || path.endsWith(".jpeg", ignoreCase = true)
+        // Fast single-pass decode ONLY for tiny opaque JPEG thumbnails (<= 4 KB, covering all 633 60x60 thumbs
+        // without skipping downsampling on small compressed 600x600 GIFs or 420x315 JPEGs)
+        if (isOpaqueJpeg && file.length() <= 4L * 1024L) {
+            val fastOpts = BitmapFactory.Options().apply {
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
+            val raw = BitmapFactory.decodeFile(path, fastOpts) ?: return null
+            val kb = (raw.allocationByteCount / 1024).coerceAtLeast(1)
+            return CachedBitmapEntry(raw.asImageBitmap().apply { prepareToDraw() }, kb)
+        }
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(path, bounds)
         val rawW = bounds.outWidth
         val rawH = bounds.outHeight
-        val isOpaqueJpeg = path.endsWith(".jpg", ignoreCase = true) || path.endsWith(".jpeg", ignoreCase = true)
         if (rawW <= 0 || rawH <= 0) {
             val raw = BitmapFactory.decodeFile(path) ?: return null
             val kb = (raw.allocationByteCount / 1024).coerceAtLeast(1)

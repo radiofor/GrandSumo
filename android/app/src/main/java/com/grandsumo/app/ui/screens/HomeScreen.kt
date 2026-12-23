@@ -581,13 +581,13 @@ fun HomeScreen(
         ) {
             Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = if (useTwoPaneDashboard) 1180.dp else 780.dp),
+                    .widthIn(max = if (useTwoPaneDashboard) 1180.dp else 780.dp)
+                    .fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
@@ -595,7 +595,10 @@ fun HomeScreen(
                         color = Color.White,
                         fontSize = if (layout.isShortHeight) 19.sp else 21.sp,
                         fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.2.sp
+                        letterSpacing = 1.2.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
                     HomeSyncControls(app = app)
                 }
@@ -616,8 +619,8 @@ fun HomeScreen(
                 val tightHeight = maxHeight < 420.dp
                 Row(
                     modifier = Modifier
-                        .fillMaxSize()
                         .widthIn(max = 1180.dp)
+                        .fillMaxSize()
                         .padding(horizontal = hPad, vertical = 10.dp),
                     horizontalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
@@ -657,8 +660,8 @@ fun HomeScreen(
                 val useThreeColPortrait = layout.contentWidthDp >= 600.dp
                 Column(
                     modifier = Modifier
-                        .fillMaxSize()
                         .widthIn(max = if (useTwoPaneDashboard) 1180.dp else 780.dp)
+                        .fillMaxSize()
                         .captureViewport(homeCaptureTarget)
                         .let { if (needsScroll) it.verticalScroll(captureScrollState) else it }
                         .padding(horizontal = hPad, vertical = 10.dp),
@@ -706,7 +709,10 @@ private fun HomeSyncControls(app: GrandSumoApp) {
                 color = Color.White.copy(alpha = 0.78f),
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Medium,
-                softWrap = false
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                softWrap = false,
+                modifier = Modifier.widthIn(max = 128.dp)
             )
         }
         Row(

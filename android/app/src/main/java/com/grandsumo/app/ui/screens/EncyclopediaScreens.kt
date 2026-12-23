@@ -106,6 +106,7 @@ private val JP_COLLATOR: Collator by lazy {
     Collator.getInstance(Locale.JAPANESE).apply { strength = Collator.SECONDARY }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun KimariteListScreen(
     db: SumoDatabase,
@@ -137,7 +138,7 @@ fun KimariteListScreen(
         SumoTopBar(title = "決まり手図鑑", onBack = onBack)
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-            Column(modifier = Modifier.fillMaxSize().widthIn(max = 1160.dp)) {
+            Column(modifier = Modifier.widthIn(max = 1160.dp).fillMaxSize()) {
         SumoSearchField(
             value = query,
             onValueChange = { query = it },
@@ -251,7 +252,7 @@ fun KimariteListScreen(
             Box(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
             LazyColumn(
                 state = pageListState,
-                modifier = Modifier.fillMaxSize().captureViewport(kimCaptureTarget).padding(top = 4.dp),
+                modifier = Modifier.fillMaxSize().padding(top = 4.dp).captureViewport(kimCaptureTarget),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 if (hasLoaded && snapFiltered.isEmpty()) {
@@ -288,7 +289,9 @@ fun KimariteListScreen(
                                     .clip(RoundedCornerShape(8.dp))
                                     .border(0.5.dp, SumoColors.TableBorder, RoundedCornerShape(8.dp)),
                                 contentScale = ContentScale.Crop,
-                                placeholderText = k.name
+                                placeholderText = k.name,
+                                maxDecodePx = 160,
+                                animateGif = false
                             )
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Row(
@@ -296,10 +299,11 @@ fun KimariteListScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Row(
+                                    FlowRow(
                                         modifier = Modifier.weight(1f).padding(end = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(1.dp),
+                                        itemVerticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(k.name, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold, color = SumoColors.Heading)
                                         Text(k.kana, fontSize = 10.5.sp, color = SumoColors.MutedText)
@@ -419,7 +423,7 @@ fun KimariteDetailScreen(
             alwaysFull = true
         )
         Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-        Box(modifier = Modifier.fillMaxSize().widthIn(max = 920.dp)) {
+        Box(modifier = Modifier.widthIn(max = 920.dp).fillMaxSize()) {
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize().captureViewport(kimDetailCaptureTarget),
@@ -771,13 +775,15 @@ fun RekidaiScreen(
         )
     }
     var selectedTier by rememberSaveable { mutableIntStateOf(1) }
-    val initialTierList = remember { db.peekRikishiByHighestRankTier(selectedTier) }
+    var tierQuery by rememberSaveable { mutableStateOf("") }
+    var debouncedTierQuery by remember { mutableStateOf(tierQuery) }
+    val initialTierList = remember {
+        if (tierQuery.isNotBlank()) null else db.peekRikishiByHighestRankTier(selectedTier)
+    }
     var tierByKey by remember {
         mutableStateOf<Map<Int, List<RikishiRankTierEntry>>>(if (initialTierList != null) mapOf(selectedTier to initialTierList) else emptyMap())
     }
     var activeTierKey by remember { mutableStateOf(if (initialTierList != null) selectedTier else null) }
-    var tierQuery by rememberSaveable { mutableStateOf("") }
-    var debouncedTierQuery by remember { mutableStateOf(tierQuery) }
     val nav = LocalSumoNavigator.current
 
     LaunchedEffect(tierQuery) {
@@ -843,7 +849,7 @@ fun RekidaiScreen(
         )
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-        Column(modifier = Modifier.fillMaxSize().widthIn(max = 1140.dp)) {
+        Column(modifier = Modifier.widthIn(max = 1140.dp).fillMaxSize()) {
         SegmentedTabGrid(
             items = REKIDAI_MODE_TABS,
             selected = mainMode,
@@ -1251,12 +1257,12 @@ fun YushoSanshoScreen(
         if (searchQuery.isNotBlank()) {
             null
         } else when {
-            tab == 0 && divCode == 0 -> db.peekAllTimeYushoAllDivisions()?.let { list ->
+            tab == 0 && divCode == 0 -> db.peekAllTimeYushoAllDivisionsGrouped()?.let { grouped ->
                 YushoSanshoViewSnapshot(
                     key = "0_0",
                     tab = 0,
                     divCode = 0,
-                    groupedYusho = list.groupBy { it.bashoId }.entries.toList()
+                    groupedYusho = grouped
                 )
             }
             tab == 0 && divCode > 0 -> db.peekAllTimeYusho(divCode)?.let { list ->
@@ -1267,21 +1273,26 @@ fun YushoSanshoScreen(
                     singleYusho = list
                 )
             }
-            else -> db.peekAllTimeSansho()?.let { list ->
-                val filtered = if (sanshoFilter == "すべて") list else list.filter { it.awardName.contains(sanshoFilter) }
+            sanshoFilter == "すべて" -> db.peekAllTimeSanshoGrouped()?.let { grouped ->
                 YushoSanshoViewSnapshot(
-                    key = "1_$sanshoFilter",
+                    key = "1_すべて",
                     tab = 1,
                     divCode = 0,
-                    groupedSansho = filtered.groupBy { it.bashoId }.entries.toList()
+                    groupedSansho = grouped
                 )
             }
+            else -> null
         }
     }
     var snapshotsByKey by remember {
         mutableStateOf<Map<String, YushoSanshoViewSnapshot>>(if (initialSnapshot != null) mapOf(initialSnapshot.key to initialSnapshot) else emptyMap())
     }
     var activePageKey by remember { mutableStateOf(initialSnapshot?.key) }
+    var lastLoadedSig by remember {
+        mutableStateOf(
+            if (initialSnapshot != null) "$tab|$divCode|$sanshoFilter||$dataRevision" else ""
+        )
+    }
 
     LaunchedEffect(searchQuery) {
         if (searchQuery.isEmpty()) debouncedQuery = ""
@@ -1291,17 +1302,23 @@ fun YushoSanshoScreen(
         }
     }
 
-    // Load + filter off-main and update snapshotsByKey in-place; advancing activePageKey ONLY on real tab/div change
-    // eliminates blank flash on search typing & dataRevision updates!
+    // Load + filter off-main and update snapshotsByKey in-place; skip redundant Frame-1 work when pre-grouped initialSnapshot already matches!
     LaunchedEffect(tab, divCode, sanshoFilter, debouncedQuery, dataRevision) {
         val q = debouncedQuery.trim()
+        val sig = "$tab|$divCode|$sanshoFilter|$q|$dataRevision"
+        if (sig == lastLoadedSig && activePageKey != null && snapshotsByKey[activePageKey] != null) {
+            return@LaunchedEffect
+        }
         val nextSnap = if (tab == 0 && divCode == 0) {
-            val raw = db.peekAllTimeYushoAllDivisions() ?: db.getAllTimeYushoAllDivisions()
-            val grouped = withContext(Dispatchers.Default) {
-                val filtered = if (q.isEmpty()) raw else raw.filter {
-                    it.shikona.contains(q, ignoreCase = true) || it.bashoLabel.contains(q, ignoreCase = true) || it.bashoId.contains(q)
+            val grouped = if (q.isEmpty()) {
+                db.peekAllTimeYushoAllDivisionsGrouped() ?: db.getAllTimeYushoAllDivisionsGrouped()
+            } else {
+                val raw = db.peekAllTimeYushoAllDivisions() ?: db.getAllTimeYushoAllDivisions()
+                withContext(Dispatchers.Default) {
+                    raw.filter {
+                        it.shikona.contains(q, ignoreCase = true) || it.bashoLabel.contains(q, ignoreCase = true) || it.bashoId.contains(q)
+                    }.groupBy { it.bashoId }.entries.toList()
                 }
-                filtered.groupBy { it.bashoId }.entries.toList()
             }
             YushoSanshoViewSnapshot(
                 key = "0_0",
@@ -1327,13 +1344,16 @@ fun YushoSanshoScreen(
                 singleYusho = filtered
             )
         } else {
-            val raw = db.peekAllTimeSansho() ?: db.getAllTimeSansho()
-            val grouped = withContext(Dispatchers.Default) {
-                val filtered = raw.filter { s ->
-                    (sanshoFilter == "すべて" || s.awardName.contains(sanshoFilter)) &&
-                        (q.isEmpty() || s.shikona.contains(q, ignoreCase = true) || s.bashoLabel.contains(q, ignoreCase = true) || s.bashoId.contains(q))
+            val grouped = if (q.isEmpty() && sanshoFilter == "すべて") {
+                db.peekAllTimeSanshoGrouped() ?: db.getAllTimeSanshoGrouped()
+            } else {
+                val raw = db.peekAllTimeSansho() ?: db.getAllTimeSansho()
+                withContext(Dispatchers.Default) {
+                    raw.filter { s ->
+                        (sanshoFilter == "すべて" || s.awardName.contains(sanshoFilter)) &&
+                            (q.isEmpty() || s.shikona.contains(q, ignoreCase = true) || s.bashoLabel.contains(q, ignoreCase = true) || s.bashoId.contains(q))
+                    }.groupBy { it.bashoId }.entries.toList()
                 }
-                filtered.groupBy { it.bashoId }.entries.toList()
             }
             YushoSanshoViewSnapshot(
                 key = "1_$sanshoFilter",
@@ -1348,6 +1368,7 @@ fun YushoSanshoScreen(
             put(nextSnap.key, nextSnap)
         }
         activePageKey = nextSnap.key
+        lastLoadedSig = sig
     }
 
     Column(
@@ -1358,7 +1379,7 @@ fun YushoSanshoScreen(
         SumoTopBar(title = "歴代優勝・三賞一覧", onBack = onBack)
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-        Column(modifier = Modifier.fillMaxSize().widthIn(max = 980.dp)) {
+        Column(modifier = Modifier.widthIn(max = 980.dp).fillMaxSize()) {
         SumoSearchField(
             value = searchQuery,
             onValueChange = { searchQuery = it },
@@ -1441,7 +1462,7 @@ fun YushoSanshoScreen(
             Box(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
             LazyColumn(
                 state = pageListState,
-                modifier = Modifier.fillMaxSize().captureViewport(yushoCaptureTarget).padding(top = 4.dp),
+                modifier = Modifier.fillMaxSize().padding(top = 4.dp).captureViewport(yushoCaptureTarget),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 if (activeTab == 0 && activeDiv == 0) {
@@ -1637,7 +1658,8 @@ fun YushoSanshoScreen(
                                         fontWeight = FontWeight.Bold,
                                         color = if (y.rikishiId != null) SumoColors.Link else SumoColors.Heading,
                                         maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
                                     )
                                     if (!y.countNote.isNullOrBlank()) {
                                         Text(
@@ -1991,7 +2013,7 @@ fun RecordsScreen(
     ) {
         SumoTopBar(title = "歴代通算記録ランキング", onBack = onBack)
         Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-        Column(modifier = Modifier.fillMaxSize().widthIn(max = 1140.dp)) {
+        Column(modifier = Modifier.widthIn(max = 1140.dp).fillMaxSize()) {
         SegmentedTabGrid(
             items = modes,
             selected = mode,

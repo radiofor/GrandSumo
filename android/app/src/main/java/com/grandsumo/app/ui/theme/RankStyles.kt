@@ -1,11 +1,11 @@
 package com.grandsumo.app.ui.theme
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -18,6 +18,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -339,139 +340,182 @@ fun RankOrnamentOverlay(
     compact: Boolean = false
 ) {
     if (style.tier == SumoRankTier.MAEZUMO || style.tier == SumoRankTier.BANZUKEGAI) return
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val col = style.ornamentColor
-        val col2 = style.ornamentSecondaryColor
+    Spacer(
+        modifier = modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
+            val col = style.ornamentColor
+            val col2 = style.ornamentSecondaryColor
 
-        when (style.tier) {
-            SumoRankTier.YOKOZUNA -> {
-                val inset = if (compact) 3.dp.toPx() else 4.dp.toPx()
-                val cr = if (compact) 8.dp.toPx() else 9.dp.toPx()
-                // Inner delicate double-gold hairline frame
-                drawRoundRect(
-                    color = col2.copy(alpha = 0.70f),
-                    topLeft = Offset(inset, inset),
-                    size = Size(w - inset * 2f, h - inset * 2f),
-                    cornerRadius = CornerRadius(cr, cr),
-                    style = Stroke(width = 0.9.dp.toPx())
-                )
-                // Ornate stepped gold corner brackets (紗綾形角飾り) at all 4 corners
-                val arm = if (compact) 11.dp.toPx() else 16.dp.toPx()
-                val step = if (compact) 3.5.dp.toPx() else 4.8.dp.toPx()
-                val cInset = inset + 2.dp.toPx()
-                val strokeMain = Stroke(width = 1.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                drawSteppedCorner(cInset, cInset, 1f, 1f, arm, step, col, strokeMain)
-                drawSteppedCorner(w - cInset, cInset, -1f, 1f, arm, step, col, strokeMain)
-                drawSteppedCorner(cInset, h - cInset, 1f, -1f, arm, step, col, strokeMain)
-                drawSteppedCorner(w - cInset, h - cInset, -1f, -1f, arm, step, col, strokeMain)
-
-                // Top & bottom centered gold diamond crest (菱紋) with flanking gold filigree lines
-                val dR = if (compact) 2.2.dp.toPx() else 2.8.dp.toPx()
-                val wing = if (compact) 10.dp.toPx() else 22.dp.toPx()
-                drawDiamondCrest(w / 2f, inset, dR, wing, col, col2)
-                drawDiamondCrest(w / 2f, h - inset, dR, wing, col, col2)
-            }
-
-            SumoRankTier.OZEKI -> {
-                val inset = if (compact) 3.5.dp.toPx() else 4.5.dp.toPx()
-                val arm = if (compact) 9.dp.toPx() else 13.dp.toPx()
-                val strokeMain = Stroke(width = 1.35.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                drawLCorner(inset, inset, 1f, 1f, arm, col, strokeMain)
-                drawLCorner(w - inset, inset, -1f, 1f, arm, col, strokeMain)
-                drawLCorner(inset, h - inset, 1f, -1f, arm, col, strokeMain)
-                drawLCorner(w - inset, h - inset, -1f, -1f, arm, col, strokeMain)
-                // Gold inner corner dots
-                val dotOff = inset + 4.dp.toPx()
-                val r = 1.5.dp.toPx()
-                drawDiamond(dotOff, dotOff, r, col2)
-                drawDiamond(w - dotOff, dotOff, r, col2)
-                drawDiamond(dotOff, h - dotOff, r, col2)
-                drawDiamond(w - dotOff, h - dotOff, r, col2)
-                // Subtle gold top/bottom center accent bars
-                val bar = if (compact) 12.dp.toPx() else 24.dp.toPx()
-                drawLine(col2.copy(alpha = 0.85f), Offset(w / 2f - bar, inset), Offset(w / 2f + bar, inset), strokeWidth = 1.2.dp.toPx(), cap = StrokeCap.Round)
-                drawLine(col2.copy(alpha = 0.85f), Offset(w / 2f - bar, h - inset), Offset(w / 2f + bar, h - inset), strokeWidth = 1.2.dp.toPx(), cap = StrokeCap.Round)
-            }
-
-            SumoRankTier.SEKIWAKE -> {
-                val inset = if (compact) 3.5.dp.toPx() else 4.5.dp.toPx()
-                val arm = if (compact) 8.dp.toPx() else 11.dp.toPx()
-                val strokeMain = Stroke(width = 1.25.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                drawLCorner(inset, inset, 1f, 1f, arm, col, strokeMain)
-                drawLCorner(w - inset, inset, -1f, 1f, arm, col, strokeMain)
-                drawLCorner(inset, h - inset, 1f, -1f, arm, col, strokeMain)
-                drawLCorner(w - inset, h - inset, -1f, -1f, arm, col, strokeMain)
-                // Top & bottom center crimson-gold diamond pip
-                drawDiamond(w / 2f, inset, 2.dp.toPx(), col2)
-                drawDiamond(w / 2f, h - inset, 2.dp.toPx(), col2)
-            }
-
-            SumoRankTier.KOMUSUBI -> {
-                val inset = if (compact) 3.5.dp.toPx() else 4.5.dp.toPx()
-                val arm = if (compact) 7.dp.toPx() else 9.5.dp.toPx()
-                val strokeMain = Stroke(width = 1.15.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                drawLCorner(inset, inset, 1f, 1f, arm, col.copy(alpha = 0.78f), strokeMain)
-                drawLCorner(w - inset, inset, -1f, 1f, arm, col.copy(alpha = 0.78f), strokeMain)
-                drawLCorner(inset, h - inset, 1f, -1f, arm, col.copy(alpha = 0.78f), strokeMain)
-                drawLCorner(w - inset, h - inset, -1f, -1f, arm, col.copy(alpha = 0.78f), strokeMain)
-                drawCircle(col2, radius = 1.4.dp.toPx(), center = Offset(w / 2f, inset))
-                drawCircle(col2, radius = 1.4.dp.toPx(), center = Offset(w / 2f, h - inset))
-            }
-
-            SumoRankTier.MAEGASHIRA -> {
-                val inset = 4.5.dp.toPx()
-                val arm = 6.dp.toPx()
-                val stroke = Stroke(width = 0.9.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                drawLCorner(inset, inset, 1f, 1f, arm, col.copy(alpha = 0.45f), stroke)
-                drawLCorner(w - inset, inset, -1f, 1f, arm, col.copy(alpha = 0.45f), stroke)
-                drawLCorner(inset, h - inset, 1f, -1f, arm, col.copy(alpha = 0.45f), stroke)
-                drawLCorner(w - inset, h - inset, -1f, -1f, arm, col.copy(alpha = 0.45f), stroke)
-            }
-
-            SumoRankTier.JURYO -> {
-                // Sekitori evergreen side sash accent lines
-                val xOff = 3.dp.toPx()
-                val yPad = 14.dp.toPx()
-                if (h > yPad * 2f) {
-                    drawLine(col.copy(alpha = 0.55f), Offset(xOff, yPad), Offset(xOff, h - yPad), strokeWidth = 1.6.dp.toPx(), cap = StrokeCap.Round)
-                    drawLine(col.copy(alpha = 0.55f), Offset(w - xOff, yPad), Offset(w - xOff, h - yPad), strokeWidth = 1.6.dp.toPx(), cap = StrokeCap.Round)
+            when (style.tier) {
+                SumoRankTier.YOKOZUNA -> {
+                    val inset = if (compact) 3.dp.toPx() else 4.dp.toPx()
+                    val cr = if (compact) 8.dp.toPx() else 9.dp.toPx()
+                    val innerCol = col2.copy(alpha = 0.70f)
+                    val innerStroke = Stroke(width = 0.9.dp.toPx())
+                    val arm = if (compact) 11.dp.toPx() else 16.dp.toPx()
+                    val step = if (compact) 3.5.dp.toPx() else 4.8.dp.toPx()
+                    val cInset = inset + 2.dp.toPx()
+                    val mainW = 1.5.dp.toPx()
+                    val dR = if (compact) 2.2.dp.toPx() else 2.8.dp.toPx()
+                    val wing = if (compact) 10.dp.toPx() else 22.dp.toPx()
+                    val wingStroke = 1.dp.toPx()
+                    val wingCol = col2.copy(alpha = 0.85f)
+                    val topDiamond = buildDiamondPath(w / 2f, inset, dR)
+                    val botDiamond = buildDiamondPath(w / 2f, h - inset, dR)
+                    val frameTopLeft = Offset(inset, inset)
+                    val frameSize = Size((w - inset * 2f).coerceAtLeast(0f), (h - inset * 2f).coerceAtLeast(0f))
+                    val frameCorner = CornerRadius(cr, cr)
+                    onDrawBehind {
+                        drawRoundRect(innerCol, frameTopLeft, frameSize, frameCorner, style = innerStroke)
+                        drawSteppedCorner(cInset, cInset, 1f, 1f, arm, step, col, mainW)
+                        drawSteppedCorner(w - cInset, cInset, -1f, 1f, arm, step, col, mainW)
+                        drawSteppedCorner(cInset, h - cInset, 1f, -1f, arm, step, col, mainW)
+                        drawSteppedCorner(w - cInset, h - cInset, -1f, -1f, arm, step, col, mainW)
+                        drawDiamondCrestCached(w / 2f, inset, dR, wing, wingStroke, col, wingCol, topDiamond)
+                        drawDiamondCrestCached(w / 2f, h - inset, dR, wing, wingStroke, col, wingCol, botDiamond)
+                    }
                 }
-                val bar = 16.dp.toPx()
-                drawLine(col2.copy(alpha = 0.7f), Offset(w / 2f - bar, 3.dp.toPx()), Offset(w / 2f + bar, 3.dp.toPx()), strokeWidth = 1.dp.toPx(), cap = StrokeCap.Round)
-            }
 
-            SumoRankTier.MAKUSHITA -> {
-                val y = 3.2.dp.toPx()
-                drawCircle(col.copy(alpha = 0.65f), radius = 1.3.dp.toPx(), center = Offset(w / 2f - 10.dp.toPx(), y))
-                drawCircle(col.copy(alpha = 0.65f), radius = 1.3.dp.toPx(), center = Offset(w / 2f + 10.dp.toPx(), y))
-            }
+                SumoRankTier.OZEKI -> {
+                    val inset = if (compact) 3.5.dp.toPx() else 4.5.dp.toPx()
+                    val arm = if (compact) 9.dp.toPx() else 13.dp.toPx()
+                    val mainW = 1.35.dp.toPx()
+                    val dotOff = inset + 4.dp.toPx()
+                    val r = 1.5.dp.toPx()
+                    val dTL = buildDiamondPath(dotOff, dotOff, r)
+                    val dTR = buildDiamondPath(w - dotOff, dotOff, r)
+                    val dBL = buildDiamondPath(dotOff, h - dotOff, r)
+                    val dBR = buildDiamondPath(w - dotOff, h - dotOff, r)
+                    val bar = if (compact) 12.dp.toPx() else 24.dp.toPx()
+                    val barCol = col2.copy(alpha = 0.85f)
+                    val barW = 1.2.dp.toPx()
+                    onDrawBehind {
+                        drawLCorner(inset, inset, 1f, 1f, arm, col, mainW)
+                        drawLCorner(w - inset, inset, -1f, 1f, arm, col, mainW)
+                        drawLCorner(inset, h - inset, 1f, -1f, arm, col, mainW)
+                        drawLCorner(w - inset, h - inset, -1f, -1f, arm, col, mainW)
+                        drawPath(dTL, color = col2)
+                        drawPath(dTR, color = col2)
+                        drawPath(dBL, color = col2)
+                        drawPath(dBR, color = col2)
+                        drawLine(barCol, Offset(w / 2f - bar, inset), Offset(w / 2f + bar, inset), strokeWidth = barW, cap = StrokeCap.Round)
+                        drawLine(barCol, Offset(w / 2f - bar, h - inset), Offset(w / 2f + bar, h - inset), strokeWidth = barW, cap = StrokeCap.Round)
+                    }
+                }
 
-            SumoRankTier.SANDANME -> {
-                val bar = 14.dp.toPx()
-                drawLine(col.copy(alpha = 0.45f), Offset(w / 2f - bar, 3.dp.toPx()), Offset(w / 2f + bar, 3.dp.toPx()), strokeWidth = 1.dp.toPx(), cap = StrokeCap.Round)
-                drawLine(col.copy(alpha = 0.45f), Offset(w / 2f - bar, h - 3.dp.toPx()), Offset(w / 2f + bar, h - 3.dp.toPx()), strokeWidth = 1.dp.toPx(), cap = StrokeCap.Round)
-            }
+                SumoRankTier.SEKIWAKE -> {
+                    val inset = if (compact) 3.5.dp.toPx() else 4.5.dp.toPx()
+                    val arm = if (compact) 8.dp.toPx() else 11.dp.toPx()
+                    val mainW = 1.25.dp.toPx()
+                    val r = 2.dp.toPx()
+                    val topD = buildDiamondPath(w / 2f, inset, r)
+                    val botD = buildDiamondPath(w / 2f, h - inset, r)
+                    onDrawBehind {
+                        drawLCorner(inset, inset, 1f, 1f, arm, col, mainW)
+                        drawLCorner(w - inset, inset, -1f, 1f, arm, col, mainW)
+                        drawLCorner(inset, h - inset, 1f, -1f, arm, col, mainW)
+                        drawLCorner(w - inset, h - inset, -1f, -1f, arm, col, mainW)
+                        drawPath(topD, color = col2)
+                        drawPath(botD, color = col2)
+                    }
+                }
 
-            SumoRankTier.JONIDAN -> {
-                val xOff = 3.5.dp.toPx()
-                drawCircle(col.copy(alpha = 0.5f), radius = 1.4.dp.toPx(), center = Offset(xOff, h / 2f))
-                drawCircle(col.copy(alpha = 0.5f), radius = 1.4.dp.toPx(), center = Offset(w - xOff, h / 2f))
-            }
+                SumoRankTier.KOMUSUBI -> {
+                    val inset = if (compact) 3.5.dp.toPx() else 4.5.dp.toPx()
+                    val arm = if (compact) 7.dp.toPx() else 9.5.dp.toPx()
+                    val mainW = 1.15.dp.toPx()
+                    val cCol = col.copy(alpha = 0.78f)
+                    val r = 1.4.dp.toPx()
+                    onDrawBehind {
+                        drawLCorner(inset, inset, 1f, 1f, arm, cCol, mainW)
+                        drawLCorner(w - inset, inset, -1f, 1f, arm, cCol, mainW)
+                        drawLCorner(inset, h - inset, 1f, -1f, arm, cCol, mainW)
+                        drawLCorner(w - inset, h - inset, -1f, -1f, arm, cCol, mainW)
+                        drawCircle(col2, radius = r, center = Offset(w / 2f, inset))
+                        drawCircle(col2, radius = r, center = Offset(w / 2f, h - inset))
+                    }
+                }
 
-            SumoRankTier.JONOKUCHI -> {
-                val inset = 5.dp.toPx()
-                val r = 1.2.dp.toPx()
-                drawCircle(col.copy(alpha = 0.55f), radius = r, center = Offset(inset, inset))
-                drawCircle(col.copy(alpha = 0.55f), radius = r, center = Offset(w - inset, inset))
-                drawCircle(col.copy(alpha = 0.55f), radius = r, center = Offset(inset, h - inset))
-                drawCircle(col.copy(alpha = 0.55f), radius = r, center = Offset(w - inset, h - inset))
-            }
+                SumoRankTier.MAEGASHIRA -> {
+                    val inset = 4.5.dp.toPx()
+                    val arm = 6.dp.toPx()
+                    val mainW = 0.9.dp.toPx()
+                    val cCol = col.copy(alpha = 0.45f)
+                    onDrawBehind {
+                        drawLCorner(inset, inset, 1f, 1f, arm, cCol, mainW)
+                        drawLCorner(w - inset, inset, -1f, 1f, arm, cCol, mainW)
+                        drawLCorner(inset, h - inset, 1f, -1f, arm, cCol, mainW)
+                        drawLCorner(w - inset, h - inset, -1f, -1f, arm, cCol, mainW)
+                    }
+                }
 
-            SumoRankTier.MAEZUMO, SumoRankTier.BANZUKEGAI -> Unit
+                SumoRankTier.JURYO -> {
+                    val xOff = 3.dp.toPx()
+                    val yPad = 14.dp.toPx()
+                    val sideCol = col.copy(alpha = 0.55f)
+                    val sideW = 1.6.dp.toPx()
+                    val bar = 16.dp.toPx()
+                    val barCol = col2.copy(alpha = 0.7f)
+                    val barY = 3.dp.toPx()
+                    val barW = 1.dp.toPx()
+                    onDrawBehind {
+                        if (h > yPad * 2f) {
+                            drawLine(sideCol, Offset(xOff, yPad), Offset(xOff, h - yPad), strokeWidth = sideW, cap = StrokeCap.Round)
+                            drawLine(sideCol, Offset(w - xOff, yPad), Offset(w - xOff, h - yPad), strokeWidth = sideW, cap = StrokeCap.Round)
+                        }
+                        drawLine(barCol, Offset(w / 2f - bar, barY), Offset(w / 2f + bar, barY), strokeWidth = barW, cap = StrokeCap.Round)
+                    }
+                }
+
+                SumoRankTier.MAKUSHITA -> {
+                    val y = 3.2.dp.toPx()
+                    val r = 1.3.dp.toPx()
+                    val off = 10.dp.toPx()
+                    val cCol = col.copy(alpha = 0.65f)
+                    onDrawBehind {
+                        drawCircle(cCol, radius = r, center = Offset(w / 2f - off, y))
+                        drawCircle(cCol, radius = r, center = Offset(w / 2f + off, y))
+                    }
+                }
+
+                SumoRankTier.SANDANME -> {
+                    val bar = 14.dp.toPx()
+                    val yOff = 3.dp.toPx()
+                    val cCol = col.copy(alpha = 0.45f)
+                    val barW = 1.dp.toPx()
+                    onDrawBehind {
+                        drawLine(cCol, Offset(w / 2f - bar, yOff), Offset(w / 2f + bar, yOff), strokeWidth = barW, cap = StrokeCap.Round)
+                        drawLine(cCol, Offset(w / 2f - bar, h - yOff), Offset(w / 2f + bar, h - yOff), strokeWidth = barW, cap = StrokeCap.Round)
+                    }
+                }
+
+                SumoRankTier.JONIDAN -> {
+                    val xOff = 3.5.dp.toPx()
+                    val r = 1.4.dp.toPx()
+                    val cCol = col.copy(alpha = 0.5f)
+                    onDrawBehind {
+                        drawCircle(cCol, radius = r, center = Offset(xOff, h / 2f))
+                        drawCircle(cCol, radius = r, center = Offset(w - xOff, h / 2f))
+                    }
+                }
+
+                SumoRankTier.JONOKUCHI -> {
+                    val inset = 5.dp.toPx()
+                    val r = 1.2.dp.toPx()
+                    val cCol = col.copy(alpha = 0.55f)
+                    onDrawBehind {
+                        drawCircle(cCol, radius = r, center = Offset(inset, inset))
+                        drawCircle(cCol, radius = r, center = Offset(w - inset, inset))
+                        drawCircle(cCol, radius = r, center = Offset(inset, h - inset))
+                        drawCircle(cCol, radius = r, center = Offset(w - inset, h - inset))
+                    }
+                }
+
+                SumoRankTier.MAEZUMO, SumoRankTier.BANZUKEGAI -> onDrawBehind {}
+            }
         }
-    }
+    )
 }
 
 private fun DrawScope.drawLCorner(
@@ -481,10 +525,10 @@ private fun DrawScope.drawLCorner(
     dy: Float,
     arm: Float,
     color: Color,
-    stroke: Stroke
+    strokeWidth: Float
 ) {
-    drawLine(color, Offset(x + dx * arm, y), Offset(x, y), strokeWidth = stroke.width, cap = StrokeCap.Round)
-    drawLine(color, Offset(x, y), Offset(x, y + dy * arm), strokeWidth = stroke.width, cap = StrokeCap.Round)
+    drawLine(color, Offset(x + dx * arm, y), Offset(x, y), strokeWidth = strokeWidth, cap = StrokeCap.Round)
+    drawLine(color, Offset(x, y), Offset(x, y + dy * arm), strokeWidth = strokeWidth, cap = StrokeCap.Round)
 }
 
 private fun DrawScope.drawSteppedCorner(
@@ -495,33 +539,39 @@ private fun DrawScope.drawSteppedCorner(
     arm: Float,
     step: Float,
     color: Color,
-    stroke: Stroke
+    strokeWidth: Float
 ) {
-    drawLine(color, Offset(x + dx * arm, y), Offset(x, y), strokeWidth = stroke.width, cap = StrokeCap.Round)
-    drawLine(color, Offset(x, y), Offset(x, y + dy * arm), strokeWidth = stroke.width, cap = StrokeCap.Round)
+    drawLine(color, Offset(x + dx * arm, y), Offset(x, y), strokeWidth = strokeWidth, cap = StrokeCap.Round)
+    drawLine(color, Offset(x, y), Offset(x, y + dy * arm), strokeWidth = strokeWidth, cap = StrokeCap.Round)
     val innerColor = color.copy(alpha = 0.72f)
-    val innerW = stroke.width * 0.72f
+    val innerW = strokeWidth * 0.72f
     val ix = x + dx * step
     val iy = y + dy * step
     drawLine(innerColor, Offset(x + dx * (arm - step), iy), Offset(ix, iy), strokeWidth = innerW, cap = StrokeCap.Round)
     drawLine(innerColor, Offset(ix, iy), Offset(ix, y + dy * (arm - step)), strokeWidth = innerW, cap = StrokeCap.Round)
 }
 
-private fun DrawScope.drawDiamond(cx: Float, cy: Float, r: Float, color: Color) {
-    val p = Path().apply {
-        moveTo(cx, cy - r)
-        lineTo(cx + r * 1.15f, cy)
-        lineTo(cx, cy + r)
-        lineTo(cx - r * 1.15f, cy)
-        close()
-    }
-    drawPath(p, color = color)
+private fun buildDiamondPath(cx: Float, cy: Float, r: Float): Path = Path().apply {
+    moveTo(cx, cy - r)
+    lineTo(cx + r * 1.15f, cy)
+    lineTo(cx, cy + r)
+    lineTo(cx - r * 1.15f, cy)
+    close()
 }
 
-private fun DrawScope.drawDiamondCrest(cx: Float, cy: Float, r: Float, wing: Float, primary: Color, secondary: Color) {
-    drawLine(secondary.copy(alpha = 0.85f), Offset(cx - wing, cy), Offset(cx - r * 2.1f, cy), strokeWidth = 1.dp.toPx(), cap = StrokeCap.Round)
-    drawLine(secondary.copy(alpha = 0.85f), Offset(cx + r * 2.1f, cy), Offset(cx + wing, cy), strokeWidth = 1.dp.toPx(), cap = StrokeCap.Round)
-    drawDiamond(cx, cy, r, primary)
+private fun DrawScope.drawDiamondCrestCached(
+    cx: Float,
+    cy: Float,
+    r: Float,
+    wing: Float,
+    strokeWidth: Float,
+    primary: Color,
+    secondary: Color,
+    diamondPath: Path
+) {
+    drawLine(secondary, Offset(cx - wing, cy), Offset(cx - r * 2.1f, cy), strokeWidth = strokeWidth, cap = StrokeCap.Round)
+    drawLine(secondary, Offset(cx + r * 2.1f, cy), Offset(cx + wing, cy), strokeWidth = strokeWidth, cap = StrokeCap.Round)
+    drawPath(diamondPath, color = primary)
 }
 
 private val SpineBadgeShape = RoundedCornerShape(8.dp)
@@ -581,43 +631,73 @@ fun RankSpineBadge(
             ),
         contentAlignment = Alignment.Center
     ) {
-        // Subtle ornamental framing inside Sanyaku & Juryo spines
+        // Subtle ornamental framing inside Sanyaku & Juryo spines (cached via drawWithCache — zero per-draw allocations!)
         if (style.tier == SumoRankTier.YOKOZUNA || style.tier == SumoRankTier.OZEKI || style.tier == SumoRankTier.SEKIWAKE || style.tier == SumoRankTier.KOMUSUBI || style.tier == SumoRankTier.JURYO) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val w = size.width
-                val h = size.height
-                when (style.tier) {
-                    SumoRankTier.YOKOZUNA -> {
-                        val ins = 2.6.dp.toPx()
-                        drawRoundRect(
-                            color = style.spineAccentColor.copy(alpha = 0.55f),
-                            topLeft = Offset(ins, ins),
-                            size = Size(w - ins * 2f, h - ins * 2f),
-                            cornerRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx()),
-                            style = Stroke(width = 0.75.dp.toPx())
-                        )
-                        drawDiamond(w / 2f, 9.dp.toPx(), 2.3.dp.toPx(), style.spineAccentColor)
-                        drawDiamond(w / 2f, h - 9.dp.toPx(), 2.3.dp.toPx(), style.spineAccentColor)
+            Spacer(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawWithCache {
+                        val w = size.width
+                        val h = size.height
+                        when (style.tier) {
+                            SumoRankTier.YOKOZUNA -> {
+                                val ins = 2.6.dp.toPx()
+                                val frameCol = style.spineAccentColor.copy(alpha = 0.55f)
+                                val frameTL = Offset(ins, ins)
+                                val frameSz = Size((w - ins * 2f).coerceAtLeast(0f), (h - ins * 2f).coerceAtLeast(0f))
+                                val frameCr = CornerRadius(5.dp.toPx(), 5.dp.toPx())
+                                val frameStroke = Stroke(width = 0.75.dp.toPx())
+                                val dY = 9.dp.toPx()
+                                val dR = 2.3.dp.toPx()
+                                val topD = buildDiamondPath(w / 2f, dY, dR)
+                                val botD = buildDiamondPath(w / 2f, h - dY, dR)
+                                onDrawBehind {
+                                    drawRoundRect(frameCol, frameTL, frameSz, frameCr, style = frameStroke)
+                                    drawPath(topD, color = style.spineAccentColor)
+                                    drawPath(botD, color = style.spineAccentColor)
+                                }
+                            }
+                            SumoRankTier.OZEKI -> {
+                                val col = style.spineAccentColor.copy(alpha = 0.85f)
+                                val yOff = 8.dp.toPx()
+                                val sw = 1.2.dp.toPx()
+                                onDrawBehind {
+                                    drawLine(col, Offset(w * 0.24f, yOff), Offset(w * 0.76f, yOff), strokeWidth = sw, cap = StrokeCap.Round)
+                                    drawLine(col, Offset(w * 0.24f, h - yOff), Offset(w * 0.76f, h - yOff), strokeWidth = sw, cap = StrokeCap.Round)
+                                }
+                            }
+                            SumoRankTier.SEKIWAKE -> {
+                                val dY = 8.5.dp.toPx()
+                                val dR = 1.8.dp.toPx()
+                                val topD = buildDiamondPath(w / 2f, dY, dR)
+                                val botD = buildDiamondPath(w / 2f, h - dY, dR)
+                                onDrawBehind {
+                                    drawPath(topD, color = style.spineAccentColor)
+                                    drawPath(botD, color = style.spineAccentColor)
+                                }
+                            }
+                            SumoRankTier.KOMUSUBI -> {
+                                val col = style.spineAccentColor.copy(alpha = 0.85f)
+                                val yOff = 8.5.dp.toPx()
+                                val r = 1.6.dp.toPx()
+                                onDrawBehind {
+                                    drawCircle(col, radius = r, center = Offset(w / 2f, yOff))
+                                    drawCircle(col, radius = r, center = Offset(w / 2f, h - yOff))
+                                }
+                            }
+                            SumoRankTier.JURYO -> {
+                                val col = style.spineAccentColor.copy(alpha = 0.65f)
+                                val yOff = 7.dp.toPx()
+                                val sw = 1.dp.toPx()
+                                onDrawBehind {
+                                    drawLine(col, Offset(w * 0.28f, yOff), Offset(w * 0.72f, yOff), strokeWidth = sw, cap = StrokeCap.Round)
+                                    drawLine(col, Offset(w * 0.28f, h - yOff), Offset(w * 0.72f, h - yOff), strokeWidth = sw, cap = StrokeCap.Round)
+                                }
+                            }
+                            else -> onDrawBehind {}
+                        }
                     }
-                    SumoRankTier.OZEKI -> {
-                        drawLine(style.spineAccentColor.copy(alpha = 0.85f), Offset(w * 0.24f, 8.dp.toPx()), Offset(w * 0.76f, 8.dp.toPx()), strokeWidth = 1.2.dp.toPx(), cap = StrokeCap.Round)
-                        drawLine(style.spineAccentColor.copy(alpha = 0.85f), Offset(w * 0.24f, h - 8.dp.toPx()), Offset(w * 0.76f, h - 8.dp.toPx()), strokeWidth = 1.2.dp.toPx(), cap = StrokeCap.Round)
-                    }
-                    SumoRankTier.SEKIWAKE -> {
-                        drawDiamond(w / 2f, 8.5.dp.toPx(), 1.8.dp.toPx(), style.spineAccentColor)
-                        drawDiamond(w / 2f, h - 8.5.dp.toPx(), 1.8.dp.toPx(), style.spineAccentColor)
-                    }
-                    SumoRankTier.KOMUSUBI -> {
-                        drawCircle(style.spineAccentColor.copy(alpha = 0.85f), radius = 1.6.dp.toPx(), center = Offset(w / 2f, 8.5.dp.toPx()))
-                        drawCircle(style.spineAccentColor.copy(alpha = 0.85f), radius = 1.6.dp.toPx(), center = Offset(w / 2f, h - 8.5.dp.toPx()))
-                    }
-                    SumoRankTier.JURYO -> {
-                        drawLine(style.spineAccentColor.copy(alpha = 0.65f), Offset(w * 0.28f, 7.dp.toPx()), Offset(w * 0.72f, 7.dp.toPx()), strokeWidth = 1.dp.toPx(), cap = StrokeCap.Round)
-                        drawLine(style.spineAccentColor.copy(alpha = 0.65f), Offset(w * 0.28f, h - 7.dp.toPx()), Offset(w * 0.72f, h - 7.dp.toPx()), strokeWidth = 1.dp.toPx(), cap = StrokeCap.Round)
-                    }
-                    else -> Unit
-                }
-            }
+            )
         }
         if (subLabel.isNullOrBlank()) {
             Text(

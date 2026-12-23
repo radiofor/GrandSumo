@@ -21,8 +21,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
@@ -31,11 +33,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -48,14 +47,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.grandsumo.app.data.BootstrapProgress
+import com.grandsumo.app.GrandSumoApp
 import com.grandsumo.app.data.BootstrapStage
-import com.grandsumo.app.data.SyncEngine
 import com.grandsumo.app.ui.components.CheckIconGlyph
 import com.grandsumo.app.ui.theme.SumoColors
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import java.util.Locale
 
 /**
@@ -90,34 +85,17 @@ private fun formatSpeed(bps: Long): String = when {
 
 @Composable
 fun LaunchSplashScreen(
-    syncEngine: SyncEngine,
-    onReady: () -> Boolean
+    app: GrandSumoApp,
+    onReady: () -> Unit
 ) {
     val context = LocalContext.current
-    val initialPartial = remember { syncEngine.peekPartialBootstrapState() }
-
-    var progress by remember {
-        mutableStateOf(
-            BootstrapProgress(
-                stage = BootstrapStage.Checking,
-                message = if (initialPartial.third) "画像パック情報を確認中..." else "最新のデータ情報を確認中...",
-                fraction = if (initialPartial.first > 0L && initialPartial.second > 0L) {
-                    (initialPartial.first.toFloat() / initialPartial.second.toFloat()).coerceIn(0f, 0.99f)
-                } else {
-                    null
-                },
-                downloadedBytes = initialPartial.first,
-                totalBytes = initialPartial.second,
-                resumedFromBytes = initialPartial.first
-            )
-        )
-    }
-    var isPaused by remember { mutableStateOf(false) }
-    var errorMsg by remember { mutableStateOf<String?>(null) }
-    var runTick by remember { mutableIntStateOf(0) }
+    val uiState by app.bootstrapState.collectAsState()
+    val progress = uiState.progress
+    val isPaused = uiState.isPaused
+    val errorMsg = uiState.errorMsg
 
     val isDownloadingStage = progress.stage == BootstrapStage.DownloadingDb || progress.stage == BootstrapStage.DownloadingImages
-    val isActiveWork = !isPaused && errorMsg == null && progress.stage != BootstrapStage.Ready
+    val isActiveWork = !isPaused && errorMsg == null && progress.stage != BootstrapStage.Ready && !uiState.completed
 
     // Keep screen awake while actively downloading/extracting so the OS does not kill the socket mid-download
     DisposableEffect(context, isActiveWork) {
@@ -132,44 +110,11 @@ fun LaunchSplashScreen(
         }
     }
 
-    LaunchedEffect(runTick, isPaused) {
-        if (isPaused) {
-            val (saved, total, _) = withContext(Dispatchers.IO) { syncEngine.peekPartialBootstrapState() }
-            val frac = if (total > 0L && saved > 0L) (saved.toFloat() / total.toFloat()).coerceIn(0f, 1f) else progress.fraction
-            progress = progress.copy(
-                stage = BootstrapStage.Paused,
-                message = "ダウンロードを一時停止しました",
-                fraction = frac,
-                downloadedBytes = saved.coerceAtLeast(progress.downloadedBytes),
-                totalBytes = total.coerceAtLeast(progress.totalBytes),
-                speedBytesPerSec = 0L
-            )
-            return@LaunchedEffect
-        }
-
-        errorMsg = null
-        try {
-            val res = syncEngine.initializeAllInitialData { p ->
-                progress = p
-            }
-            res.onSuccess {
-                val ready = withContext(Dispatchers.Main) { onReady() }
-                if (!ready) {
-                    errorMsg = "データの完全性検証に失敗しました。再試行してください。"
-                }
-            }.onFailure { err ->
-                if (err is CancellationException) throw err
-                val (saved, total, _) = withContext(Dispatchers.IO) { syncEngine.peekPartialBootstrapState() }
-                progress = progress.copy(
-                    downloadedBytes = saved,
-                    totalBytes = total.coerceAtLeast(progress.totalBytes),
-                    speedBytesPerSec = 0L
-                )
-                errorMsg = friendlyErrorMessage(err)
-            }
-        } catch (ce: CancellationException) {
-            throw ce
-        }
+    LaunchedEffect(Unit) {
+        app.ensureBootstrapStarted()
+    }
+    LaunchedEffect(uiState.completed) {
+        if (uiState.completed) onReady()
     }
 
     val targetFraction = progress.fraction?.coerceIn(0f, 1f)
@@ -180,12 +125,12 @@ fun LaunchSplashScreen(
     )
 
     val activeStepIndex = when (progress.stage) {
-        BootstrapStage.Checking -> if (initialPartial.third) 2 else 0
+        BootstrapStage.Checking -> if (uiState.hasDbReady) 2 else 0
         BootstrapStage.DownloadingDb, BootstrapStage.VerifyingDb -> 0
         BootstrapStage.ExtractingDb, BootstrapStage.ValidatingDb -> 1
         BootstrapStage.DownloadingImages, BootstrapStage.VerifyingImages -> 2
         BootstrapStage.ExtractingImages -> 3
-        BootstrapStage.Paused -> if (syncEngine.peekPartialBootstrapState().third) 2 else 0
+        BootstrapStage.Paused -> if (uiState.hasDbReady) 2 else 0
         BootstrapStage.Ready -> 4
     }
 
@@ -200,8 +145,9 @@ fun LaunchSplashScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(18.dp),
             modifier = Modifier
-                .fillMaxWidth()
                 .widthIn(max = 460.dp)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp, vertical = 20.dp)
         ) {
             // Brand emblem & title
@@ -301,6 +247,16 @@ fun LaunchSplashScreen(
                             .height(7.dp)
                             .clip(RoundedCornerShape(4.dp))
                     )
+                } else if (errorMsg != null || isPaused) {
+                    LinearProgressIndicator(
+                        progress = { 0f },
+                        color = if (errorMsg != null) SumoColors.Crimson else SumoColors.Gold,
+                        trackColor = Color.White.copy(alpha = 0.14f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(7.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                    )
                 } else {
                     LinearProgressIndicator(
                         color = SumoColors.Gold,
@@ -325,6 +281,8 @@ fun LaunchSplashScreen(
                             "${formatMb(progress.downloadedBytes)} / ${formatMb(progress.totalBytes)}"
                         progress.downloadedBytes > 0L ->
                             formatMb(progress.downloadedBytes)
+                        errorMsg != null -> "再試行できます"
+                        isPaused -> "一時停止中"
                         else -> "接続中..."
                     }
                     Text(
@@ -395,11 +353,7 @@ fun LaunchSplashScreen(
                     }
 
                     Button(
-                        onClick = {
-                            isPaused = false
-                            errorMsg = null
-                            runTick++
-                        },
+                        onClick = { app.resumeOrRetryBootstrap() },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = SumoColors.Gold,
                             contentColor = SumoColors.Indigo
@@ -417,10 +371,7 @@ fun LaunchSplashScreen(
                     }
                 } else if (isPaused) {
                     Button(
-                        onClick = {
-                            isPaused = false
-                            runTick++
-                        },
+                        onClick = { app.resumeOrRetryBootstrap() },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = SumoColors.Gold,
                             contentColor = SumoColors.Indigo
@@ -438,7 +389,7 @@ fun LaunchSplashScreen(
                     }
                 } else if (isDownloadingStage) {
                     OutlinedButton(
-                        onClick = { isPaused = true },
+                        onClick = { app.pauseBootstrap() },
                         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White.copy(alpha = 0.88f)),
                         shape = BUTTON_SHAPE,
@@ -527,16 +478,4 @@ private fun StepConnector(completed: Boolean, modifier: Modifier = Modifier) {
             .clip(PILL_SHAPE)
             .background(if (completed) SumoColors.Gold else Color.White.copy(alpha = 0.16f))
     )
-}
-
-private fun friendlyErrorMessage(err: Throwable): String {
-    val raw = err.message.orEmpty()
-    return when {
-        err is java.net.UnknownHostException || raw.contains("Unable to resolve host", ignoreCase = true) ->
-            "ネットワークに接続できません。Wi-Fiまたはモバイル通信を確認してください。"
-        err is java.net.SocketTimeoutException || raw.contains("timed out", ignoreCase = true) ->
-            "通信がタイムアウトしました。電波状況の良い場所で再試行してください。"
-        raw.isNotBlank() -> raw
-        else -> "データの初期化に失敗しました。再試行してください。"
-    }
 }
