@@ -292,7 +292,7 @@ class MainActivity : ComponentActivity() {
                                 openRikishiBasho = { rid, bid -> push(AppRoute.RikishiBasho(rid, bid)) },
                                 openOpponent = { r1, r2 -> push(AppRoute.RikishiOpponent(r1, r2)) },
                                 openHeyaByName = { name ->
-                                    val clean = name.trim().removeSuffix("部屋")
+                                    val clean = name.substringAfterLast("→").trim().removeSuffix("部屋")
                                     val hid = database.resolveHeyaIdSync(clean)
                                     if (hid != null) {
                                         push(AppRoute.HeyaDetail(hid))

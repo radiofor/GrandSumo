@@ -243,7 +243,9 @@ fun KimariteListScreen(
                 listState = pageListState,
                 title = "決まり手一覧",
                 itemCount = snapFiltered.size,
-                alwaysFull = true
+                alwaysFull = true,
+                headerItemCount = 0,
+                itemsPerRow = kimCols
             )
             val kimRows = remember(snapFiltered, kimCols) { snapFiltered.chunked(kimCols) }
             Box(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
@@ -811,9 +813,11 @@ fun RekidaiScreen(
             loaded
         } else {
             withContext(Dispatchers.Default) {
+                val qNoSuffix = q.removeSuffix("部屋")
                 loaded.filter {
                     it.summary.shikona.contains(q, ignoreCase = true) ||
-                        (it.summary.heyaName?.contains(q, ignoreCase = true) == true) ||
+                        (it.summary.shikonaKana?.contains(q, ignoreCase = true) == true) ||
+                        (qNoSuffix.isNotEmpty() && it.summary.heyaName?.contains(qNoSuffix, ignoreCase = true) == true) ||
                         (it.summary.shusshin?.contains(q, ignoreCase = true) == true)
                 }
             }
@@ -1157,10 +1161,11 @@ fun RekidaiScreen(
                         }
                     )
                     InfoKeyValueRow("在位", sel.tenureRaw)
-                    val selBpKey = extractBirthplaceFilterKey(sel.shusshin)
+                    val selBp = formatBirthplace(sel.shusshin)
+                    val selBpKey = extractBirthplaceFilterKey(selBp)
                     InfoKeyValueRow(
                         "出身地",
-                        sel.shusshin,
+                        selBp,
                         onClick = selBpKey?.let { key ->
                             {
                                 selected = null
@@ -1649,7 +1654,7 @@ fun YushoSanshoScreen(
                                     heyaName = y.heyaName,
                                     shusshin = y.shusshin,
                                     extra = null,
-                                    withHeyaSuffix = true
+                                    withHeyaSuffix = false
                                 )
                             }
                             if (!y.recordRaw.isNullOrBlank()) {
@@ -1927,12 +1932,12 @@ private fun SanshoGroupRow(
                         color = if (s.rikishiId != null) SumoColors.Link else SumoColors.Heading,
                         modifier = Modifier.let { m -> if (s.rikishiId != null) m.clickable { onOpenRikishi(s.rikishiId) } else m }
                     )
-                    if (!s.heyaName.isNullOrBlank()) {
+                    formatHeyaName(s.heyaName, withSuffix = false)?.let { heyaLabel ->
                         Text(
-                            formatHeyaName(s.heyaName, withSuffix = false) ?: s.heyaName,
+                            heyaLabel,
                             fontSize = 10.5.sp,
                             color = SumoColors.Link,
-                            modifier = Modifier.clickable { nav.openHeyaByName(s.heyaName) }
+                            modifier = Modifier.clickable { nav.openHeyaByName(s.heyaName!!) }
                         )
                     }
                 }

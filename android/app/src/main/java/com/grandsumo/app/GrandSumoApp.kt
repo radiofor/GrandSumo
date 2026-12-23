@@ -17,6 +17,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
@@ -116,7 +117,10 @@ class GrandSumoApp : Application() {
         }
         if (alsoClearImages) {
             clearLocalBitmapCache()
-            _imageReloadTick.update { it + 1 }
+            appScope.launch(Dispatchers.IO) {
+                database.refreshImageInventory(force = true)
+                _imageReloadTick.update { it + 1 }
+            }
         }
         _dataRevision.update { it + 1 }
     }
@@ -146,10 +150,13 @@ class GrandSumoApp : Application() {
 
     /**
      * Fast live refresh intended for Torikumi Pull-to-Refresh:
-     * suspends until completion so PullToRefreshBox stops spinning at the exact finish time.
+     * suspends until completion (including awaiting any already-running sync) so PullToRefreshBox stops smoothly.
      */
     suspend fun runFastLiveRefresh() {
-        if (!syncInFlight.compareAndSet(false, true)) return
+        if (!syncInFlight.compareAndSet(false, true)) {
+            _syncState.first { !it.progress.busy }
+            return
+        }
         runRefreshLocked(
             forceLiveCheck = true,
             allowGitHubCooldown = true,
@@ -217,10 +224,11 @@ class GrandSumoApp : Application() {
                 if (live.changed) {
                     val hasPatches = live.patchAppliedCount > 0
                     val hasBanzukeUpdate = newBanzukeBid != null
-                    if (hasPatches || hasBanzukeUpdate || !interimNotified || live.upsertedCount > 0) {
+                    val needsFullCacheRefresh = hasPatches || hasBanzukeUpdate || live.awardsUpdated || live.rikishiInserted
+                    if (needsFullCacheRefresh || !interimNotified || live.upsertedCount > 0) {
                         notifyDataUpdated(
                             alsoClearImages = hasPatches,
-                            liveTorikumiOnly = !hasPatches && !hasBanzukeUpdate,
+                            liveTorikumiOnly = !needsFullCacheRefresh,
                             alsoInvalidateBashos = live.insertedNewBasho || hasBanzukeUpdate
                         )
                     }

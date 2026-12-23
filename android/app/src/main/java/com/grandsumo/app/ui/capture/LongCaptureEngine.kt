@@ -359,6 +359,7 @@ class LongCaptureController(
     ) {
         val strips = mutableListOf<Bitmap>()
         var bottomChromeStrip: Bitmap? = null
+        var leftEdgeStrip: Bitmap? = null
         var savedPosition: Any? = null
         var shouldRestoreScroll = false
         try {
@@ -496,13 +497,20 @@ class LongCaptureController(
                     }
 
                     val hasLeftChrome = vpLeft > 16
-                    val leftPaneColor = if (hasLeftChrome && vpBottom > 8) {
-                        // Sample near left edge to get true solid sidebar/rail background without hitting icons
-                        firstRaw.getPixel(4.coerceAtMost(vpLeft - 1), (vpBottom - 6).coerceIn(0, hostH - 1))
-                    } else {
-                        AndroidColor.WHITE
-                    }
                     val scaledVpLeft = (vpLeft * outScale).roundToInt().coerceIn(0, outW)
+                    if (hasLeftChrome && scaledVpLeft > 0 && vpBottom > 4) {
+                        // Capture a 1px-tall horizontal cross-section of the left chrome (NavigationRail + divider + sidebar)
+                        // so Slices 1..N extend the exact multi-region left chrome seamlessly without uniform solid-color bands.
+                        val sampleY = (vpBottom - 2).coerceIn(0, hostH - 1)
+                        val edgeBmp = Bitmap.createBitmap(scaledVpLeft, 1, Bitmap.Config.ARGB_8888)
+                        Canvas(edgeBmp).drawBitmap(
+                            firstRaw,
+                            AndroidRect(0, sampleY, vpLeft.coerceIn(1, hostW), (sampleY + 1).coerceAtMost(hostH)),
+                            AndroidRect(0, 0, scaledVpLeft, 1),
+                            SCALE_PAINT
+                        )
+                        leftEdgeStrip = edgeBmp
+                    }
 
                     // Check if the entire requested item range already fits inside Slice 0
                     val firstTargetBottomLayout = targetLastRowIdx?.let { nonNullTarget.adapter.visibleItemBottomPx(it) }
@@ -599,8 +607,18 @@ class LongCaptureController(
                         val c = Canvas(strip)
 
                         if (hasLeftChrome && scaledVpLeft > 0) {
-                            val bgPaint = Paint().apply { color = leftPaneColor }
-                            c.drawRect(0f, 0f, scaledVpLeft.toFloat(), stripOutH.toFloat(), bgPaint)
+                            val edge = leftEdgeStrip
+                            if (edge != null && !edge.isRecycled) {
+                                c.drawBitmap(
+                                    edge,
+                                    AndroidRect(0, 0, edge.width, edge.height),
+                                    AndroidRect(0, 0, scaledVpLeft, stripOutH),
+                                    SCALE_PAINT
+                                )
+                            } else {
+                                val bgPaint = Paint().apply { color = AndroidColor.WHITE }
+                                c.drawRect(0f, 0f, scaledVpLeft.toFloat(), stripOutH.toFloat(), bgPaint)
+                            }
                             c.drawBitmap(
                                 frameRaw,
                                 AndroidRect(vpLeft, srcTop, hostW, srcBottom),
@@ -640,7 +658,14 @@ class LongCaptureController(
                                     }
                                 }
                             }
-                            else -> totalCount
+                            else -> {
+                                val lastVis = nonNullTarget.adapter.lastVisibleIndex
+                                if (nonNullTarget.adapter.canScrollForward && lastVis != null) {
+                                    (((lastVis - headerCnt + 1) * perRow).coerceIn(rangeStart, (totalCount - 1).coerceAtLeast(rangeStart)))
+                                } else {
+                                    totalCount
+                                }
+                            }
                         }
                         val isPartial = rangeStart > 1 || actualEnd < totalCount || stopEarlyRequested
                         if (isPartial) {
@@ -703,6 +728,8 @@ class LongCaptureController(
             strips.clear()
             bottomChromeStrip?.let { if (!it.isRecycled) it.recycle() }
             bottomChromeStrip = null
+            leftEdgeStrip?.let { if (!it.isRecycled) it.recycle() }
+            leftEdgeStrip = null
             if (shouldRestoreScroll && target != null && savedPosition != null) {
                 try {
                     target.adapter.restorePosition(savedPosition)

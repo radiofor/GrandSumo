@@ -227,7 +227,11 @@ fun BanzukeScreen(
     val currentBasho = remember(allBashos, selectedBashoId) { allBashos.firstOrNull { it.bashoId == selectedBashoId } }
     val curIdx = remember(allBashos, selectedBashoId) { allBashos.indexOfFirst { it.bashoId == selectedBashoId } }
 
-    val availableHeyas = remember(rows) { rows.mapNotNull { it.heyaNameAtBasho?.ifBlank { null } }.distinct().sorted() }
+    val availableHeyas = remember(rows) {
+        rows.mapNotNull { r ->
+            r.heyaNameAtBasho?.takeIf { formatHeyaName(it, withSuffix = false) != null }
+        }.distinct().sorted()
+    }
     val availablePrefs = remember(rows) { rows.mapNotNull { it.prefName?.ifBlank { null } }.distinct().sorted() }
 
     val layout = LocalSumoWindowLayout.current
@@ -575,11 +579,25 @@ fun BanzukeScreen(
                 { rid -> onOpenRikishiBasho(rid, snapBashoId) }
             }
             val pageListState = rememberLazyListState()
+            val capTitle = when (snapDiv) {
+                101 -> "改名_${snapBashoId}"
+                102 -> "新弟子_${snapBashoId}"
+                103 -> "引退_${snapBashoId}"
+                else -> "番付_${snapBashoId}_${DivisionNames.nameOf(snapDiv)}"
+            }
+            val capItemCount = when (snapDiv) {
+                101 -> snapEvents?.kaimei?.size ?: 0
+                102 -> snapEvents?.shindeshi?.size ?: 0
+                103 -> snapEvents?.intai?.size ?: 0
+                else -> snapFilteredRows.size
+            }
             val captureTarget = rememberLazyCaptureTarget(
                 listState = pageListState,
-                title = "番付_${snapBashoId}_${DivisionNames.nameOf(snapDiv)}",
-                itemCount = snapFilteredRows.size,
-                alwaysFull = true
+                title = capTitle,
+                itemCount = capItemCount,
+                alwaysFull = true,
+                headerItemCount = 1,
+                itemsPerRow = if (snapDiv <= 6) 2 else 1
             )
         Box(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
         LazyColumn(
@@ -1109,12 +1127,23 @@ private fun pairBanzukeRows(
         val isHaridashi = r.rankName.startsWith("張出")
         val gk = if (divCode == 1) {
             val tier = SumoDatabase.resolveEffectiveRankTier(1, r.rankValue, r.rankName, cutoffs)
-            val line = when {
-                isHaridashi && r.rankValue in 501..599 -> r.rankValue - 500
-                r.rankValue < 500 -> r.rankValue % 100
-                else -> r.rankValue
+            val sortKey = when {
+                tier in 1..4 -> {
+                    val line = if (isHaridashi && r.rankValue in 501..599) r.rankValue - 500 else r.rankValue % 100
+                    tier * 10000 + (if (isHaridashi) 500 else 0) + line
+                }
+                tier == 5 -> {
+                    val maime = if (isHaridashi && r.rankValue in 501..599) {
+                        val l = r.rankValue - 500
+                        val km = cutoffs?.kmMax
+                        if (km != null && l > km) l - km else l
+                    } else {
+                        (r.rankValue - 500).coerceAtLeast(1)
+                    }
+                    50000 + maime * 2 + (if (isHaridashi) 1 else 0)
+                }
+                else -> 120000 + r.rankOrder
             }
-            val sortKey = tier * 10000 + (if (isHaridashi) 500 else 0) + line
             val normName = if (r.rankName == "横綱大関") "横綱" else r.rankName
             GroupKey(sortKey, normName, r.rankValue, tier, isHaridashi)
         } else {

@@ -80,6 +80,7 @@ fun resolveSumoRankTier(divisionCode: Int?, rankLabel: String): SumoRankTier {
         .removePrefix("張出")
         .trim()
     return when {
+        s.contains("番付外") -> SumoRankTier.BANZUKEGAI
         s.contains("横") -> SumoRankTier.YOKOZUNA
         s.contains("大関") || (divisionCode == 1 && s.startsWith("大")) -> SumoRankTier.OZEKI
         s.contains("関脇") || s.startsWith("関") -> SumoRankTier.SEKIWAKE
@@ -90,7 +91,7 @@ fun resolveSumoRankTier(divisionCode: Int?, rankLabel: String): SumoRankTier {
         divisionCode == 3 || s.startsWith("幕下") || s.startsWith("下") -> SumoRankTier.MAKUSHITA
         divisionCode == 4 || s.startsWith("三") -> SumoRankTier.SANDANME
         divisionCode == 5 || s.startsWith("序二") || s.startsWith("二") -> SumoRankTier.JONIDAN
-        divisionCode == 6 || s.startsWith("序ノ") || s.startsWith("序の") || s.startsWith("口") -> SumoRankTier.JONOKUCHI
+        divisionCode == 6 || s.startsWith("序ノ") || s.startsWith("序の") || s.startsWith("序口") || s.startsWith("口") -> SumoRankTier.JONOKUCHI
         else -> SumoRankTier.BANZUKEGAI
     }
 }

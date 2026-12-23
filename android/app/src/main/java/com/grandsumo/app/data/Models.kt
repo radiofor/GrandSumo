@@ -595,9 +595,11 @@ data class LiveRefreshResult(
     val liveChecked: Boolean = true,
     val liveChanged: Boolean = false,
     val insertedNewBasho: Boolean = false,
-    val banzukeUpdatedBashoId: String? = null
+    val banzukeUpdatedBashoId: String? = null,
+    val awardsUpdated: Boolean = false,
+    val rikishiInserted: Boolean = false
 ) {
-    val changed: Boolean get() = liveChanged || patchAppliedCount > 0 || !banzukeUpdatedBashoId.isNullOrBlank()
+    val changed: Boolean get() = liveChanged || patchAppliedCount > 0 || !banzukeUpdatedBashoId.isNullOrBlank() || awardsUpdated
 }
 
 object DivisionNames {

@@ -30,6 +30,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.pullToRefresh
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -39,9 +40,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.time.LocalDate
 import java.time.ZoneId
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -118,7 +124,29 @@ fun TorikumiScreen(
     val dataRevision = LocalDataRevision.current
     var isPullRefreshing by remember { mutableStateOf(false) }
 
-    val todayJstIso = remember(dataRevision) { LocalDate.now(ZoneId.of("Asia/Tokyo")).toString() }
+    var todayJstIso by remember { mutableStateOf(LocalDate.now(ZoneId.of("Asia/Tokyo")).toString()) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val obs = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val nowIso = LocalDate.now(ZoneId.of("Asia/Tokyo")).toString()
+                if (nowIso != todayJstIso) todayJstIso = nowIso
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
+    LaunchedEffect(dataRevision) {
+        val nowIso = LocalDate.now(ZoneId.of("Asia/Tokyo")).toString()
+        if (nowIso != todayJstIso) todayJstIso = nowIso
+    }
+    var kimMapReady by remember { mutableStateOf(db.peekAllKimarite().isNotEmpty()) }
+    LaunchedEffect(kimMapReady) {
+        if (!kimMapReady) {
+            withContext(Dispatchers.IO) { db.resolveKimariteIdxSync("寄り切り") }
+            kimMapReady = true
+        }
+    }
     var allBashos by remember { mutableStateOf(db.peekBashosSince1958()) }
     var selectedBashoId by rememberSaveable(initialBashoId) { mutableStateOf(initialBashoId) }
     val initialDivCode = initialDiv ?: 1
@@ -131,8 +159,7 @@ fun TorikumiScreen(
         } else if (peekedInitDays != null) {
             val bashoObj = allBashos.firstOrNull { it.bashoId == initialBashoId }
             val todayInBasho = (1..15).firstOrNull { d -> computeBashoDayIsoDate(bashoObj, d) == todayJstIso }
-            val todayDay = todayInBasho?.takeIf { it in peekedInitDays }
-            todayDay ?: peekedInitDays.filter { it <= 15 }.maxOrNull() ?: (todayInBasho ?: 1)
+            todayInBasho ?: peekedInitDays.filter { it <= 15 }.maxOrNull() ?: 1
         } else {
             15
         }
@@ -171,10 +198,11 @@ fun TorikumiScreen(
     var currentDayHasUndecided by remember {
         mutableStateOf(
             initialPage?.bouts?.let { list ->
-                list.isEmpty() || list.any { it.winnerSide.isNullOrBlank() || it.winnerSide == "none" }
+                list.isEmpty() || list.any { (it.winnerSide.isNullOrBlank() || it.winnerSide == "none") && !it.isFusensho }
             } ?: false
         )
     }
+    var senshurakuPlayoffPending by remember { mutableStateOf(false) }
     val initSnap = remember {
         when {
             !showRaceMode && initialPage != null -> TorikumiViewSnapshot(
@@ -228,13 +256,13 @@ fun TorikumiScreen(
         availableDays = days
         hasPlayoffs = (16 in days)
 
+        val bashoObj = allBashos.firstOrNull { it.bashoId == selectedBashoId } ?: db.getBasho(selectedBashoId)
+        val todayInBasho = (1..15).firstOrNull { d -> computeBashoDayIsoDate(bashoObj, d) == todayJstIso }
+
         val resolvedDay = if (!dayResolved) {
-            val bashoObj = allBashos.firstOrNull { it.bashoId == selectedBashoId } ?: db.getBasho(selectedBashoId)
-            val todayInBasho = (1..15).firstOrNull { d -> computeBashoDayIsoDate(bashoObj, d) == todayJstIso }
-            val todayDay = todayInBasho?.takeIf { it in days }
-            // Pre-basho (days empty): default to today's day if basho has started (so Day-1 Pull-to-Refresh works!), else Day 1 (初日)
-            todayDay ?: days.filter { it <= 15 }.maxOrNull() ?: (todayInBasho ?: 1)
-        } else if (days.isNotEmpty() && selectedDay !in days) {
+            // Active match day (todayInBasho): always allow landing on today even before Day N bouts are synced
+            todayInBasho ?: days.filter { it <= 15 }.maxOrNull() ?: 1
+        } else if (days.isNotEmpty() && selectedDay !in days && selectedDay != todayInBasho) {
             days.filter { it <= 15 }.maxOrNull() ?: days.max()
         } else {
             selectedDay
@@ -279,7 +307,21 @@ fun TorikumiScreen(
                 )
             bouts = page.bouts
             currentDayHasUndecided = page.bouts.isEmpty() ||
-                page.bouts.any { it.winnerSide.isNullOrBlank() || it.winnerSide == "none" }
+                page.bouts.any { (it.winnerSide.isNullOrBlank() || it.winnerSide == "none") && !it.isFusensho }
+            senshurakuPlayoffPending = if (
+                resolvedDay == 15 &&
+                todayInBasho == 15 &&
+                !currentDayHasUndecided &&
+                16 !in days &&
+                selectedDiv <= 2
+            ) {
+                val race = db.peekYushoRace(selectedBashoId, 15, selectedDiv)
+                    ?: db.getYushoRace(selectedBashoId, 15, selectedDiv)
+                val maxW = race.firstOrNull()?.wins ?: 0
+                maxW > 0 && race.count { it.wins == maxW } >= 2
+            } else {
+                false
+            }
             TorikumiViewSnapshot(
                 key = keyNow,
                 bashoId = selectedBashoId,
@@ -426,7 +468,11 @@ fun TorikumiScreen(
                 add(16 to "決")
             }
         }
+        val todayInCurrentBasho = remember(currentBasho, todayJstIso) {
+            (1..15).firstOrNull { d -> computeBashoDayIsoDate(currentBasho, d) == todayJstIso }
+        }
         fun isDayEnabled(d: Int): Boolean {
+            if (d == todayInCurrentBasho) return true
             val loaded = availableDays
             return if (loaded != null) {
                 d in loaded
@@ -496,12 +542,12 @@ fun TorikumiScreen(
             }
         }
 
-        // Pull-to-Refresh is strictly enabled ONLY on today's actual match day (JST) while bouts are still undecided.
-        // Once all bouts on today's page have results, or when viewing tomorrow's preview matchups, pull-to-refresh is disabled.
+        // Pull-to-Refresh is strictly enabled ONLY on today's actual match day (JST) while bouts are undecided
+        // (or on Senshuraku when Day 15 finished in a multi-way tie awaiting a playoff).
         val allowPullRefresh = onRefreshLive != null &&
             !displayDateIso.isNullOrBlank() &&
             displayDateIso == todayJstIso &&
-            currentDayHasUndecided
+            (currentDayHasUndecided || senshurakuPlayoffPending)
         val pullState = rememberPullToRefreshState()
         Box(
             modifier = Modifier
@@ -592,10 +638,16 @@ fun TorikumiScreen(
                                 ) {
                                     Text(
                                         item.rankShortJp,
-                                        fontSize = 11.sp,
+                                        fontSize = when {
+                                            item.rankShortJp.length >= 6 -> 8.5.sp
+                                            item.rankShortJp.length == 5 -> 9.5.sp
+                                            else -> 11.sp
+                                        },
                                         color = SumoColors.MutedText,
-                                        modifier = Modifier.width(50.dp),
-                                        softWrap = false
+                                        modifier = Modifier.width(54.dp),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
                                         shortName,
@@ -647,7 +699,9 @@ fun TorikumiScreen(
                     listState = pageListState,
                     title = "取組_${snap.bashoId}_${DivisionNames.nameOf(snapDiv)}_${snapDayTitle}",
                     itemCount = snapBouts.size,
-                    alwaysFull = true
+                    alwaysFull = true,
+                    headerItemCount = 1,
+                    itemsPerRow = boutCols
                 )
                 val boutRows = remember(snapBouts, boutCols) { snapBouts.chunked(boutCols) }
                 Box(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
@@ -704,6 +758,7 @@ fun TorikumiScreen(
                                     h2h = snapH2h[b.eastRikishiId to b.westRikishiId],
                                     modifier = itemMod,
                                     useOuterHorizontalPadding = false,
+                                    kimMapReady = kimMapReady,
                                     onOpenRikishi = onOpenRikishi,
                                     onOpenRikishiBasho = { rid -> onOpenRikishiBasho(rid, b.bashoId) },
                                     onOpenOpponent = onOpenOpponent
@@ -839,6 +894,7 @@ fun TorikumiBoutRow(
     h2h: H2HRecord? = null,
     modifier: Modifier = Modifier,
     useOuterHorizontalPadding: Boolean = true,
+    kimMapReady: Boolean = true,
     onOpenRikishi: (Int) -> Unit,
     onOpenRikishiBasho: ((Int) -> Unit)? = null,
     onOpenOpponent: ((Int, Int) -> Unit)? = null
@@ -856,12 +912,14 @@ fun TorikumiBoutRow(
     val eastMark = when {
         eastWon -> if (isKinboshi) '★' else if (bout.isFusensho) '□' else '○'
         westWon -> if (bout.isFusensho) '■' else '●'
+        bout.isFusensho -> '■'
         bout.winnerSide == "draw" -> '△'
         else -> '-'
     }
     val westMark = when {
         westWon -> if (isKinboshi) '★' else if (bout.isFusensho) '□' else '○'
         eastWon -> if (bout.isFusensho) '■' else '●'
+        bout.isFusensho -> '■'
         bout.winnerSide == "draw" -> '△'
         else -> '-'
     }
@@ -995,16 +1053,28 @@ fun TorikumiBoutRow(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterVertically)
         ) {
-            val kim = bout.kimariteName
-            val hasKim = !kim.isNullOrBlank()
+            val kim = bout.kimariteName?.trim()?.ifBlank { null }
+            val isFusen = bout.isFusensho || kim == "不戦"
+            val isDraw = bout.winnerSide == "draw"
+            val hasEncyclopedia = remember(kim, isFusen, kimMapReady) {
+                !isFusen && kim != null && db.peekKimariteIdxSync(kim) != null
+            }
+            val displayText = when {
+                isFusen -> if (eastWon || westWon) "不戦勝" else "不戦敗"
+                kim != null -> kim
+                isDraw -> "引分"
+                else -> "—"
+            }
             val kimBg = when {
-                hasKim -> SumoColors.Indigo
-                bout.isFusensho -> SumoColors.GoldSoft
+                isFusen -> SumoColors.GoldSoft
+                hasEncyclopedia -> SumoColors.Indigo
+                kim != null || isDraw -> Color(0xFFE3E8F0)
                 else -> Color(0xFFE9EEF5)
             }
             val kimFg = when {
-                hasKim -> Color.White
-                bout.isFusensho -> SumoColors.AwardGold
+                isFusen -> SumoColors.AwardGold
+                hasEncyclopedia -> Color.White
+                kim != null || isDraw -> SumoColors.Heading
                 else -> SumoColors.MutedText
             }
             Box(
@@ -1012,18 +1082,18 @@ fun TorikumiBoutRow(
                     .fillMaxWidth()
                     .clip(TORIKUMI_SHAPE_7)
                     .background(kimBg)
-                    .let { m -> if (hasKim) m.clickable { nav.openKimariteByName(kim!!) } else m }
+                    .let { m -> if (hasEncyclopedia) m.clickable { nav.openKimariteByName(kim!!) } else m }
                     .padding(horizontal = 4.dp, vertical = 4.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = kim ?: (if (bout.isFusensho) "不戦勝" else "—"),
+                    text = displayText,
                     fontSize = when {
-                        (kim?.length ?: 0) >= 7 -> 8.5.sp
-                        (kim?.length ?: 0) >= 6 -> 9.5.sp
+                        displayText.length >= 7 -> 8.5.sp
+                        displayText.length >= 6 -> 9.5.sp
                         else -> 11.sp
                     },
-                    lineHeight = if ((kim?.length ?: 0) >= 7) 11.5.sp else 13.sp,
+                    lineHeight = if (displayText.length >= 7) 11.5.sp else 13.sp,
                     fontWeight = FontWeight.Bold,
                     color = kimFg,
                     textAlign = TextAlign.Center,

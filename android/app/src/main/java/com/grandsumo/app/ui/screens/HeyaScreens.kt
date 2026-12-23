@@ -56,6 +56,7 @@ import com.grandsumo.app.ui.components.SumoTopBar
 import com.grandsumo.app.ui.components.TopBarActionButton
 import com.grandsumo.app.ui.components.extractBirthplaceFilterKey
 import com.grandsumo.app.ui.components.formatBirthDateJp
+import com.grandsumo.app.ui.components.formatBirthplace
 import com.grandsumo.app.ui.components.parseJapaneseBashoId
 import com.grandsumo.app.ui.components.sumoOpaqueCrossfade
 import com.grandsumo.app.ui.theme.AdaptiveGridRow
@@ -176,7 +177,9 @@ fun HeyaListScreen(
                         listState = pageListState,
                         title = "相撲部屋一覧",
                         itemCount = sortedList.size,
-                        alwaysFull = true
+                        alwaysFull = true,
+                        headerItemCount = 1,
+                        itemsPerRow = cols
                     )
                     Box(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
                         LazyColumn(
@@ -421,8 +424,8 @@ fun HeyaDetailScreen(
                                         }
                                     }
                                 }
-                                if (!s.shusshin.isNullOrBlank()) {
-                                    Text(s.shusshin, fontSize = 11.sp, color = SumoColors.MutedText)
+                                formatBirthplace(s.shusshin)?.let { bp ->
+                                    Text(bp, fontSize = 11.sp, color = SumoColors.MutedText)
                                 }
                             }
                             ChevronGlyph(isLeft = false, color = SumoColors.MutedText, size = 11.dp)
@@ -529,10 +532,11 @@ fun HeyaDetailScreen(
                     InfoKeyValueRow("階級・職務", st.titleGrade)
                     InfoKeyValueRow("本名", st.realName)
                     InfoKeyValueRow("生年月日", formatBirthDateJp(st.birthDateRaw, null))
-                    val stBpKey = extractBirthplaceFilterKey(st.shusshin)
+                    val stBp = formatBirthplace(st.shusshin)
+                    val stBpKey = extractBirthplaceFilterKey(stBp)
                     InfoKeyValueRow(
                         "出身地",
-                        st.shusshin,
+                        stBp,
                         onClick = stBpKey?.let { key ->
                             {
                                 selectedStaff = null

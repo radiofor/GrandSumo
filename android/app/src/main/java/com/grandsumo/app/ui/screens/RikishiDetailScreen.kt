@@ -74,6 +74,7 @@ import com.grandsumo.app.ui.components.SectionBanner
 import com.grandsumo.app.ui.components.SegmentedTabGrid
 import com.grandsumo.app.ui.components.SumoSearchField
 import com.grandsumo.app.ui.components.SumoTopBar
+import com.grandsumo.app.ui.components.cleanShikonaDisplay
 import com.grandsumo.app.ui.components.extractBirthplaceFilterKey
 import com.grandsumo.app.ui.components.formatBashoIdJp
 import com.grandsumo.app.ui.components.formatBirthDateJp
@@ -189,7 +190,7 @@ fun RikishiDetailScreen(
             .background(SumoColors.Page)
     ) {
         SumoTopBar(
-            title = p?.shikona ?: if (profileLoaded) "力士詳細" else "",
+            title = p?.shikona?.let(::cleanShikonaDisplay) ?: if (profileLoaded) "力士詳細" else "",
             subtitle = p?.shikonaKana?.ifBlank { null },
             onBack = onBack
         )
@@ -626,7 +627,7 @@ private fun ProfileBasicTab(
         LazyColumn(state = listState, modifier = Modifier.fillMaxSize().captureViewport(captureTarget)) {
             item { SectionBanner("基本プロフィール") }
             item {
-                InfoKeyValueRow("四股名", listOfNotNull(p.shikona, p.shikonaKana?.let { "（$it）" }).joinToString(" "))
+                InfoKeyValueRow("四股名", listOfNotNull(cleanShikonaDisplay(p.shikona), p.shikonaKana?.let { "（$it）" }).joinToString(" "))
                 InfoKeyValueRow("本名", p.realName ?: p.realNameSumodb)
                 if (!p.realNameSumodb.isNullOrBlank() && p.realNameSumodb != p.realName) {
                     InfoKeyValueRow("本名変遷", p.realNameSumodb)
@@ -634,10 +635,11 @@ private fun ProfileBasicTab(
                 val birthLabel = remember(p.birthDateRaw, p.birthDate) { formatBirthDateJp(p.birthDateRaw, p.birthDate) }
                 InfoKeyValueRow("生年月日", birthLabel)
                 InfoKeyValueRow("没年月日", deathDate)
-                val bpKey = remember(p.shusshin) { extractBirthplaceFilterKey(p.shusshin) }
+                val formattedShusshin = remember(p.shusshin) { formatBirthplace(p.shusshin) }
+                val bpKey = remember(formattedShusshin) { extractBirthplaceFilterKey(formattedShusshin) }
                 InfoKeyValueRow(
                     "出身地",
-                    p.shusshin,
+                    formattedShusshin,
                     onClick = bpKey?.let { key -> { nav.openSearchFiltered(null, key, null, null) } }
                 )
                 InfoKeyValueRow(
@@ -662,7 +664,14 @@ private fun ProfileBasicTab(
                     }.ifBlank { null }
                 })
                 if (tokuiTokens.isNotEmpty()) {
-                    val tokuiChips = remember(tokuiTokens, nav) {
+                    var kimMapReady by remember { mutableStateOf(db.peekAllKimarite().isNotEmpty()) }
+                    LaunchedEffect(kimMapReady) {
+                        if (!kimMapReady) {
+                            withContext(Dispatchers.IO) { db.resolveKimariteIdxSync("寄り切り") }
+                            kimMapReady = true
+                        }
+                    }
+                    val tokuiChips = remember(tokuiTokens, nav, kimMapReady) {
                         tokuiTokens.map { tok ->
                             val hasKim = db.peekKimariteIdxSync(tok) != null
                             Triple(tok, false, if (hasKim) ({ nav.openKimariteByName(tok) }) else null)
@@ -806,23 +815,28 @@ private fun ProfileBasicTab(
  * Maps a BanzukeRow to a normalized 0f (top = 横綱) .. 1f (bottom = 序ノ口/前相撲) vertical coordinate
  * with dedicated visual bands so career rank trajectories are immediately readable.
  */
-private fun banzukeRowNormalizedY(r: BanzukeRow): Float = when {
-    r.divisionCode == 1 && r.rankValue < 200 -> 0.04f // 横綱
-    r.divisionCode == 1 && r.rankValue < 300 -> 0.14f // 大関
-    r.divisionCode == 1 && r.rankValue < 400 -> 0.22f // 関脇
-    r.divisionCode == 1 && r.rankValue < 500 -> 0.28f // 小結
-    r.divisionCode == 1 -> {
-        val mNum = ((r.rankValue - 500).coerceIn(0, 180)) / 180f
-        0.34f + mNum * 0.20f // 前頭 (0.34 .. 0.54)
+private fun banzukeRowNormalizedY(r: BanzukeRow): Float {
+    val tier = SumoDatabase.banzukeRankTier(r.divisionCode, r.rankValue, r.rankName)
+    return when (tier) {
+        1 -> 0.04f // 横綱（張出含む）
+        2 -> 0.14f // 大関（張出含む）
+        3 -> 0.22f // 関脇（張出含む）
+        4 -> 0.28f // 小結（張出含む）
+        5 -> {
+            val norm = SumoDatabase.banzukeNormCareerRankValue(1, r.rankValue, r.rankName)
+            val mFrac = ((norm - 5001).coerceIn(0, 17)) / 17f
+            0.34f + mFrac * 0.20f // 前頭 (0.34 .. 0.54)
+        }
+        6 -> {
+            val norm = SumoDatabase.banzukeNormCareerRankValue(2, r.rankValue, r.rankName)
+            val jFrac = ((norm - 6001).coerceIn(0, 14)) / 14f
+            0.58f + jFrac * 0.12f // 十両 (0.58 .. 0.70)
+        }
+        7 -> 0.77f // 幕下
+        8 -> 0.84f // 三段目
+        9 -> 0.90f // 序二段
+        else -> 0.96f // 序ノ口・前相撲・番付外
     }
-    r.divisionCode == 2 -> {
-        val jNum = ((r.rankValue - 1000).coerceIn(0, 160)) / 160f
-        0.58f + jNum * 0.12f // 十両 (0.58 .. 0.70)
-    }
-    r.divisionCode == 3 -> 0.77f // 幕下
-    r.divisionCode == 4 -> 0.84f // 三段目
-    r.divisionCode == 5 -> 0.90f // 序二段
-    else -> 0.96f // 序ノ口・前相撲
 }
 
 @Composable
@@ -1221,7 +1235,7 @@ private fun ProfileH2HTab(
                 it.opponentShikona.contains(q, ignoreCase = true) ||
                     (it.opponentKana?.contains(q, ignoreCase = true) == true) ||
                     (it.opponentHighestRank?.contains(q, ignoreCase = true) == true) ||
-                    (it.opponentHeyaName?.contains(qNoSuffix, ignoreCase = true) == true) ||
+                    (qNoSuffix.isNotEmpty() && it.opponentHeyaName?.contains(qNoSuffix, ignoreCase = true) == true) ||
                     (formatHeyaName(it.opponentHeyaName)?.contains(q, ignoreCase = true) == true)
             }
             when (sortMode) {
@@ -1361,15 +1375,15 @@ private fun ProfileH2HTab(
                                     Text("最高位 $hr", fontSize = 10.5.sp, color = SumoColors.MutedText, fontWeight = FontWeight.Medium, softWrap = false)
                                 }
                             }
-                            item.opponentHeyaName?.ifBlank { null }?.let { h ->
+                            formatHeyaName(item.opponentHeyaName, withSuffix = false)?.let { heyaLabel ->
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(4.dp))
                                         .background(Color(0xFFF0F5FD))
-                                        .clickable { nav.openHeyaByName(h) }
+                                        .clickable { nav.openHeyaByName(item.opponentHeyaName!!) }
                                         .padding(horizontal = 5.dp, vertical = 1.5.dp)
                                 ) {
-                                    Text(formatHeyaName(h) ?: h, fontSize = 10.5.sp, color = SumoColors.Link, fontWeight = FontWeight.Medium, softWrap = false)
+                                    Text(heyaLabel, fontSize = 10.5.sp, color = SumoColors.Link, fontWeight = FontWeight.Medium, softWrap = false)
                                 }
                             }
                         }
@@ -1446,6 +1460,13 @@ private fun ProfileKimariteTab(
     val maxLose = (losses.firstOrNull()?.count ?: 1).coerceAtLeast(1)
     val totalWins = remember(wins) { wins.sumOf { it.count }.coerceAtLeast(1) }
     val totalLosses = remember(losses) { losses.sumOf { it.count }.coerceAtLeast(1) }
+    var kimMapReady by remember { mutableStateOf(db.peekAllKimarite().isNotEmpty()) }
+    LaunchedEffect(kimMapReady) {
+        if (!kimMapReady) {
+            withContext(Dispatchers.IO) { db.resolveKimariteIdxSync("寄り切り") }
+            kimMapReady = true
+        }
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(state = listState, modifier = Modifier.fillMaxSize().captureViewport(captureTarget), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1466,6 +1487,7 @@ private fun ProfileKimariteTab(
                 items(wins, key = { "w_${it.kimariteName}" }) { k ->
                     KimariteStatBarRow(
                         db = db,
+                        kimMapReady = kimMapReady,
                         name = k.kimariteName,
                         count = k.count,
                         totalCount = totalWins,
@@ -1479,6 +1501,7 @@ private fun ProfileKimariteTab(
                 items(losses, key = { "l_${it.kimariteName}" }) { k ->
                     KimariteStatBarRow(
                         db = db,
+                        kimMapReady = kimMapReady,
                         name = k.kimariteName,
                         count = k.count,
                         totalCount = totalLosses,
@@ -1498,6 +1521,7 @@ private fun ProfileKimariteTab(
 @Composable
 private fun KimariteStatBarRow(
     db: SumoDatabase,
+    kimMapReady: Boolean,
     name: String,
     count: Int,
     totalCount: Int,
@@ -1506,7 +1530,7 @@ private fun KimariteStatBarRow(
     onClick: () -> Unit
 ) {
     val nav = LocalSumoNavigator.current
-    val hasEncyclopedia = remember(name) { db.peekKimariteIdxSync(name) != null }
+    val hasEncyclopedia = remember(name, kimMapReady) { db.peekKimariteIdxSync(name) != null }
     val pct = (count * 100.0 / totalCount)
     Row(
         modifier = Modifier

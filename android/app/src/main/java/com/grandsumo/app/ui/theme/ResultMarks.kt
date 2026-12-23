@@ -38,7 +38,7 @@ private val STAR_UNIT_Y = FloatArray(10) { i ->
 }
 
 private fun isHoshiMark(ch: Char): Boolean = when (ch) {
-    '★', '☆', '○', '●', '□', '■', '休', '-', '—', '–', '△' -> true
+    '★', '☆', '○', '●', '□', '■', '休', '-', '—', '–', '△', '?' -> true
     else -> false
 }
 

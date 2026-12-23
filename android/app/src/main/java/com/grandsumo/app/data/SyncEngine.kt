@@ -663,8 +663,15 @@ class SyncEngine(
         val localLatestBasho = d.rawQuery("SELECT MAX(basho_id) FROM basho", null).use { c ->
             if (c.moveToFirst()) c.getString(0)?.trim()?.ifBlank { null } else null
         }
+        val localLatestIncomplete = if (!localLatestBasho.isNullOrBlank()) {
+            d.rawQuery(
+                "SELECT COUNT(*) FROM torikumi WHERE basho_id = ? AND division_code = 1 AND day = 15 AND is_playoff = 0 " +
+                    "AND ((winner_side IS NOT NULL AND winner_side != '' AND winner_side != 'none') OR is_fusensho = 1)",
+                arrayOf(localLatestBasho)
+            ).use { c -> !c.moveToFirst() || c.getInt(0) == 0 }
+        } else false
         var replacedBase = false
-        if (needsFullBaseRefresh(localLatestBasho, remoteLatestBasho, patches)) {
+        if (needsFullBaseRefresh(localLatestBasho, remoteLatestBasho, patches, localLatestIncomplete)) {
             refreshBaseDatabaseFromManifestLocked(mf, remoteSchemaVer, onProgress)
             replacedBase = true
             d = database.open()
@@ -749,7 +756,8 @@ class SyncEngine(
     private fun needsFullBaseRefresh(
         localLatestBasho: String?,
         remoteLatestBasho: String?,
-        patches: JSONArray
+        patches: JSONArray,
+        localLatestIncomplete: Boolean = false
     ): Boolean {
         if (remoteLatestBasho.isNullOrBlank() || !BASHO_ID_REGEX.matches(remoteLatestBasho)) return false
         if (localLatestBasho.isNullOrBlank() || !BASHO_ID_REGEX.matches(localLatestBasho)) return true
@@ -760,6 +768,7 @@ class SyncEngine(
             val bid = patches.optJSONObject(i)?.optString("basho_id", "")?.trim().orEmpty()
             if (BASHO_ID_REGEX.matches(bid)) patchBashos.add(bid)
         }
+        if (localLatestIncomplete && localLatestBasho !in patchBashos) return true
 
         val localYr = localLatestBasho.substring(0, 4).toIntOrNull() ?: return true
         val localMo = localLatestBasho.substring(4, 6).toIntOrNull() ?: return true
@@ -865,6 +874,7 @@ class SyncEngine(
                 while (it.hasNext()) add(it.next())
             }.sortedBy { if (it == "rikishi") 0 else 1 }
 
+            val patchedBanzukeBashos = HashSet<String>()
             for (tbl in orderedTables) {
                 if (tbl !in ALLOWED_PATCH_TABLES) continue
                 val rows = tablesObj.optJSONArray(tbl) ?: continue
@@ -896,7 +906,7 @@ class SyncEngine(
                     sliceDecidedCount.forEach { (slice, patchDecided) ->
                         val (bid, dayVal, poVal) = slice
                         val localDecided = d.rawQuery(
-                            "SELECT SUM(CASE WHEN winner_side IS NOT NULL AND winner_side != '' AND winner_side != 'none' THEN 1 ELSE 0 END) " +
+                            "SELECT SUM(CASE WHEN (winner_side IS NOT NULL AND winner_side != '' AND winner_side != 'none') OR is_fusensho = 1 THEN 1 ELSE 0 END) " +
                                 "FROM torikumi WHERE basho_id = ? AND day = ? AND is_playoff = ?",
                             arrayOf(bid, dayVal.toString(), poVal.toString())
                         ).use { c -> if (c.moveToFirst() && !c.isNull(0)) c.getInt(0) else 0 }
@@ -918,6 +928,7 @@ class SyncEngine(
                     bids.forEach { bid ->
                         d.execSQL("DELETE FROM $tbl WHERE basho_id = ?", arrayOf<Any>(bid))
                     }
+                    if (tbl == "banzuke") patchedBanzukeBashos.addAll(bids)
                 } else if ((tbl == "heya_rikishi_roster" || tbl == "heya_staff") && rows.length() >= 100) {
                     d.execSQL("DELETE FROM $tbl")
                 }
@@ -963,6 +974,17 @@ class SyncEngine(
                     } else {
                         d.insertWithOnConflict(tbl, null, cv, SQLiteDatabase.CONFLICT_REPLACE)
                     }
+                }
+            }
+
+            // Re-apply any newer local torikumi results onto replaced banzuke rows so live scores aren't lost
+            for (bid in patchedBanzukeBashos) {
+                val hasLocalTori = d.rawQuery(
+                    "SELECT 1 FROM torikumi WHERE basho_id = ? LIMIT 1",
+                    arrayOf(bid)
+                ).use { it.moveToFirst() }
+                if (hasLocalTori) {
+                    SumoDatabase.recomputeBanzukeFromTorikumi(d, bid)
                 }
             }
 
@@ -1045,12 +1067,14 @@ class SyncEngine(
         // Collect all remaps first, then apply in two phases (oldId -> temp negative ID -> canonical patchId)
         // so swapping IDs or reconciling BOTH a local sumodb row and a local nsk row never collides.
         val remaps = ArrayList<Pair<Int, Int>>()
+        val patchRowsById = HashMap<Int, Pair<Int?, Int?>>(rikishiRows.length())
         for (i in 0 until rikishiRows.length()) {
             val row = rikishiRows.getJSONObject(i)
             val patchId = row.optInt("id", 0)
             if (patchId <= 0) continue
             val sdb = if (row.isNull("sumodb_id")) null else row.optInt("sumodb_id", 0).takeIf { it > 0 }
             val nsk = if (row.isNull("nsk_id")) null else row.optInt("nsk_id", 0).takeIf { it > 0 }
+            patchRowsById[patchId] = sdb to nsk
             val localMatches = LinkedHashSet<Int>(2)
             sdb?.let { localBySumodb[it] }?.let { localMatches.add(it) }
             nsk?.let { localByNsk[it] }?.let { localMatches.add(it) }
@@ -1060,7 +1084,34 @@ class SyncEngine(
                 }
             }
         }
-        if (remaps.isEmpty()) return
+
+        // Also detect unrelated local live-sync rookies whose auto-assigned id collides with a different wrestler's patchId
+        val collidingUnrelated = ArrayList<Int>()
+        val remappedSources = remaps.mapTo(HashSet()) { it.first }
+        if (patchRowsById.isNotEmpty()) {
+            val pIds = patchRowsById.keys.toList()
+            for (start in pIds.indices step 500) {
+                val sub = pIds.subList(start, (start + 500).coerceAtMost(pIds.size))
+                val ph = sub.joinToString(",") { "?" }
+                d.rawQuery(
+                    "SELECT id, sumodb_id, nsk_id, data_source FROM rikishi WHERE id IN ($ph)",
+                    sub.map { it.toString() }.toTypedArray()
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        val lid = c.getInt(0)
+                        if (lid in remappedSources) continue
+                        val lsdb = if (c.isNull(1)) null else c.getInt(1)
+                        val lnsk = if (c.isNull(2)) null else c.getInt(2)
+                        val lsrc = c.getString(3)
+                        if (lsrc != "live_sumodb" && lsrc != "jsa") continue
+                        val (psdb, pnsk) = patchRowsById[lid] ?: continue
+                        val sameWrestler = (lsdb != null && lsdb == psdb) || (lnsk != null && lnsk == pnsk)
+                        if (!sameWrestler) collidingUnrelated.add(lid)
+                    }
+                }
+            }
+        }
+        if (remaps.isEmpty() && collidingUnrelated.isEmpty()) return
 
         fun repointAllReferences(fromId: Int, toId: Int) {
             d.execSQL("UPDATE torikumi SET east_rikishi_id = ? WHERE east_rikishi_id = ?", arrayOf<Any>(toId, fromId))
@@ -1072,10 +1123,25 @@ class SyncEngine(
             d.execSQL("UPDATE OR IGNORE banzuke SET rikishi_id = ? WHERE rikishi_id = ?", arrayOf<Any>(toId, fromId))
             d.execSQL("DELETE FROM banzuke WHERE rikishi_id = ?", arrayOf<Any>(fromId))
             d.execSQL("UPDATE basho_kaimei SET rikishi_id = ? WHERE rikishi_id = ?", arrayOf<Any>(toId, fromId))
+            d.execSQL("UPDATE all_time_yusho SET rikishi_id = ? WHERE rikishi_id = ?", arrayOf<Any>(toId, fromId))
+            d.execSQL("UPDATE all_time_sansho SET rikishi_id = ? WHERE rikishi_id = ?", arrayOf<Any>(toId, fromId))
             d.execSQL("UPDATE OR IGNORE rikishi_shikona_history SET rikishi_id = ? WHERE rikishi_id = ?", arrayOf<Any>(toId, fromId))
             d.execSQL("DELETE FROM rikishi_shikona_history WHERE rikishi_id = ?", arrayOf<Any>(fromId))
             d.execSQL("UPDATE OR IGNORE rikishi_measurements SET rikishi_id = ? WHERE rikishi_id = ?", arrayOf<Any>(toId, fromId))
             d.execSQL("DELETE FROM rikishi_measurements WHERE rikishi_id = ?", arrayOf<Any>(fromId))
+        }
+
+        // Relocate unrelated local live-sync rookies to free high IDs so patch CONFLICT_REPLACE never clobbers them
+        if (collidingUnrelated.isNotEmpty()) {
+            val maxExisting = d.rawQuery("SELECT COALESCE(MAX(id), 0) FROM rikishi", null).use { c ->
+                if (c.moveToFirst()) c.getInt(0) else 0
+            }
+            var nextFreeId = maxOf(maxExisting, patchRowsById.keys.maxOrNull() ?: 0) + 1
+            for (oldId in collidingUnrelated) {
+                val newId = nextFreeId++
+                d.execSQL("UPDATE rikishi SET id = ? WHERE id = ?", arrayOf<Any>(newId, oldId))
+                repointAllReferences(oldId, newId)
+            }
         }
 
         // Phase 1: move every conflicting local ID to a unique negative placeholder and delete the duplicate rikishi row
@@ -1421,7 +1487,8 @@ class SyncEngine(
                     patchAppliedCount = patchApplied,
                     liveChanged = liveRes.liveChanged || awardsNote != null,
                     insertedNewBasho = liveRes.insertedNewBasho || jsaBanzukeUpdatedId != null,
-                    banzukeUpdatedBashoId = jsaBanzukeUpdatedId
+                    banzukeUpdatedBashoId = jsaBanzukeUpdatedId,
+                    awardsUpdated = awardsNote != null
                 )
             }
         }
@@ -1510,13 +1577,14 @@ class SyncEngine(
         // Politely backfill up to MAX_GAP_BACKFILL_DAYS recent earlier days if missing or still undecided
         var backfillBouts = 0
         var backfillDays = 0
+        var backfillRikishiInserted = false
         val maxCheckDay = minOf(latestDayParam, 15) - 1
         if (maxCheckDay >= 1) {
             val gapDays = ArrayList<Int>(MAX_GAP_BACKFILL_DAYS)
             for (candDay in maxCheckDay downTo 1) {
                 if (gapDays.size >= MAX_GAP_BACKFILL_DAYS) break
                 val needsFetch = d.rawQuery(
-                    "SELECT COUNT(*), SUM(CASE WHEN winner_side IS NULL OR winner_side = '' OR winner_side = 'none' THEN 1 ELSE 0 END) " +
+                    "SELECT COUNT(*), SUM(CASE WHEN (winner_side IS NULL OR winner_side = '' OR winner_side = 'none') AND COALESCE(is_fusensho, 0) = 0 THEN 1 ELSE 0 END) " +
                         "FROM torikumi WHERE basho_id = ? AND day = ? AND is_playoff = 0",
                     arrayOf(latestBashoId, candDay.toString())
                 ).use { c ->
@@ -1540,6 +1608,7 @@ class SyncEngine(
                         if (gOut.changed) {
                             backfillBouts += gOut.writtenCount
                             backfillDays++
+                            if (gOut.rikishiInserted) backfillRikishiInserted = true
                         }
                     }
                 }
@@ -1551,6 +1620,7 @@ class SyncEngine(
 
         val anyChanged = mainOut.changed || playoffOut.changed || backfillDays > 0
         val insertedNewBasho = mainOut.insertedNewBasho || playoffOut.insertedNewBasho
+        val rikishiInserted = mainOut.rikishiInserted || playoffOut.rikishiInserted || backfillRikishiInserted
         val totalWritten = mainOut.writtenCount + playoffOut.writtenCount + backfillBouts
         if (playoffOut.changed || backfillDays > 0) {
             database.invalidateLiveTorikumiCaches(alsoInvalidateBashos = insertedNewBasho)
@@ -1580,7 +1650,8 @@ class SyncEngine(
             message = msg,
             liveChecked = true,
             liveChanged = anyChanged,
-            insertedNewBasho = insertedNewBasho
+            insertedNewBasho = insertedNewBasho,
+            rikishiInserted = rikishiInserted
         )
     }
 
@@ -1701,13 +1772,18 @@ class SyncEngine(
             val sub = resolvedRids.subList(start, (start + 500).coerceAtMost(resolvedRids.size))
             val ph = sub.joinToString(",") { "?" }
             d.rawQuery(
-                "SELECT rikishi_id, rank_short_jp, record_raw FROM banzuke WHERE basho_id = ? AND rikishi_id IN ($ph)",
+                "SELECT rikishi_id, side, rank_short_jp, record_raw FROM banzuke WHERE basho_id = ? AND rikishi_id IN ($ph)",
                 (listOf(bashoId) + sub.map { it.toString() }).toTypedArray()
             ).use { c ->
                 while (c.moveToNext()) {
                     val rid = c.getInt(0)
-                    c.getString(1)?.trim()?.takeIf { it.isNotEmpty() }?.let { ridToRank[rid] = it }
-                    c.getString(2)?.trim()?.takeIf { it.isNotEmpty() }?.let { ridToExistingRec[rid] = it }
+                    val sidePrefix = when (c.getString(1)) {
+                        "east" -> "東"
+                        "west" -> "西"
+                        else -> ""
+                    }
+                    c.getString(2)?.trim()?.takeIf { it.isNotEmpty() }?.let { ridToRank[rid] = "$sidePrefix$it" }
+                    c.getString(3)?.trim()?.takeIf { it.isNotEmpty() }?.let { ridToExistingRec[rid] = it }
                 }
             }
         }
@@ -1764,16 +1840,24 @@ class SyncEngine(
         )
 
         val rowsToWrite = ArrayList<ApiBoutRow>()
+        val skippedByDiv = HashMap<Int, Int>(6)
+        val rowsByDiv = HashMap<Int, MutableList<ApiBoutRow>>(6)
         var incomingDecided = 0
         for ((divCode, _) in SUMO_API_DIVISIONS) {
             val arr = divPayloads[divCode] ?: continue
             var order = 0
+            var skipped = 0
+            val divList = ArrayList<ApiBoutRow>(arr.length())
             for (i in 0 until arr.length()) {
                 val obj = arr.getJSONObject(i)
                 val eApi = obj.optInt("eastId", 0)
                 val wApi = obj.optInt("westId", 0)
-                val eRid = apiToRid[eApi] ?: continue
-                val wRid = apiToRid[wApi] ?: continue
+                val eRid = apiToRid[eApi]
+                val wRid = apiToRid[wApi]
+                if (eRid == null || wRid == null) {
+                    skipped++
+                    continue
+                }
                 val eSh = ridToShikona[eRid]?.ifBlank { null } ?: obj.optString("eastShikona", "").trim()
                 val wSh = ridToShikona[wRid]?.ifBlank { null } ?: obj.optString("westShikona", "").trim()
                 val winApi = obj.optInt("winnerId", 0)
@@ -1790,7 +1874,7 @@ class SyncEngine(
                     "west" -> wRid
                     else -> null
                 }
-                if (winnerSide != "none") incomingDecided++
+                if (winnerSide != "none" || isFusen == 1) incomingDecided++
 
                 val eW = (priorWins[eRid] ?: 0) + if (winnerSide == "east") 1 else 0
                 val eL = (priorLosses[eRid] ?: 0) + if (winnerSide == "west") 1 else 0
@@ -1800,35 +1884,41 @@ class SyncEngine(
                 val wRec = if (wW + wL > 0) "$wW-$wL" else ridToExistingRec[wRid]
 
                 order++
-                rowsToWrite.add(
-                    ApiBoutRow(
-                        divCode = divCode,
-                        boutOrder = order,
-                        eRid = eRid,
-                        wRid = wRid,
-                        eRank = ridToRank[eRid],
-                        wRank = ridToRank[wRid],
-                        eShikona = eSh,
-                        wShikona = wSh,
-                        eRec = eRec,
-                        wRec = wRec,
-                        winnerSide = winnerSide,
-                        winnerRid = winnerRid,
-                        isFusen = isFusen,
-                        kimId = mappedKim?.second,
-                        kimName = mappedKim?.first
-                    )
+                val row = ApiBoutRow(
+                    divCode = divCode,
+                    boutOrder = order,
+                    eRid = eRid,
+                    wRid = wRid,
+                    eRank = ridToRank[eRid],
+                    wRank = ridToRank[wRid],
+                    eShikona = eSh,
+                    wShikona = wSh,
+                    eRec = eRec,
+                    wRec = wRec,
+                    winnerSide = winnerSide,
+                    winnerRid = winnerRid,
+                    isFusen = isFusen,
+                    kimId = mappedKim?.second,
+                    kimName = if (isFusen == 1) "不戦" else mappedKim?.first
                 )
+                divList.add(row)
+                rowsToWrite.add(row)
+            }
+            if (divList.isNotEmpty()) {
+                rowsByDiv[divCode] = divList
+                skippedByDiv[divCode] = skipped
             }
         }
 
         if (rowsToWrite.isEmpty()) error("予備ソースから有効な取組をマッピングできませんでした")
 
-        // Preserve richer SumoDB local slice if local already has >= decided bouts & matching outcomes
+        // Preserve richer SumoDB local slice if local already has >= decided bouts for the fetched divisions
+        val fetchedDivs = rowsByDiv.keys.sorted()
+        val fetchedDivPh = fetchedDivs.joinToString(",") { "?" }
         val localStats = d.rawQuery(
-            "SELECT COUNT(*), SUM(CASE WHEN winner_side IS NOT NULL AND winner_side != '' AND winner_side != 'none' THEN 1 ELSE 0 END) " +
-                "FROM torikumi WHERE basho_id = ? AND day = ? AND is_playoff = 0",
-            arrayOf(bashoId, targetDay.toString())
+            "SELECT COUNT(*), SUM(CASE WHEN (winner_side IS NOT NULL AND winner_side != '' AND winner_side != 'none') OR is_fusensho = 1 THEN 1 ELSE 0 END) " +
+                "FROM torikumi WHERE basho_id = ? AND day = ? AND is_playoff = 0 AND division_code IN ($fetchedDivPh)",
+            (listOf(bashoId, targetDay.toString()) + fetchedDivs.map { it.toString() }).toTypedArray()
         ).use { c -> if (c.moveToFirst()) c.getInt(0) to (if (c.isNull(1)) 0 else c.getInt(1)) else 0 to 0 }
 
         val bashoLabel = d.rawQuery("SELECT COALESCE(sumodb_label, name_jp, basho_id) FROM basho WHERE basho_id = ?", arrayOf(bashoId)).use { c ->
@@ -1855,40 +1945,53 @@ class SyncEngine(
 
         d.beginTransactionNonExclusive()
         try {
-            d.execSQL(
-                "DELETE FROM torikumi WHERE basho_id = ? AND day = ? AND is_playoff = 0",
-                arrayOf<Any>(bashoId, targetDay)
-            )
-            for (r in rowsToWrite) {
-                val cv = ContentValues().apply {
-                    put("basho_id", bashoId)
-                    put("division_code", r.divCode)
-                    put("day", targetDay)
-                    if (!boutDateStr.isNullOrBlank()) put("bout_date", boutDateStr)
-                    put("is_playoff", 0)
-                    put("bout_order", r.boutOrder)
-                    put("east_rikishi_id", r.eRid)
-                    put("east_rank", r.eRank)
-                    put("east_shikona", r.eShikona)
-                    put("east_record_raw", r.eRec)
-                    put("west_rikishi_id", r.wRid)
-                    put("west_rank", r.wRank)
-                    put("west_shikona", r.wShikona)
-                    put("west_record_raw", r.wRec)
-                    put("winner_side", r.winnerSide)
-                    if (r.winnerRid != null) put("winner_rikishi_id", r.winnerRid) else putNull("winner_rikishi_id")
-                    put("is_fusensho", r.isFusen)
-                    if (r.kimId != null) put("kimarite_id", r.kimId) else putNull("kimarite_id")
-                    put("kimarite_name", r.kimName)
+            // Only replace divisions that fetched completely; for divisions with unmapped rookies, upsert by bout pair
+            for ((divCode, divRows) in rowsByDiv) {
+                val hadSkipped = (skippedByDiv[divCode] ?: 0) > 0
+                if (!hadSkipped) {
+                    d.execSQL(
+                        "DELETE FROM torikumi WHERE basho_id = ? AND day = ? AND is_playoff = 0 AND division_code = ?",
+                        arrayOf<Any>(bashoId, targetDay, divCode)
+                    )
                 }
-                d.insert("torikumi", null, cv)
-
-                if (shouldUpdateBanzukeRec) {
-                    if (!r.eRec.isNullOrBlank()) {
-                        d.execSQL("UPDATE banzuke SET record_raw = ? WHERE basho_id = ? AND rikishi_id = ?", arrayOf<Any>(r.eRec, bashoId, r.eRid))
+                for (r in divRows) {
+                    if (hadSkipped) {
+                        d.execSQL(
+                            "DELETE FROM torikumi WHERE basho_id = ? AND day = ? AND is_playoff = 0 AND division_code = ? " +
+                                "AND ((east_rikishi_id = ? AND west_rikishi_id = ?) OR (east_rikishi_id = ? AND west_rikishi_id = ?))",
+                            arrayOf<Any>(bashoId, targetDay, divCode, r.eRid, r.wRid, r.wRid, r.eRid)
+                        )
                     }
-                    if (!r.wRec.isNullOrBlank()) {
-                        d.execSQL("UPDATE banzuke SET record_raw = ? WHERE basho_id = ? AND rikishi_id = ?", arrayOf<Any>(r.wRec, bashoId, r.wRid))
+                    val cv = ContentValues().apply {
+                        put("basho_id", bashoId)
+                        put("division_code", r.divCode)
+                        put("day", targetDay)
+                        if (!boutDateStr.isNullOrBlank()) put("bout_date", boutDateStr)
+                        put("is_playoff", 0)
+                        put("bout_order", r.boutOrder)
+                        put("east_rikishi_id", r.eRid)
+                        put("east_rank", r.eRank)
+                        put("east_shikona", r.eShikona)
+                        put("east_record_raw", r.eRec)
+                        put("west_rikishi_id", r.wRid)
+                        put("west_rank", r.wRank)
+                        put("west_shikona", r.wShikona)
+                        put("west_record_raw", r.wRec)
+                        put("winner_side", r.winnerSide)
+                        if (r.winnerRid != null) put("winner_rikishi_id", r.winnerRid) else putNull("winner_rikishi_id")
+                        put("is_fusensho", r.isFusen)
+                        if (r.kimId != null) put("kimarite_id", r.kimId) else putNull("kimarite_id")
+                        put("kimarite_name", r.kimName)
+                    }
+                    d.insert("torikumi", null, cv)
+
+                    if (shouldUpdateBanzukeRec) {
+                        if (!r.eRec.isNullOrBlank()) {
+                            d.execSQL("UPDATE banzuke SET record_raw = ? WHERE basho_id = ? AND rikishi_id = ?", arrayOf<Any>(r.eRec, bashoId, r.eRid))
+                        }
+                        if (!r.wRec.isNullOrBlank()) {
+                            d.execSQL("UPDATE banzuke SET record_raw = ? WHERE basho_id = ? AND rikishi_id = ?", arrayOf<Any>(r.wRec, bashoId, r.wRid))
+                        }
                     }
                 }
             }
@@ -1923,7 +2026,8 @@ class SyncEngine(
         val writtenCount: Int,
         val changed: Boolean,
         val insertedNewBasho: Boolean,
-        val parsedCount: Int = writtenCount
+        val parsedCount: Int = writtenCount,
+        val rikishiInserted: Boolean = false
     )
 
     private data class ParsedBout(
@@ -2131,6 +2235,7 @@ class SyncEngine(
 
         var upserted = 0
         var insertedNewBasho = false
+        var rikishiInserted = false
         d.beginTransactionNonExclusive()
         try {
             if (!bExists) {
@@ -2153,8 +2258,8 @@ class SyncEngine(
             )
 
             for (pb in parsed) {
-                val eRid = ensureRikishiId(d, sdbToRid, pb.eSdb, pb.eShikona)
-                val wRid = ensureRikishiId(d, sdbToRid, pb.wSdb, pb.wShikona)
+                val eRid = ensureRikishiId(d, sdbToRid, pb.eSdb, pb.eShikona, pb.eRank) { rikishiInserted = true }
+                val wRid = ensureRikishiId(d, sdbToRid, pb.wSdb, pb.wShikona, pb.wRank) { rikishiInserted = true }
                 val kimId = pb.kimName?.let { kimNameToId[it] }
                 val (winnerSide, isFusen, winnerRid) = resolveBoutOutcome(pb, eRid, wRid)
 
@@ -2210,14 +2315,22 @@ class SyncEngine(
         } finally {
             d.endTransaction()
         }
-        return SliceUpsertOutcome(writtenCount = upserted, changed = true, insertedNewBasho = insertedNewBasho, parsedCount = parsed.size)
+        return SliceUpsertOutcome(
+            writtenCount = upserted,
+            changed = true,
+            insertedNewBasho = insertedNewBasho,
+            parsedCount = parsed.size,
+            rikishiInserted = rikishiInserted
+        )
     }
 
     private fun ensureRikishiId(
         d: SQLiteDatabase,
         cache: MutableMap<Int, Int>,
         sumodbId: Int,
-        shikona: String
+        shikona: String,
+        rankHint: String? = null,
+        onInserted: () -> Unit = {}
     ): Int {
         cache[sumodbId]?.let { return it }
         // Reconcile against any active JSA-first rikishi row (sumodb_id IS NULL) before creating a duplicate
@@ -2243,9 +2356,11 @@ class SyncEngine(
             put("is_retired", 0)
             put("shikona", shikona)
             put("shikona_search", norm)
+            if (!rankHint.isNullOrBlank()) put("current_rank", rankHint)
         }
         val inserted = d.insertWithOnConflict("rikishi", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
         val rid = if (inserted > 0L) {
+            onInserted()
             inserted.toInt()
         } else {
             d.rawQuery("SELECT id FROM rikishi WHERE sumodb_id = ?", arrayOf(sumodbId.toString())).use { c ->
@@ -2340,6 +2455,22 @@ class SyncEngine(
         if (rankName.startsWith("張出")) rankName = rankName.substring(2).trim()
         for (san in listOf("横綱大関", "横綱", "大関", "関脇", "小結")) {
             if (rankName.startsWith(san)) return Quadruple(side, san, san, 1)
+        }
+        if (rankName.contains("付出")) {
+            val shortP = when {
+                rankName.startsWith("幕下") || divCode == 3 -> "下"
+                rankName.startsWith("三段目") || divCode == 4 -> "三"
+                else -> when (divCode) { 1 -> "前"; 2 -> "十"; 3 -> "下"; 4 -> "三"; 5 -> "二"; else -> "口" }
+            }
+            if (rankName.contains("最下位格付出")) {
+                val num = if (shortP == "下") 61 else 91
+                return Quadruple(side, rankName, "${shortP}付出", num)
+            }
+            val cleaned = rankName
+                .removePrefix("幕下").removePrefix("三段目")
+                .replace("枚目格付出", "").replace("格付出", "").replace("付出", "").trim()
+            val num = parseKanjiNumJp(cleaned)
+            return Quadruple(side, rankName, "${shortP}${num}付出", num)
         }
         val prefixes = listOf(
             "前頭" to "前", "十両" to "十", "幕下" to "下",
@@ -2573,15 +2704,30 @@ class SyncEngine(
             val prevBid = d.rawQuery("SELECT MAX(basho_id) FROM banzuke WHERE basho_id < ?", arrayOf(jsaBashoId)).use { c ->
                 if (c.moveToFirst()) c.getString(0) else null
             }
-            val prevRankMap = HashMap<Int, Quadruple<Int?, String?, String?, String?>>(700)
+            data class PrevRankInfo(
+                val divCode: Int,
+                val rv: Int?,
+                val rankName: String,
+                val side: String?,
+                val rankShort: String?,
+                val recordRaw: String?
+            )
+            val prevRankMap = HashMap<Int, PrevRankInfo>(700)
             if (!prevBid.isNullOrBlank()) {
                 d.rawQuery(
-                    "SELECT rikishi_id, rank_value, side, rank_short_jp, record_raw FROM banzuke WHERE basho_id = ?",
+                    "SELECT rikishi_id, division_code, rank_value, COALESCE(rank_name, ''), side, rank_short_jp, record_raw FROM banzuke WHERE basho_id = ?",
                     arrayOf(prevBid)
                 ).use { c ->
                     while (c.moveToNext()) {
-                        val rv = if (c.isNull(1)) null else c.getInt(1)
-                        prevRankMap[c.getInt(0)] = Quadruple(rv, c.getString(2), c.getString(3), c.getString(4))
+                        val rv = if (c.isNull(2)) null else c.getInt(2)
+                        prevRankMap[c.getInt(0)] = PrevRankInfo(
+                            divCode = c.getInt(1),
+                            rv = rv,
+                            rankName = c.getString(3) ?: "",
+                            side = c.getString(4),
+                            rankShort = c.getString(5),
+                            recordRaw = c.getString(6)
+                        )
                     }
                 }
             }
@@ -2697,20 +2843,22 @@ class SyncEngine(
                     nameToRid[item.shikona] = rid
 
                     val prev = prevRankMap[rid]
-                    val pRv = prev?.first
-                    val pSide = prev?.second
-                    val pRankDisp = prev?.third?.let { rs ->
+                    val pRv = prev?.rv
+                    val pSide = prev?.side
+                    val pRankDisp = prev?.rankShort?.let { rs ->
                         when (pSide) {
                             "east" -> "東$rs"
                             "west" -> "西$rs"
                             else -> rs
                         }
                     }
-                    val (mv, delta) = if (pRv == null) {
+                    val (mv, delta) = if (prev == null || pRv == null) {
                         "debut" to null
                     } else {
-                        val curSlot = rv * 2 + if (side == "west") 1 else 0
-                        val prvSlot = pRv * 2 + if (pSide == "west") 1 else 0
+                        val curNorm = SumoDatabase.banzukeNormCareerRankValue(divCode, rv, rankName)
+                        val prevNorm = SumoDatabase.banzukeNormCareerRankValue(prev.divCode, pRv, prev.rankName)
+                        val curSlot = curNorm * 2 + if (side == "west") 1 else 0
+                        val prvSlot = prevNorm * 2 + if (pSide == "west") 1 else 0
                         val dSlot = prvSlot - curSlot
                         val mStr = when {
                             dSlot > 0 -> "up"
@@ -2751,7 +2899,7 @@ class SyncEngine(
                             jsaBashoId, rid, divCode, side,
                             rankName, item.fullRankName, rankShort, curOrder, rv,
                             finalShikona, item.kana, item.prefId, item.prefName, item.heyaName,
-                            pRankDisp, prev?.fourth, mv, delta
+                            pRankDisp, prev?.recordRaw, mv, delta
                         )
                     )
 
@@ -2782,6 +2930,9 @@ class SyncEngine(
                 hist AS (
                     SELECT
                         b.rikishi_id,
+                        b.division_code,
+                        b.rank_name,
+                        b.rank_value,
                         CASE
                             WHEN b.rank_name = '番付外' OR b.rank_value >= 1200 THEN 12
                             WHEN b.division_code = 1 AND (b.rank_value < 200 OR b.rank_name LIKE '%横%') THEN 1
@@ -2791,21 +2942,35 @@ class SyncEngine(
                             WHEN b.division_code = 1 THEN 5
                             WHEN b.division_code BETWEEN 2 AND 6 THEN b.division_code + 4
                             ELSE 12
-                        END AS tier,
-                        CASE
-                            WHEN b.division_code > 6 OR b.rank_value IS NULL OR b.rank_name = '番付外' OR b.rank_value >= 1200 THEN 9999
-                            WHEN b.rank_name LIKE '%最下位格付出%' THEN
-                                CASE WHEN b.division_code = 3 THEN 799 WHEN b.division_code = 4 THEN 899 ELSE b.rank_value END
-                            WHEN b.rank_name LIKE '%付出%' AND b.division_code IN (3, 4) AND b.rank_value < (b.division_code + 4) * 100 THEN
-                                (b.division_code + 4) * 100 + (b.rank_value % 100)
-                            WHEN b.division_code = 1 AND b.rank_value < 500 THEN (b.rank_value / 100) * 100
-                            ELSE b.rank_value
-                        END AS norm_rv
+                        END AS tier
                     FROM banzuke b
                     JOIN cur ON cur.rikishi_id = b.rikishi_id
                     WHERE b.basho_id < ? AND b.division_code BETWEEN 1 AND 6
+                ),
+                hist_norm AS (
+                    SELECT
+                        rikishi_id,
+                        tier,
+                        CASE
+                            WHEN division_code > 6 OR rank_value IS NULL OR tier > 10 THEN 99999
+                            WHEN tier BETWEEN 1 AND 4 THEN tier * 1000
+                            WHEN tier = 5 THEN 5000 + MAX(1, rank_value - 500)
+                            WHEN rank_name LIKE '%最下位格付出%' THEN
+                                CASE WHEN division_code = 3 THEN 7061 WHEN division_code = 4 THEN 8091 ELSE tier * 1000 + 99 END
+                            WHEN rank_name LIKE '%百枚目格付出%' AND division_code = 4 THEN 8100
+                            WHEN rank_name LIKE '%付出%' AND division_code IN (3, 4) AND rank_value < (division_code + 4) * 100 THEN
+                                tier * 1000 + (rank_value % 100)
+                            WHEN division_code = 2 AND rank_value >= 700 THEN
+                                6000 + COALESCE(NULLIF(CAST(REPLACE(REPLACE(rank_name, '十両', ''), '枚目', '') AS INTEGER), 0), 14)
+                            WHEN division_code BETWEEN 2 AND 6 AND rank_value > (division_code + 4) * 100 THEN
+                                tier * 1000 + (rank_value - (division_code + 4) * 100)
+                            WHEN division_code BETWEEN 2 AND 6 THEN
+                                tier * 1000 + COALESCE(NULLIF(CAST(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(rank_name, '十両', ''), '幕下', ''), '三段目', ''), '序二段', ''), '序ノ口', ''), '枚目', '') AS INTEGER), 0), 99)
+                            ELSE 99999
+                        END AS norm_rv
+                    FROM hist
                 )
-                SELECT rikishi_id, MIN(norm_rv), MIN(tier) FROM hist GROUP BY rikishi_id
+                SELECT rikishi_id, MIN(CASE WHEN tier <= 10 THEN norm_rv END), MIN(CASE WHEN tier <= 10 THEN tier END) FROM hist_norm GROUP BY rikishi_id
                 """.trimIndent(),
                 arrayOf(jsaBashoId, jsaBashoId)
             ).use { c ->
@@ -2828,7 +2993,7 @@ class SyncEngine(
                     val curNorm = SumoDatabase.banzukeNormCareerRankValue(divC, rv, rName)
                     val curTier = SumoDatabase.banzukeRankTier(divC, rv, rName)
                     val prev = histPriorMap[rid]
-                    val isNewHi = if (prev?.first == null || curNorm < prev.first!!) 1 else 0
+                    val isNewHi = if (prev?.first != null && curNorm < prev.first!!) 1 else 0
                     val isDivDeb = if (prev?.second == null || curTier < prev.second!!) 1 else 0
                     if (isNewHi == 1 || isDivDeb == 1) {
                         d.execSQL(
@@ -2842,8 +3007,13 @@ class SyncEngine(
                         )
                         if (isLatestBasho && isNewHi == 1 && rName.isNotBlank()) {
                             d.execSQL(
-                                "UPDATE rikishi SET highest_rank = ? WHERE id = ?",
-                                arrayOf<Any>(rName, rid)
+                                """
+                                UPDATE rikishi
+                                SET highest_rank = ?,
+                                    highest_rank_sumodb = CASE WHEN highest_rank_sumodb IS NOT NULL THEN ? ELSE NULL END
+                                WHERE id = ?
+                                """.trimIndent(),
+                                arrayOf<Any>(rName, rName, rid)
                             )
                         }
                     }
@@ -3102,8 +3272,8 @@ class SyncEngine(
         ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
         if (day15Undecided > 0) return null
 
-        val needYusho = d.rawQuery("SELECT COUNT(*) FROM all_time_yusho WHERE basho_id = ?", arrayOf(finishedBashoId))
-            .use { c -> if (c.moveToFirst()) c.getInt(0) == 0 else true }
+        val needYusho = d.rawQuery("SELECT COUNT(DISTINCT division_code) FROM all_time_yusho WHERE basho_id = ?", arrayOf(finishedBashoId))
+            .use { c -> if (c.moveToFirst()) c.getInt(0) < 6 else true }
         val sanshoVerifiedEmpty = d.rawQuery(
             "SELECT 1 FROM scrape_meta WHERE key = ? LIMIT 1",
             arrayOf("sansho_verified_empty:$finishedBashoId")
@@ -3267,10 +3437,19 @@ class SyncEngine(
                             arrayOf<Any>("優$sanshoPart", finishedBashoId, rid)
                         )
                         bzInfoByRid[rid] = Triple(bzInfo?.first, dispShikona, "優$sanshoPart")
-                        if (div == 1) {
+                        val yushoCol = when (div) {
+                            1 -> "yusho_makuuchi"
+                            2 -> "yusho_juryo"
+                            3 -> "yusho_makushita"
+                            4 -> "yusho_sandanme"
+                            5 -> "yusho_jonidan"
+                            6 -> "yusho_jonokuchi"
+                            else -> null
+                        }
+                        if (yushoCol != null) {
                             d.execSQL(
-                                "UPDATE rikishi SET yusho_makuuchi = (SELECT COUNT(*) FROM all_time_yusho WHERE rikishi_id = ? AND division_code = 1) WHERE id = ?",
-                                arrayOf<Any>(rid, rid)
+                                "UPDATE rikishi SET $yushoCol = (SELECT COUNT(*) FROM all_time_yusho WHERE rikishi_id = ? AND division_code = ?) WHERE id = ?",
+                                arrayOf<Any>(rid, div, rid)
                             )
                         }
                     }
