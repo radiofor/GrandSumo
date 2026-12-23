@@ -45,6 +45,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grandsumo.app.data.BanzukeRow
@@ -64,6 +65,7 @@ import com.grandsumo.app.ui.components.SegmentedTabGrid
 import com.grandsumo.app.ui.components.SumoTopBar
 import com.grandsumo.app.ui.components.TopBarActionButton
 import com.grandsumo.app.ui.components.cleanRecordRaw
+import com.grandsumo.app.ui.components.cleanShikonaDisplay
 import com.grandsumo.app.ui.components.computeBashoDayIsoDate
 import com.grandsumo.app.ui.components.formatBashoIdEraJp
 import com.grandsumo.app.ui.components.formatBashoIdJp
@@ -324,11 +326,21 @@ fun RikishiBashoScreen(
                                     isRePromotion = pageBanzuke?.isRePromotion == true
                                 )
                             }
+                            val headerName = remember(pageBanzuke?.shikona, displayName) {
+                                cleanShikonaDisplay(pageBanzuke?.shikona ?: displayName)
+                            }
                             Text(
-                                pageBanzuke?.shikona ?: displayName,
-                                fontSize = 20.sp,
+                                headerName,
+                                fontSize = when {
+                                    headerName.length >= 10 -> 15.5.sp
+                                    headerName.length >= 7 -> 17.5.sp
+                                    else -> 20.sp
+                                },
                                 fontWeight = FontWeight.ExtraBold,
                                 color = Color.White,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.clickable { onOpenRikishi(rikishiId) }
                             )
                             if (!heyaText.isNullOrBlank() && !rawHeya.isNullOrBlank()) {
@@ -336,14 +348,27 @@ fun RikishiBashoScreen(
                                     heyaText,
                                     fontSize = 11.5.sp,
                                     color = SumoColors.Gold.copy(alpha = 0.88f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.clickable { nav.openHeyaByName(rawHeya) }
                                 )
                             }
                         }
                         Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            val recText = pageBanzuke?.recordRaw?.ifBlank { null }
+                            val recText = cleanRecordRaw(pageBanzuke?.recordRaw)?.ifBlank { null }
                                 ?: if (pageBoutsLoaded && pageBouts.isNotEmpty()) "${computedWins}勝${computedLosses}敗" else "—"
-                            Text(recText, fontSize = 19.sp, fontWeight = FontWeight.ExtraBold, color = SumoColors.Gold)
+                            Text(
+                                recText,
+                                fontSize = when {
+                                    recText.length >= 10 -> 12.sp
+                                    recText.length >= 7 -> 15.sp
+                                    else -> 19.sp
+                                },
+                                fontWeight = FontWeight.ExtraBold,
+                                color = SumoColors.Gold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
                             pageBanzuke?.awardMarks?.ifBlank { null }?.let { marks ->
                                 Box(
                                     modifier = Modifier

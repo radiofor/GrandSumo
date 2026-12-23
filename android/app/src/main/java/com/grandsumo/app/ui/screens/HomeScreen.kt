@@ -435,7 +435,15 @@ fun HomeScreen(
                             alignment = Alignment.TopCenter,
                             placeholderText = r.shikona
                         )
-                        Text(r.rankShortJp, fontSize = 10.sp, color = rankStyle.rankLabelColor, fontWeight = FontWeight.ExtraBold, softWrap = false)
+                        Text(
+                            r.rankShortJp,
+                            fontSize = if (r.rankShortJp.length >= 5) 9.sp else 10.sp,
+                            color = rankStyle.rankLabelColor,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
                         val shortSanyaku = remember(r.shikona) { r.shikona.substringBefore(" ") }
                         Text(
                             shortSanyaku,
@@ -446,7 +454,9 @@ fun HomeScreen(
                             },
                             fontWeight = FontWeight.Bold,
                             color = SumoColors.Heading,
-                            softWrap = false
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                         if (!r.recordRaw.isNullOrBlank()) {
                             val cleanRec = remember(r.recordRaw) { r.recordRaw.replace(AWARD_STRIP_REGEX, "") }

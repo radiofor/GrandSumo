@@ -58,6 +58,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -416,12 +417,29 @@ fun SumoTopBar(
                 }
                 Spacer(Modifier.width(10.dp))
             }
-            Column(modifier = Modifier.weight(1f)) {
+            val titleFontSp = if (onBack != null) {
+                when {
+                    title.length >= 12 -> 13.sp
+                    title.length >= 10 -> 14.sp
+                    title.length >= 8 -> 15.5.sp
+                    else -> 17.5.sp
+                }
+            } else {
+                when {
+                    title.length >= 12 -> 14.5.sp
+                    title.length >= 10 -> 16.sp
+                    else -> 18.5.sp
+                }
+            }
+            Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
                 Text(
                     text = title,
                     color = Color.White,
-                    fontSize = 18.5.sp,
-                    fontWeight = FontWeight.Bold
+                    fontSize = titleFontSp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             Row(
@@ -436,6 +454,8 @@ fun SumoTopBar(
                 color = SumoColors.Gold.copy(alpha = 0.95f),
                 fontSize = 11.5.sp,
                 lineHeight = 15.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 4.dp)
@@ -457,7 +477,14 @@ fun TopBarActionButton(
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 6.dp)
     ) {
-        Text(label, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        Text(
+            label,
+            color = Color.White,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            softWrap = false
+        )
     }
 }
 
@@ -1092,8 +1119,29 @@ fun formatBirthDateJp(raw: String?, iso: String?): String? {
     return null
 }
 
-/** Returns the full official birthplace string (municipality-level from sumo.or.jp when available). */
-fun formatBirthplace(raw: String?): String? = raw?.trim()?.ifBlank { null }
+private val DASH_PLACEHOLDER_REGEX = Regex("""^[-—–－\s]+$""")
+private val TRAILING_DASH_PLACEHOLDER_REGEX = Regex("""\s+[-—–－]{3,}$""")
+
+/** Removes trailing dash placeholders (e.g. "国の富士 -----------") from historical shikona strings. */
+fun cleanShikonaDisplay(raw: String?): String {
+    val s = raw?.trim() ?: return ""
+    if (s.isEmpty() || DASH_PLACEHOLDER_REGEX.matches(s)) return ""
+    return s.replace(TRAILING_DASH_PLACEHOLDER_REGEX, "").trim()
+}
+
+/**
+ * Returns the full official birthplace string (municipality-level from sumo.or.jp when available).
+ * Filters out pure dash placeholders and optionally simplifies "A → B" transfers to "B" in compact cards.
+ */
+fun formatBirthplace(raw: String?, compact: Boolean = false): String? {
+    val s = raw?.trim()?.ifBlank { null } ?: return null
+    if (DASH_PLACEHOLDER_REGEX.matches(s)) return null
+    if (compact && s.contains("→")) {
+        val latest = s.substringAfterLast("→").trim()
+        if (latest.isNotEmpty() && !DASH_PLACEHOLDER_REGEX.matches(latest)) return latest
+    }
+    return s
+}
 
 private val INVALID_BIRTHPLACE_TOKENS = setOf("-", "—", "–", "－", "不明", "?", "？", "なし")
 
@@ -1101,8 +1149,10 @@ private val INVALID_BIRTHPLACE_TOKENS = setOf("-", "—", "–", "－", "不明"
  * Extracts Prefecture / Country prefix from a detailed birthplace string for Search filtering.
  */
 fun extractBirthplaceFilterKey(raw: String?): String? {
-    val s = raw?.trim()?.ifBlank { null } ?: return null
-    if (s in INVALID_BIRTHPLACE_TOKENS || s[0].isDigit()) return null
+    val cleaned = raw?.trim()?.ifBlank { null } ?: return null
+    if (DASH_PLACEHOLDER_REGEX.matches(cleaned)) return null
+    val s = if (cleaned.contains("→")) cleaned.substringAfterLast("→").trim() else cleaned
+    if (s.isEmpty() || s in INVALID_BIRTHPLACE_TOKENS || s[0].isDigit()) return null
     val key = when {
         s.startsWith("北海道") -> "北海道"
         s.startsWith("東京都") -> "東京都"
@@ -1199,7 +1249,10 @@ fun parseJapaneseBashoId(raw: String?): String? {
 }
 
 fun formatHeyaName(raw: String?, withSuffix: Boolean = true): String? {
-    val clean = raw?.trim()?.removeSuffix("部屋")?.ifBlank { null } ?: return null
+    val s = raw?.trim()?.ifBlank { null } ?: return null
+    if (DASH_PLACEHOLDER_REGEX.matches(s)) return null
+    if (s.contains("→")) return s
+    val clean = s.removeSuffix("部屋").ifBlank { null } ?: return null
     return if (withSuffix) "${clean}部屋" else clean
 }
 

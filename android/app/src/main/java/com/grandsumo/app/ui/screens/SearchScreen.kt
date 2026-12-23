@@ -41,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grandsumo.app.data.RikishiSummary
@@ -54,6 +55,7 @@ import com.grandsumo.app.ui.components.ScrollToTopFab
 import com.grandsumo.app.ui.components.StatusDotGlyph
 import com.grandsumo.app.ui.components.SumoSearchField
 import com.grandsumo.app.ui.components.SumoTopBar
+import com.grandsumo.app.ui.components.cleanShikonaDisplay
 import com.grandsumo.app.ui.components.extractBirthplaceFilterKey
 import com.grandsumo.app.ui.components.formatBirthplace
 import com.grandsumo.app.ui.components.formatHeyaName
@@ -882,7 +884,8 @@ fun RikishiSummaryRow(
                     verticalArrangement = Arrangement.spacedBy(1.dp),
                     itemVerticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(r.shikona, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = SumoColors.Heading)
+                    val cleanName = remember(r.shikona) { cleanShikonaDisplay(r.shikona) }
+                    Text(cleanName, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = SumoColors.Heading)
                     if (!r.shikonaKana.isNullOrBlank()) {
                         Text(r.shikonaKana, fontSize = 10.5.sp, color = SumoColors.MutedText)
                     }
@@ -927,7 +930,9 @@ fun RikishiSummaryRow(
                             fontSize = 10.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = if (isActive) SumoColors.Indigo else SumoColors.MutedText,
-                            softWrap = false
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -944,7 +949,9 @@ fun RikishiSummaryRow(
                             fontSize = 10.5.sp,
                             fontWeight = FontWeight.Medium,
                             color = SumoColors.Link,
-                            softWrap = false
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -961,7 +968,9 @@ fun RikishiSummaryRow(
                             fontSize = 10.5.sp,
                             fontWeight = FontWeight.Medium,
                             color = SumoColors.Link,
-                            softWrap = false
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }

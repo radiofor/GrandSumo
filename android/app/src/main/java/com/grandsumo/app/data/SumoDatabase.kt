@@ -1077,8 +1077,32 @@ class SumoDatabase(private val context: Context) {
                 val finalDebut = row.isDivisionDebut || calcDebut
                 // 横綱 (tier 1) can never be demoted, so 再昇段 only applies to tiers 2..10 on genuine upward tier jumps
                 val finalRePromo = !finalDebut && curTier > 1 && lastPrevTier != null && lastPrevTier > curTier
-                if (finalNewHighest != row.isNewHighestRank || finalDebut != row.isDivisionDebut || finalRePromo != row.isRePromotion) {
+                val finalMovement = when {
+                    lastPrevTier != null && curTier < lastPrevTier -> "up"
+                    lastPrevTier != null && curTier > lastPrevTier -> "down"
+                    else -> row.rankMovement
+                }
+                val enrichedRankName = if (row.rankName == "張出") formatHaridashiRankName(row.divisionCode, curTier) else row.rankName
+                val enrichedFullRank = if (row.rankName == "張出") {
+                    val sidePrefix = when (row.side) {
+                        "east" -> "東"
+                        "west" -> "西"
+                        else -> ""
+                    }
+                    "$sidePrefix$enrichedRankName"
+                } else row.fullRankName
+                if (
+                    finalNewHighest != row.isNewHighestRank ||
+                    finalDebut != row.isDivisionDebut ||
+                    finalRePromo != row.isRePromotion ||
+                    finalMovement != row.rankMovement ||
+                    enrichedRankName != row.rankName ||
+                    enrichedFullRank != row.fullRankName
+                ) {
                     out[i] = row.copy(
+                        rankName = enrichedRankName,
+                        fullRankName = enrichedFullRank,
+                        rankMovement = finalMovement,
                         isNewHighestRank = finalNewHighest,
                         isDivisionDebut = finalDebut,
                         isRePromotion = finalRePromo
@@ -1731,11 +1755,18 @@ class SumoDatabase(private val context: Context) {
             synchronized(lruLock) { yushoRaceCache[cacheKey] }?.let { return@withContext it }
             val d = open()
             // 1. Load division wrestlers
-            data class WInfo(val rid: Int, val side: String, val rankShort: String, val shikona: String, val rankVal: Int)
-            val wrestlers = LinkedHashMap<Int, WInfo>()
+            data class WInfo(
+                val rid: Int,
+                val side: String,
+                val rankShort: String,
+                val rankName: String,
+                val shikona: String,
+                val rankVal: Int
+            )
+            val rawWrestlers = ArrayList<WInfo>()
             d.rawQuery(
                 """
-                SELECT rikishi_id, side, COALESCE(rank_short_jp, rank_name) AS rs, shikona, COALESCE(rank_value, 9999) AS rv
+                SELECT rikishi_id, side, COALESCE(rank_short_jp, rank_name) AS rs, COALESCE(rank_name, '') AS rn, shikona, COALESCE(rank_value, 9999) AS rv
                 FROM banzuke
                 WHERE basho_id = ? AND division_code = ?
                 ORDER BY rank_value ASC, CASE side WHEN 'east' THEN 0 ELSE 1 END
@@ -1743,19 +1774,51 @@ class SumoDatabase(private val context: Context) {
                 arrayOf(bashoId, divisionCode.toString())
             ).use { c ->
                 while (c.moveToNext()) {
-                    val rid = c.getInt(0)
-                    wrestlers[rid] = WInfo(rid, c.getString(1) ?: "", c.getString(2) ?: "", c.getString(3) ?: "", c.getInt(4))
+                    rawWrestlers.add(
+                        WInfo(
+                            rid = c.getInt(0),
+                            side = c.getString(1) ?: "",
+                            rankShort = c.getString(2) ?: "",
+                            rankName = c.getString(3) ?: "",
+                            shikona = c.getString(4) ?: "",
+                            rankVal = c.getInt(5)
+                        )
+                    )
                 }
             }
-            if (wrestlers.isEmpty()) return@withContext emptyList()
+            if (rawWrestlers.isEmpty()) return@withContext emptyList()
 
-            // Identify Yokozuna & Maegashira for Makuuchi Kinboshi ('★') highlight in 星取表
-            val yokozunaIds = if (divisionCode == 1) {
-                wrestlers.values.filter { it.rankVal < 200 || it.rankShort.contains("横") }.map { it.rid }.toHashSet()
-            } else emptySet()
-            val maegashiraIds = if (divisionCode == 1) {
-                wrestlers.values.filter { it.rankVal >= 500 }.map { it.rid }.toHashSet()
-            } else emptySet()
+            val hCutoffs = if (divisionCode == 1 && rawWrestlers.any { it.rankName == "張出" }) {
+                var ozMin: Int? = null
+                var swMin: Int? = null
+                var kmMin: Int? = null
+                var kmMax: Int? = null
+                for (w in rawWrestlers) {
+                    val line = w.rankVal % 100
+                    when (w.rankVal) {
+                        in 200..299 -> if (ozMin == null || line < ozMin) ozMin = line
+                        in 300..399 -> if (swMin == null || line < swMin) swMin = line
+                        in 400..499 -> {
+                            if (kmMin == null || line < kmMin) kmMin = line
+                            if (kmMax == null || line > kmMax) kmMax = line
+                        }
+                    }
+                }
+                HaridashiCutoffs(ozMin, swMin, kmMin, kmMax)
+            } else null
+
+            val wrestlers = LinkedHashMap<Int, WInfo>(rawWrestlers.size)
+            val yokozunaIds = HashSet<Int>()
+            val maegashiraIds = HashSet<Int>()
+            for (w in rawWrestlers) {
+                val effTier = resolveEffectiveRankTier(divisionCode, w.rankVal, w.rankName, hCutoffs)
+                val dispShort = if (w.rankName == "張出") formatHaridashiRankName(divisionCode, effTier) else w.rankShort
+                wrestlers[w.rid] = if (dispShort != w.rankShort) w.copy(rankShort = dispShort) else w
+                if (divisionCode == 1) {
+                    if (effTier == 1) yokozunaIds.add(w.rid)
+                    else if (effTier == 5) maegashiraIds.add(w.rid)
+                }
+            }
 
             // 2. Scan bouts for this basho up to `safeDay` (including cross-division bouts where one wrestler is in this division!)
             val marks = HashMap<Int, CharArray>()
@@ -2009,8 +2072,32 @@ class SumoDatabase(private val context: Context) {
                     val finalNewHighest = row.isNewHighestRank || calcNewHighest
                     val finalDebut = row.isDivisionDebut || calcDebut
                     val finalRePromo = !finalDebut && curTier > 1 && lastPrevTier != null && lastPrevTier > curTier
-                    if (finalNewHighest != row.isNewHighestRank || finalDebut != row.isDivisionDebut || finalRePromo != row.isRePromotion) {
+                    val finalMovement = when {
+                        lastPrevTier != null && curTier < lastPrevTier -> "up"
+                        lastPrevTier != null && curTier > lastPrevTier -> "down"
+                        else -> row.rankMovement
+                    }
+                    val enrichedRankName = if (row.rankName == "張出") formatHaridashiRankName(row.divisionCode, curTier) else row.rankName
+                    val enrichedFullRank = if (row.rankName == "張出") {
+                        val sidePrefix = when (row.side) {
+                            "east" -> "東"
+                            "west" -> "西"
+                            else -> ""
+                        }
+                        "$sidePrefix$enrichedRankName"
+                    } else row.fullRankName
+                    if (
+                        finalNewHighest != row.isNewHighestRank ||
+                        finalDebut != row.isDivisionDebut ||
+                        finalRePromo != row.isRePromotion ||
+                        finalMovement != row.rankMovement ||
+                        enrichedRankName != row.rankName ||
+                        enrichedFullRank != row.fullRankName
+                    ) {
                         out[i] = row.copy(
+                            rankName = enrichedRankName,
+                            fullRankName = enrichedFullRank,
+                            rankMovement = finalMovement,
                             isNewHighestRank = finalNewHighest,
                             isDivisionDebut = finalDebut,
                             isRePromotion = finalRePromo
@@ -2840,7 +2927,7 @@ class SumoDatabase(private val context: Context) {
             val kmMax: Int?
         )
 
-        private fun computeHaridashiCutoffsFromRows(rows: List<BanzukeRow>): HaridashiCutoffs {
+        internal fun computeHaridashiCutoffsFromRows(rows: List<BanzukeRow>): HaridashiCutoffs {
             var ozMin: Int? = null
             var swMin: Int? = null
             var kmMin: Int? = null
@@ -2927,12 +3014,26 @@ class SumoDatabase(private val context: Context) {
             else -> 12
         }
 
+        internal fun formatHaridashiRankName(divCode: Int, effectiveTier: Int): String = when {
+            divCode == 1 && effectiveTier == 1 -> "張出横綱"
+            divCode == 1 && effectiveTier == 2 -> "張出大関"
+            divCode == 1 && effectiveTier == 3 -> "張出関脇"
+            divCode == 1 && effectiveTier == 4 -> "張出小結"
+            divCode == 1 -> "張出前頭"
+            divCode == 2 -> "張出十両"
+            divCode == 3 -> "張出幕下"
+            divCode == 4 -> "張出三段目"
+            divCode == 5 -> "張出序二段"
+            divCode == 6 -> "張出序ノ口"
+            else -> "張出"
+        }
+
         internal fun resolveEffectiveNormCareerRankValue(
             divCode: Int,
             rankValue: Int,
             rankName: String,
             effectiveTier: Int
-        ): Int = if (divCode == 1 && rankName == "張出" && effectiveTier in 1..4) {
+        ): Int = if (divCode == 1 && rankName.startsWith("張出") && effectiveTier in 1..4) {
             effectiveTier * 100
         } else {
             banzukeNormCareerRankValue(divCode, rankValue, rankName)

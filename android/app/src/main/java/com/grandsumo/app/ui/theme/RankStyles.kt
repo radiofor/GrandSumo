@@ -3,7 +3,9 @@ package com.grandsumo.app.ui.theme
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -522,6 +524,7 @@ private fun DrawScope.drawDiamondCrest(cx: Float, cy: Float, r: Float, wing: Flo
 }
 
 private val SpineBadgeShape = RoundedCornerShape(8.dp)
+private val SpineSubLabelShape = RoundedCornerShape(3.dp)
 
 /** Distinct vertical center spine badge in Banzuke cards with tier-specific Japanese ornamental styling. */
 @Composable
@@ -529,7 +532,8 @@ fun RankSpineBadge(
     style: RankTierStyle,
     verticalRank: String,
     modifier: Modifier = Modifier,
-    height: Dp = 76.dp
+    height: Dp = 76.dp,
+    subLabel: String? = null
 ) {
     val shape = SpineBadgeShape
     val maxLineLen = remember(verticalRank) {
@@ -546,12 +550,23 @@ fun RankSpineBadge(
         if (cur > max) max = cur
         max
     }
+    val hasWideCjkLine = remember(verticalRank) {
+        verticalRank.split('\n').any { line -> line.length >= 2 && line.any { ch -> ch >= '\u3000' } }
+    }
     val badgeFontSize = when {
+        maxLineLen >= 3 -> 9.5.sp
+        hasWideCjkLine -> 10.5.sp
+        subLabel != null && style.tier == SumoRankTier.YOKOZUNA -> 12.sp
+        subLabel != null -> 11.5.sp
         style.tier == SumoRankTier.YOKOZUNA -> 13.sp
-        maxLineLen >= 3 -> 10.sp
         else -> 12.sp
     }
-    val badgeLineHeight = if (maxLineLen >= 3) 12.5.sp else 14.5.sp
+    val badgeLineHeight = when {
+        maxLineLen >= 3 -> 12.sp
+        hasWideCjkLine -> 13.sp
+        subLabel != null -> 12.5.sp
+        else -> 14.5.sp
+    }
     Box(
         modifier = modifier
             .width(36.dp)
@@ -603,15 +618,51 @@ fun RankSpineBadge(
                 }
             }
         }
-        Text(
-            text = verticalRank,
-            fontSize = badgeFontSize,
-            lineHeight = badgeLineHeight,
-            fontWeight = FontWeight.ExtraBold,
-            color = style.spineTextColor,
-            textAlign = TextAlign.Center,
-            maxLines = 3,
-            modifier = Modifier.padding(horizontal = 1.dp)
-        )
+        if (subLabel.isNullOrBlank()) {
+            Text(
+                text = verticalRank,
+                fontSize = badgeFontSize,
+                lineHeight = badgeLineHeight,
+                fontWeight = FontWeight.ExtraBold,
+                color = style.spineTextColor,
+                textAlign = TextAlign.Center,
+                maxLines = 3,
+                modifier = Modifier.padding(horizontal = 1.dp)
+            )
+        } else {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(1.5.dp),
+                modifier = Modifier.padding(horizontal = 1.dp)
+            ) {
+                Text(
+                    text = verticalRank,
+                    fontSize = badgeFontSize,
+                    lineHeight = badgeLineHeight,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = style.spineTextColor,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(SpineSubLabelShape)
+                        .background(style.spineAccentColor.copy(alpha = 0.20f))
+                        .padding(horizontal = 2.5.dp, vertical = 0.5.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = subLabel,
+                        fontSize = 7.5.sp,
+                        lineHeight = 8.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = style.spineTextColor.copy(alpha = 0.92f),
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+        }
     }
 }

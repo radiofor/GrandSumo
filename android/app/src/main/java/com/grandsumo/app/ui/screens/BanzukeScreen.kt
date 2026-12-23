@@ -567,14 +567,9 @@ fun BanzukeScreen(
                         (filterPref == null || r.prefName == filterPref)
                 }
             }
-            val snapPairedRows = remember(snapFilteredRows, snapDiv) {
+            val snapPairedRows = remember(snap.rows, snapFilteredRows, snapDiv) {
                 if (snapDiv >= 7) emptyList()
-                else snapFilteredRows.groupBy { it.rankOrder }.entries.sortedBy { it.key }.map { (ord, list) ->
-                    val e = list.firstOrNull { it.side == "east" }
-                    val w = list.firstOrNull { it.side == "west" }
-                    val lbl = e?.rankShortJp ?: w?.rankShortJp ?: e?.rankName ?: w?.rankName ?: "$ord"
-                    BanzukePair(ord, lbl, e, w)
-                }
+                else pairBanzukeRows(allDivRows = snap.rows, displayRows = snapFilteredRows, divCode = snapDiv)
             }
             val openRikishiBashoForSnap: (Int) -> Unit = remember(snapBashoId, onOpenRikishiBasho) {
                 { rid -> onOpenRikishiBasho(rid, snapBashoId) }
@@ -635,7 +630,7 @@ fun BanzukeScreen(
                 }
                 items(
                     items = snapPairedRows,
-                    key = { "${snapBashoId}_${snapDiv}_${it.rankOrder}" },
+                    key = { "${snapBashoId}_${snapDiv}_${it.rankOrder}_${it.east?.rikishiId ?: 0}_${it.west?.rikishiId ?: 0}" },
                     contentType = { "bz_pair" }
                 ) { pair ->
                     ModernBanzukeCard(
@@ -889,7 +884,9 @@ private fun BanzukeToolButton(
             fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
             color = contentColor,
             maxLines = 1,
-            softWrap = false
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false)
         )
         if (trailingArrowExpanded != null) {
             DropdownArrowGlyph(expanded = trailingArrowExpanded, color = contentColor, size = 9.dp)
@@ -1081,8 +1078,118 @@ private fun EventCardRow(
     }
 }
 
+private fun pairBanzukeRows(
+    allDivRows: List<BanzukeRow>,
+    displayRows: List<BanzukeRow>,
+    divCode: Int
+): List<BanzukePair> {
+    if (displayRows.isEmpty()) return emptyList()
+    val cutoffs = if (divCode == 1 && allDivRows.any { it.rankName.startsWith("張出") }) {
+        SumoDatabase.computeHaridashiCutoffsFromRows(allDivRows)
+    } else null
+
+    data class GroupKey(
+        val sortKey: Int,
+        val normRankName: String,
+        val rankValue: Int,
+        val effectiveTier: Int,
+        val isHaridashi: Boolean
+    ) : Comparable<GroupKey> {
+        override fun compareTo(other: GroupKey): Int {
+            val c1 = sortKey.compareTo(other.sortKey)
+            if (c1 != 0) return c1
+            val c2 = rankValue.compareTo(other.rankValue)
+            if (c2 != 0) return c2
+            return normRankName.compareTo(other.normRankName)
+        }
+    }
+
+    val grouped = LinkedHashMap<GroupKey, MutableList<BanzukeRow>>()
+    for (r in displayRows) {
+        val isHaridashi = r.rankName.startsWith("張出")
+        val gk = if (divCode == 1) {
+            val tier = SumoDatabase.resolveEffectiveRankTier(1, r.rankValue, r.rankName, cutoffs)
+            val line = when {
+                isHaridashi && r.rankValue in 501..599 -> r.rankValue - 500
+                r.rankValue < 500 -> r.rankValue % 100
+                else -> r.rankValue
+            }
+            val sortKey = tier * 10000 + (if (isHaridashi) 500 else 0) + line
+            val normName = if (r.rankName == "横綱大関") "横綱" else r.rankName
+            GroupKey(sortKey, normName, r.rankValue, tier, isHaridashi)
+        } else {
+            val normRv = SumoDatabase.banzukeNormCareerRankValue(divCode, r.rankValue, r.rankName)
+            val isSpecial = isHaridashi || r.rankName.contains("付出")
+            val sortKey = normRv * 10 + (if (isSpecial) 1 else 0)
+            GroupKey(sortKey, r.rankName, r.rankValue, divCode + 4, isHaridashi)
+        }
+        grouped.getOrPut(gk) { ArrayList(2) }.add(r)
+    }
+
+    val out = ArrayList<BanzukePair>(grouped.size)
+    var seq = 0
+    for ((gk, list) in grouped.entries.sortedBy { it.key }) {
+        val easts = list.filter { it.side == "east" }
+        val wests = list.filter { it.side == "west" }
+        val others = list.filter { it.side != "east" && it.side != "west" }
+        val baseLabel = if (gk.isHaridashi) {
+            when {
+                divCode == 1 && gk.effectiveTier == 1 -> "張出横綱"
+                divCode == 1 && gk.effectiveTier == 2 -> "張出大関"
+                divCode == 1 && gk.effectiveTier == 3 -> "張出関脇"
+                divCode == 1 && gk.effectiveTier == 4 -> "張出小結"
+                divCode == 1 -> "張出前頭"
+                divCode == 2 -> "張出十両"
+                divCode == 3 -> "張出幕下"
+                divCode == 4 -> "張出三段"
+                divCode == 5 -> "張出序二"
+                divCode == 6 -> "張出序口"
+                else -> "張出"
+            }
+        } else {
+            val sample = easts.firstOrNull() ?: wests.firstOrNull() ?: others.firstOrNull()
+            sample?.rankShortJp?.ifBlank { null } ?: sample?.rankName?.ifBlank { null } ?: "${seq + 1}"
+        }
+        val pairCount = maxOf(easts.size, wests.size)
+        for (i in 0 until pairCount) {
+            out.add(BanzukePair(seq++, baseLabel, easts.getOrNull(i), wests.getOrNull(i)))
+        }
+        for (o in others) {
+            out.add(BanzukePair(seq++, baseLabel, o, null))
+        }
+    }
+    return out
+}
+
+private fun splitRankSpineLabels(rankLabel: String): Pair<String, String?> {
+    val clean = rankLabel.trim()
+    if (clean.startsWith("張出") && clean.length > 2) {
+        val base = clean.removePrefix("張出")
+        return formatVerticalRankBadge(base) to "張出"
+    }
+    if (clean.contains("付出") && clean != "付出") {
+        val main = when {
+            clean.contains("幕下十枚目") -> "下\n10"
+            clean.contains("幕下十五枚目") -> "下\n15"
+            clean.startsWith("幕下") -> "幕\n下"
+            clean.contains("三段目九十枚目") -> "三\n90"
+            clean.contains("三段目百枚目") -> "三\n100"
+            clean.startsWith("三段目") -> "三\n段"
+            else -> formatVerticalRankBadge(clean.removeSuffix("格付出").removeSuffix("付出"))
+        }
+        return main to "付出"
+    }
+    return formatVerticalRankBadge(clean) to null
+}
+
 private fun formatVerticalRankBadge(rankLabel: String): String {
     val clean = rankLabel.trim()
+    if (clean == "横綱大関") {
+        return "横綱\n大関"
+    }
+    if (clean == "番付外") {
+        return "番付\n外"
+    }
     val m = BZ_VERTICAL_RANK_REGEX.find(clean)
     if (m != null) {
         return "${m.groupValues[1]}\n${m.groupValues[2]}"
@@ -1102,7 +1209,7 @@ private fun ModernBanzukeCard(
     val rankStyle = remember(divCode, pair.rankLabel) {
         styleForRankTier(resolveSumoRankTier(divCode, pair.rankLabel))
     }
-    val verticalRank = remember(pair.rankLabel) { formatVerticalRankBadge(pair.rankLabel) }
+    val (verticalRank, spineSubLabel) = remember(pair.rankLabel) { splitRankSpineLabels(pair.rankLabel) }
     val hasAnyRecord = remember(pair) {
         !pair.east?.recordRaw.isNullOrBlank() || !pair.west?.recordRaw.isNullOrBlank() ||
             !pair.east?.awardMarks.isNullOrBlank() || !pair.west?.awardMarks.isNullOrBlank()
@@ -1149,6 +1256,7 @@ private fun ModernBanzukeCard(
             RankSpineBadge(
                 style = rankStyle,
                 verticalRank = verticalRank,
+                subLabel = spineSubLabel,
                 height = spineHeight
             )
 
@@ -1204,7 +1312,7 @@ private fun ModernBanzukeSideSlot(
     }
     val nav = LocalSumoNavigator.current
     val heyaLabel = remember(r.heyaNameAtBasho) { formatHeyaName(r.heyaNameAtBasho, withSuffix = false) }
-    val birthplaceLabel = remember(r.shusshin, r.prefName) { formatBirthplace(r.shusshin ?: r.prefName) }
+    val birthplaceLabel = remember(r.shusshin, r.prefName) { formatBirthplace(r.shusshin ?: r.prefName, compact = true) }
     val birthplaceKey = remember(birthplaceLabel) { extractBirthplaceFilterKey(birthplaceLabel) }
 
     Column(
@@ -1296,6 +1404,7 @@ private fun ModernBanzukeSideSlot(
                             Text(
                                 baseRec,
                                 fontSize = when {
+                                    baseRec.length >= 10 -> 9.sp
                                     awardLen >= 3 -> 10.5.sp
                                     baseRec.length >= 8 || awardLen >= 2 -> 11.sp
                                     else -> 12.5.sp
@@ -1303,7 +1412,9 @@ private fun ModernBanzukeSideSlot(
                                 fontWeight = if (isKachikoshi) FontWeight.ExtraBold else FontWeight.SemiBold,
                                 color = if (isKachikoshi) SumoColors.Indigo else SumoColors.MutedText,
                                 maxLines = 1,
-                                softWrap = false
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
                             )
                         }
                         if (!r.awardMarks.isNullOrBlank()) {

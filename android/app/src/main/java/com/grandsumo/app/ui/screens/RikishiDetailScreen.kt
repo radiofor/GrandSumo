@@ -53,6 +53,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grandsumo.app.data.BanzukeRow
@@ -76,6 +77,7 @@ import com.grandsumo.app.ui.components.SumoTopBar
 import com.grandsumo.app.ui.components.extractBirthplaceFilterKey
 import com.grandsumo.app.ui.components.formatBashoIdJp
 import com.grandsumo.app.ui.components.formatBirthDateJp
+import com.grandsumo.app.ui.components.formatBirthplace
 import com.grandsumo.app.ui.components.formatHeyaName
 import com.grandsumo.app.ui.components.parseJapaneseBashoId
 import com.grandsumo.app.ui.components.sumoOpaqueCrossfade
@@ -215,7 +217,8 @@ fun RikishiDetailScreen(
                 "最高位：${loadedProfile.highestRank ?: loadedProfile.highestRankSumodb ?: "不明"}" + if (loadedProfile.isRetired) "（引退）" else ""
             }
             val heroHeya = formatHeyaName(loadedProfile.heyaName)
-            val heroBpKey = extractBirthplaceFilterKey(loadedProfile.shusshin)
+            val heroShusshin = formatBirthplace(loadedProfile.shusshin)
+            val heroBpKey = extractBirthplaceFilterKey(heroShusshin)
             val heroStats = buildList {
                 loadedProfile.careerWins?.let { add(Triple("通算", "${it}勝", false)) }
                 loadedProfile.makuuchiWins?.let { if (it > 0) add(Triple("幕内", "${it}勝", false)) }
@@ -280,11 +283,19 @@ fun RikishiDetailScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
-                            Text(heroHeya, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = SumoColors.Gold)
+                            Text(
+                                heroHeya,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = SumoColors.Gold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
                             ChevronGlyph(color = SumoColors.Gold.copy(alpha = 0.85f), size = 10.dp)
                         }
                     }
-                    if (!loadedProfile.shusshin.isNullOrBlank()) {
+                    if (!heroShusshin.isNullOrBlank()) {
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(7.dp))
@@ -295,7 +306,13 @@ fun RikishiDetailScreen(
                                 }
                                 .padding(horizontal = 8.dp, vertical = 4.dp)
                         ) {
-                            Text(loadedProfile.shusshin, fontSize = 11.5.sp, color = Color.White.copy(alpha = 0.94f))
+                            Text(
+                                heroShusshin,
+                                fontSize = 11.5.sp,
+                                color = Color.White.copy(alpha = 0.94f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                     if (!loadedProfile.university.isNullOrBlank()) {
@@ -307,7 +324,13 @@ fun RikishiDetailScreen(
                                 .clickable { nav.openSearchFiltered(null, null, null, loadedProfile.university) }
                                 .padding(horizontal = 8.dp, vertical = 4.dp)
                         ) {
-                            Text(loadedProfile.university, fontSize = 11.5.sp, color = Color.White.copy(alpha = 0.94f))
+                            Text(
+                                loadedProfile.university,
+                                fontSize = 11.5.sp,
+                                color = Color.White.copy(alpha = 0.94f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }

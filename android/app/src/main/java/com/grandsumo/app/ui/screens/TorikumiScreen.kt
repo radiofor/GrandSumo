@@ -52,6 +52,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grandsumo.app.data.DivisionNames
@@ -939,15 +940,22 @@ fun TorikumiBoutRow(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    horizontalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterHorizontally)
                 ) {
                     ResultMarkGlyph(eastMark, size = if (eastMark == '★') 13.dp else 11.dp)
+                    val eRank = bout.eastRank ?: ""
                     Text(
-                        text = bout.eastRank ?: "",
-                        fontSize = 10.sp,
+                        text = eRank,
+                        fontSize = when {
+                            eRank.length >= 8 -> 8.5.sp
+                            eRank.length >= 6 -> 9.sp
+                            else -> 10.sp
+                        },
                         color = SumoColors.MutedText,
                         maxLines = 1,
-                        softWrap = false
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
                 }
                 Text(
@@ -957,14 +965,18 @@ fun TorikumiBoutRow(
                     color = if (eastWon) SumoColors.Heading else SumoColors.Text,
                     textAlign = TextAlign.Center,
                     maxLines = 1,
-                    softWrap = false
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
                 )
                 if (!eastRec.isNullOrBlank()) {
                     Text(
                         text = eastRec,
-                        fontSize = 11.sp,
+                        fontSize = if (eastRec.length >= 8) 9.5.sp else 11.sp,
                         fontWeight = if (eastWon) FontWeight.Bold else FontWeight.Medium,
                         color = SumoColors.IndigoMid,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.let { m ->
                             if (onOpenRikishiBasho != null && bout.eastRikishiId > 0) {
                                 m.clickable { onOpenRikishiBasho(bout.eastRikishiId) }
@@ -1006,8 +1018,12 @@ fun TorikumiBoutRow(
             ) {
                 Text(
                     text = kim ?: (if (bout.isFusensho) "不戦勝" else "—"),
-                    fontSize = if ((kim?.length ?: 0) >= 6) 9.5.sp else 11.sp,
-                    lineHeight = 13.sp,
+                    fontSize = when {
+                        (kim?.length ?: 0) >= 7 -> 8.5.sp
+                        (kim?.length ?: 0) >= 6 -> 9.5.sp
+                        else -> 11.sp
+                    },
+                    lineHeight = if ((kim?.length ?: 0) >= 7) 11.5.sp else 13.sp,
                     fontWeight = FontWeight.Bold,
                     color = kimFg,
                     textAlign = TextAlign.Center,
@@ -1054,14 +1070,21 @@ fun TorikumiBoutRow(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    horizontalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterHorizontally)
                 ) {
+                    val wRank = bout.westRank ?: ""
                     Text(
-                        text = bout.westRank ?: "",
-                        fontSize = 10.sp,
+                        text = wRank,
+                        fontSize = when {
+                            wRank.length >= 8 -> 8.5.sp
+                            wRank.length >= 6 -> 9.sp
+                            else -> 10.sp
+                        },
                         color = SumoColors.MutedText,
                         maxLines = 1,
-                        softWrap = false
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
                     ResultMarkGlyph(westMark, size = if (westMark == '★') 13.dp else 11.dp)
                 }
@@ -1072,14 +1095,18 @@ fun TorikumiBoutRow(
                     color = if (westWon) SumoColors.Heading else SumoColors.Text,
                     textAlign = TextAlign.Center,
                     maxLines = 1,
-                    softWrap = false
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
                 )
                 if (!westRec.isNullOrBlank()) {
                     Text(
                         text = westRec,
-                        fontSize = 11.sp,
+                        fontSize = if (westRec.length >= 8) 9.5.sp else 11.sp,
                         fontWeight = if (westWon) FontWeight.Bold else FontWeight.Medium,
                         color = SumoColors.IndigoMid,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.let { m ->
                             if (onOpenRikishiBasho != null && bout.westRikishiId > 0) {
                                 m.clickable { onOpenRikishiBasho(bout.westRikishiId) }

@@ -1513,8 +1513,11 @@ fun YushoSanshoScreen(
                                     Text(
                                         "${y.rankJp ?: ""} ${y.shikona}${y.countNote?.let { "（$it）" } ?: ""}".trim(),
                                         fontSize = 12.5.sp,
+                                        lineHeight = 16.sp,
                                         fontWeight = if (y.divisionCode == 1) FontWeight.Bold else FontWeight.Medium,
                                         color = if (y.rikishiId != null) SumoColors.Link else SumoColors.Heading,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier
                                             .weight(1f)
                                             .let { m -> if (y.rikishiId != null) m.clickable { onOpenRikishi(y.rikishiId) } else m }
