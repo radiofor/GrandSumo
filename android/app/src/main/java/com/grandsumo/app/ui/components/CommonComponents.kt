@@ -8,6 +8,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -42,8 +43,10 @@ import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -79,7 +82,51 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
+private val ZERO_RESELECT_TICK: State<Int> = mutableIntStateOf(0)
 val LocalNavigateHome = compositionLocalOf<(() -> Unit)?> { null }
+val LocalTabReselectTick = compositionLocalOf<State<Int>> { ZERO_RESELECT_TICK }
+
+/**
+ * Smoothly scrolls a root tab's LazyColumn to the top when the user re-taps the already-active
+ * bottom/rail tab at depth 1. Reads [LocalTabReselectTick]'s [State.value] strictly inside this
+ * small composable so tab re-taps never recompose the entire root screen.
+ */
+@Composable
+fun BindTabReselectScrollToTop(listState: LazyListState) {
+    val tickState = LocalTabReselectTick.current
+    val tick = tickState.value
+    var handledTick by remember(tickState) { mutableIntStateOf(tick) }
+    LaunchedEffect(tick) {
+        if (tick > handledTick) {
+            handledTick = tick
+            if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
+                if (listState.firstVisibleItemIndex > 30) {
+                    listState.scrollToItem(15)
+                }
+                listState.animateScrollToItem(0)
+            }
+        } else {
+            handledTick = tick
+        }
+    }
+}
+
+@Composable
+fun BindTabReselectScrollToTop(scrollState: ScrollState) {
+    val tickState = LocalTabReselectTick.current
+    val tick = tickState.value
+    var handledTick by remember(tickState) { mutableIntStateOf(tick) }
+    LaunchedEffect(tick) {
+        if (tick > handledTick) {
+            handledTick = tick
+            if (scrollState.value > 0) {
+                scrollState.animateScrollTo(0)
+            }
+        } else {
+            handledTick = tick
+        }
+    }
+}
 
 /**
  * App-wide encyclopedia hyperlink router so any screen can seamlessly jump to any

@@ -67,6 +67,7 @@ import com.grandsumo.app.data.BashoEvents
 import com.grandsumo.app.data.BashoItem
 import com.grandsumo.app.data.DivisionNames
 import com.grandsumo.app.data.SumoDatabase
+import com.grandsumo.app.ui.components.BindTabReselectScrollToTop
 import com.grandsumo.app.ui.components.CheckIconGlyph
 import com.grandsumo.app.ui.components.ChevronGlyph
 import com.grandsumo.app.ui.components.CloseIconGlyph
@@ -129,7 +130,8 @@ fun BanzukeScreen(
     onBack: (() -> Unit)?,
     onOpenRikishi: (Int) -> Unit,
     onOpenRikishiBasho: (Int, String) -> Unit,
-    onOpenTorikumi: (String) -> Unit
+    onOpenTorikumi: (String) -> Unit,
+    onActiveBashoChanged: ((String) -> Unit)? = null
 ) {
     val dataRevision = LocalDataRevision.current
     var allBashos by remember { mutableStateOf(db.peekAllBashos()) }
@@ -218,6 +220,11 @@ fun BanzukeScreen(
             put(keyNow, nextSnap)
         }
         activePageKey = keyNow
+    }
+    LaunchedEffect(selectedBashoId) {
+        if (selectedBashoId.isNotBlank()) {
+            onActiveBashoChanged?.invoke(selectedBashoId)
+        }
     }
     LaunchedEffect(selectedBashoId, dataRevision) {
         if (selectedBashoId.isBlank()) return@LaunchedEffect
@@ -582,6 +589,7 @@ fun BanzukeScreen(
                 { rid -> onOpenRikishiBasho(rid, snapBashoId) }
             }
             val pageListState = rememberLazyListState()
+            BindTabReselectScrollToTop(pageListState)
             val capTitle = when (snapDiv) {
                 101 -> "改名_${snapBashoId}"
                 102 -> "新弟子_${snapBashoId}"

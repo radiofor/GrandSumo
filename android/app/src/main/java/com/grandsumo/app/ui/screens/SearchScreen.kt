@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.sp
 import com.grandsumo.app.data.RikishiSummary
 import com.grandsumo.app.data.SearchFilterOptions
 import com.grandsumo.app.data.SumoDatabase
+import com.grandsumo.app.ui.components.BindTabReselectScrollToTop
 import com.grandsumo.app.ui.components.CheckIconGlyph
 import com.grandsumo.app.ui.components.CloseIconGlyph
 import com.grandsumo.app.ui.components.DropdownArrowGlyph
@@ -88,7 +89,16 @@ fun SearchScreen(
     initialRankTier: String? = null,
     initialUniversity: String? = null,
     onBack: (() -> Unit)?,
-    onOpenRikishi: (Int) -> Unit
+    onOpenRikishi: (Int) -> Unit,
+    onActiveFilterChanged: ((
+        query: String,
+        retiredFilter: Int,
+        heya: String?,
+        birthplace: String?,
+        rankTier: String?,
+        university: String?,
+        sortMode: String
+    ) -> Unit)? = null
 ) {
     val dataRevision = LocalDataRevision.current
     val normalizedInitHeya = remember(initialHeya) { initialHeya?.trim()?.removeSuffix("部屋")?.ifBlank { null } }
@@ -135,6 +145,18 @@ fun SearchScreen(
     var lastLoadedRev by remember { mutableIntStateOf(if (initialPeek != null) dataRevision else -1) }
 
     val listState = rememberLazyListState()
+    BindTabReselectScrollToTop(listState)
+    LaunchedEffect(query, retiredFilter, selectedHeya, selectedBirthplace, selectedRankTier, selectedUni, sortMode) {
+        onActiveFilterChanged?.invoke(
+            query,
+            retiredFilter,
+            selectedHeya,
+            selectedBirthplace,
+            selectedRankTier,
+            selectedUni,
+            sortMode
+        )
+    }
     val numberFmt = remember { NumberFormat.getNumberInstance(Locale.US) }
 
     val rankTierOptions = remember {

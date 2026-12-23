@@ -99,7 +99,8 @@ fun RikishiBashoScreen(
     onOpenTorikumi: (String, Int, Int) -> Unit,
     onOpenRikishiBasho: (Int, String) -> Unit,
     onOpenOpponent: (Int, Int) -> Unit,
-    onOpenKimariteBouts: (Int, String, Boolean) -> Unit
+    onOpenKimariteBouts: (Int, String, Boolean) -> Unit,
+    onActiveBashoChanged: ((String) -> Unit)? = null
 ) {
     val nav = LocalSumoNavigator.current
     val dataRevision = LocalDataRevision.current
@@ -114,6 +115,12 @@ fun RikishiBashoScreen(
     var boutsCache by remember(rikishiId) { mutableStateOf<Map<String, List<RikishiBashoBoutRow>>>(emptyMap()) }
     var boutsRevCache by remember(rikishiId) { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var showBashoPicker by remember { mutableStateOf(false) }
+
+    LaunchedEffect(selectedBashoId) {
+        if (selectedBashoId.isNotBlank()) {
+            onActiveBashoChanged?.invoke(selectedBashoId)
+        }
+    }
 
     LaunchedEffect(rikishiId, dataRevision) {
         profile = db.getRikishiProfile(rikishiId)
@@ -1272,7 +1279,8 @@ fun RikishiKimariteBoutsScreen(
     onBack: () -> Unit,
     onOpenRikishi: (Int) -> Unit,
     onOpenTorikumi: (String, Int, Int) -> Unit,
-    onOpenOpponent: (Int, Int) -> Unit
+    onOpenOpponent: (Int, Int) -> Unit,
+    onActiveWinnerModeChanged: ((Boolean) -> Unit)? = null
 ) {
     val nav = LocalSumoNavigator.current
     val dataRevision = LocalDataRevision.current
@@ -1282,6 +1290,10 @@ fun RikishiKimariteBoutsScreen(
     var loseBouts by remember(rikishiId, kimariteName) { mutableStateOf<List<RikishiKimariteBoutRow>>(emptyList()) }
     var loadedModeRevs by remember(rikishiId, kimariteName) { mutableStateOf<Map<Boolean, Int>>(emptyMap()) }
     var displayedAsWinner by remember(rikishiId, kimariteName) { mutableStateOf<Boolean?>(null) }
+
+    LaunchedEffect(asWinner) {
+        onActiveWinnerModeChanged?.invoke(asWinner)
+    }
 
     LaunchedEffect(rikishiId, dataRevision) { profile = db.getRikishiProfile(rikishiId) }
     LaunchedEffect(rikishiId, kimariteName, asWinner, dataRevision) {

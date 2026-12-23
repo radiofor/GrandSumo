@@ -61,14 +61,19 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -97,6 +102,7 @@ import com.grandsumo.app.ui.components.GrandSumoBottomBar
 import com.grandsumo.app.ui.components.GrandSumoNavigationRail
 import com.grandsumo.app.ui.components.LocalNavigateHome
 import com.grandsumo.app.ui.components.LocalSumoNavigator
+import com.grandsumo.app.ui.components.LocalTabReselectTick
 import com.grandsumo.app.ui.components.SumoNavigator
 import com.grandsumo.app.ui.components.sumoOpaqueCrossfade
 import com.grandsumo.app.ui.screens.BanzukeScreen
@@ -124,18 +130,141 @@ import com.grandsumo.app.ui.theme.LocalSumoWindowLayout
 import com.grandsumo.app.ui.theme.SumoColors
 import com.grandsumo.app.ui.theme.SumoWindowLayout
 
+enum class NavTransitionDir { PUSH, POP, TAB_SWITCH }
+
 @Immutable
-private data class NavSnapshot(val depth: Int, val route: AppRoute)
+data class NavEntry(
+    val id: Long,
+    val route: AppRoute
+)
+
+data class NavLiveContext(
+    val bashoId: String? = null,
+    val day: Int? = null,
+    val div: Int? = null,
+    val raceMode: Boolean = false,
+    val searchQuery: String? = null,
+    val searchRetiredFilter: Int = 0,
+    val searchHeya: String? = null,
+    val searchBirthplace: String? = null,
+    val searchRankTier: String? = null,
+    val searchUniversity: String? = null,
+    val searchSortMode: String = "default",
+    val asWinner: Boolean? = null
+)
+
+@Immutable
+private data class NavSnapshot(
+    val tab: Int,
+    val depth: Int,
+    val entry: NavEntry,
+    val transition: NavTransitionDir
+)
+
+private val ZERO_TAB_RESELECT_TICK: State<Int> = mutableIntStateOf(0)
+
+private fun normalizeHeyaKey(raw: String?): String? =
+    raw?.trim()?.removeSuffix("部屋")?.ifBlank { null }
+
+/**
+ * Checks whether an existing stack entry (accounting for live in-screen basho/day/div/filter state)
+ * already represents [target]. Used for both top-of-stack no-op deduplication and adjacent
+ * A -> B -> A ping-pong folding.
+ */
+private fun matchesExistingEntry(
+    entry: NavEntry,
+    target: AppRoute,
+    liveCtx: NavLiveContext?
+): Boolean {
+    val existing = entry.route
+    if (existing::class != target::class) return false
+    return when (target) {
+        is AppRoute.Home,
+        is AppRoute.HeyaList,
+        is AppRoute.Kimarite,
+        is AppRoute.Rekidai,
+        is AppRoute.Records,
+        is AppRoute.DataSync -> true
+
+        is AppRoute.Banzuke -> {
+            existing as AppRoute.Banzuke
+            val effBasho = liveCtx?.bashoId?.ifBlank { null } ?: existing.bashoId.ifBlank { null }
+            val tgtBasho = target.bashoId.ifBlank { null }
+            effBasho != null && effBasho == tgtBasho
+        }
+
+        is AppRoute.Torikumi -> {
+            existing as AppRoute.Torikumi
+            val effBasho = liveCtx?.bashoId?.ifBlank { null } ?: existing.bashoId.ifBlank { null }
+            val tgtBasho = target.bashoId.ifBlank { null }
+            if (effBasho == null || effBasho != tgtBasho) return false
+            if (target.initialDay == null && target.initialDiv == null) {
+                true
+            } else {
+                if (liveCtx?.raceMode == true) return false
+                val sameInitialBasho = liveCtx == null || liveCtx.bashoId == existing.bashoId
+                val effDay = liveCtx?.day ?: if (sameInitialBasho) existing.initialDay else null
+                val effDiv = liveCtx?.div ?: existing.initialDiv ?: 1
+                (target.initialDay == null || effDay == target.initialDay) &&
+                    (target.initialDiv == null || effDiv == target.initialDiv)
+            }
+        }
+
+        is AppRoute.Rikishi -> (existing as AppRoute.Rikishi).rikishiId == target.rikishiId
+
+        is AppRoute.RikishiBasho -> {
+            existing as AppRoute.RikishiBasho
+            if (existing.rikishiId != target.rikishiId) return false
+            val tgtBasho = target.bashoId?.ifBlank { null }
+            val effBasho = liveCtx?.bashoId?.ifBlank { null } ?: existing.bashoId?.ifBlank { null }
+            tgtBasho == null || effBasho == tgtBasho
+        }
+
+        is AppRoute.RikishiOpponent -> {
+            existing as AppRoute.RikishiOpponent
+            existing.rikishiId == target.rikishiId && existing.opponentId == target.opponentId
+        }
+
+        is AppRoute.RikishiKimariteBouts -> {
+            existing as AppRoute.RikishiKimariteBouts
+            val effAsWinner = liveCtx?.asWinner ?: existing.asWinner
+            existing.rikishiId == target.rikishiId &&
+                existing.kimariteName == target.kimariteName &&
+                effAsWinner == target.asWinner
+        }
+
+        is AppRoute.Search -> {
+            existing as AppRoute.Search
+            if (liveCtx != null) {
+                liveCtx.searchQuery.isNullOrBlank() &&
+                    liveCtx.searchRetiredFilter == 0 &&
+                    liveCtx.searchSortMode == "default" &&
+                    normalizeHeyaKey(liveCtx.searchHeya) == normalizeHeyaKey(target.initialHeya) &&
+                    liveCtx.searchBirthplace?.trim()?.ifBlank { null } == target.initialBirthplace?.trim()?.ifBlank { null } &&
+                    liveCtx.searchRankTier?.trim()?.ifBlank { null } == target.initialRankTier?.trim()?.ifBlank { null } &&
+                    liveCtx.searchUniversity?.trim()?.ifBlank { null } == target.initialUniversity?.trim()?.ifBlank { null }
+            } else {
+                normalizeHeyaKey(existing.initialHeya) == normalizeHeyaKey(target.initialHeya) &&
+                    existing.initialBirthplace?.trim()?.ifBlank { null } == target.initialBirthplace?.trim()?.ifBlank { null } &&
+                    existing.initialRankTier?.trim()?.ifBlank { null } == target.initialRankTier?.trim()?.ifBlank { null } &&
+                    existing.initialUniversity?.trim()?.ifBlank { null } == target.initialUniversity?.trim()?.ifBlank { null }
+            }
+        }
+
+        is AppRoute.HeyaDetail -> (existing as AppRoute.HeyaDetail).heyaId == target.heyaId
+        is AppRoute.KimariteDetail -> (existing as AppRoute.KimariteDetail).sekitorikunIdx == target.sekitorikunIdx
+        is AppRoute.YushoSansho -> (existing as AppRoute.YushoSansho).initialTab == target.initialTab
+    }
+}
 
 @Immutable
 sealed interface AppRoute {
     @Immutable data object Home : AppRoute
-    @Immutable data class Banzuke(val bashoId: String, val reloadNonce: Int = 0) : AppRoute
+    @Immutable data class Banzuke(val bashoId: String) : AppRoute
     @Immutable data class Torikumi(
         val bashoId: String,
         val initialDay: Int? = null,
-        val initialDiv: Int? = null,
-        val reloadNonce: Int = 0
+        val initialDiv: Int? = null
     ) : AppRoute
     @Immutable data class Rikishi(val rikishiId: Int) : AppRoute
     @Immutable data class RikishiBasho(val rikishiId: Int, val bashoId: String?) : AppRoute
@@ -159,19 +288,15 @@ sealed interface AppRoute {
 
 class MainActivity : ComponentActivity() {
     private val app: GrandSumoApp get() = application as GrandSumoApp
-    private var popHandler: (() -> Unit)? = null
+    private var backHandler: (() -> Boolean)? = null
     private var captureCancelHandler: (() -> Boolean)? = null
 
     private val backCallback = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() {
             if (captureCancelHandler?.invoke() == true) return
-            val stack = app.navBackStack
-            if (stack.size > 1) {
-                popHandler?.invoke() ?: stack.removeAt(stack.lastIndex)
-            } else {
-                isEnabled = false
-                onBackPressedDispatcher.onBackPressed()
-            }
+            if (backHandler?.invoke() == true) return
+            isEnabled = false
+            onBackPressedDispatcher.onBackPressed()
         }
     }
 
@@ -187,7 +312,6 @@ class MainActivity : ComponentActivity() {
             GrandSumoTheme {
                 val database = app.database
                 val syncEngine = app.syncEngine
-                val backStack = app.navBackStack
                 val dataRevision by app.dataRevision.collectAsState()
                 val imageReloadTick by app.imageReloadTick.collectAsState()
 
@@ -229,82 +353,225 @@ class MainActivity : ComponentActivity() {
                         LocalImageReloadTick provides imageReloadTick,
                         LocalDataRevision provides dataRevision
                     ) {
-                        val stateHolder = rememberSaveableStateHolder()
+                        val stateHolder = key(app.navSessionId) { rememberSaveableStateHolder() }
                         val latestBashoState by rememberUpdatedState(latestBashoId)
                         val latestTorikumiBashoState by rememberUpdatedState(latestTorikumiBashoId)
-
-                        fun rootStateKey(route: AppRoute): String = when (route) {
-                            is AppRoute.Home -> "root:Home"
-                            is AppRoute.Banzuke -> "root:Banzuke:${route.bashoId}${if (route.reloadNonce > 0) ":r${route.reloadNonce}" else ""}"
-                            is AppRoute.Torikumi -> "root:Torikumi:${route.bashoId}:${route.initialDay ?: ""}${if (route.reloadNonce > 0) ":r${route.reloadNonce}" else ""}"
-                            is AppRoute.Search -> "root:Search"
-                            is AppRoute.Records -> "root:Records"
-                            else -> "root:$route"
-                        }
-
-                        fun stateKeyOf(depth: Int, route: AppRoute): String =
-                            if (depth == 1) rootStateKey(route) else "$depth:$route"
-
+                        val tabReselectTicks = remember { Array(GrandSumoApp.TAB_COUNT) { mutableIntStateOf(0) } }
                         val pendingNavJob = remember { arrayOfNulls<Job>(1) }
-                        val push: (AppRoute) -> Unit = remember(backStack) {
-                            { route -> backStack.add(route) }
+                        val captureScope = rememberCoroutineScope()
+                        val captureController = remember(captureScope) {
+                            LongCaptureController(applicationContext, captureScope)
                         }
-                        val pop: () -> Unit = remember(backStack, stateHolder) {
-                            {
-                                pendingNavJob[0]?.cancel()
-                                pendingNavJob[0] = null
-                                if (backStack.size > 1) {
-                                    val removedDepth = backStack.size
-                                    val removedRoute = backStack.removeAt(backStack.lastIndex)
-                                    stateHolder.removeState(stateKeyOf(removedDepth, removedRoute))
-                                }
-                            }
-                        }
-                        SideEffect { popHandler = pop }
 
-                        val switchRootTab: (Int) -> Unit = remember(backStack, stateHolder) {
-                            { tabIdx ->
-                                pendingNavJob[0]?.cancel()
-                                pendingNavJob[0] = null
+                        fun stateKeyOf(tab: Int, entryId: Long): String = "${app.navSessionId}:t$tab:$entryId"
+
+                        fun removeEntryState(tab: Int, entry: NavEntry) {
+                            stateHolder.removeState(stateKeyOf(tab, entry.id))
+                            app.navLiveContexts.remove(entry.id)
+                        }
+
+                        fun ensureTabRoot(tabIdx: Int): SnapshotStateList<NavEntry> {
+                            val stack = app.tabBackStacks[tabIdx]
+                            if (stack.isEmpty()) {
                                 val bid = latestBashoState
                                 val toriBid = latestTorikumiBashoState.ifBlank { bid }
-                                val target = when (tabIdx) {
+                                val rootRoute = when (tabIdx) {
                                     0 -> AppRoute.Home
                                     1 -> AppRoute.Banzuke(bid)
                                     2 -> AppRoute.Torikumi(toriBid)
                                     3 -> AppRoute.Search()
                                     else -> AppRoute.Records
                                 }
-                                // Keep normal root tab saved states intact; clear popped detail screens (depth > 1)
-                                // and any transient depth-1 reloadNonce / deep-linked day state keys.
-                                for (idx in backStack.lastIndex downTo 1) {
-                                    stateHolder.removeState(stateKeyOf(idx + 1, backStack[idx]))
-                                }
-                                val prevRoot = backStack.firstOrNull()
-                                if (backStack.size != 1 || prevRoot == null || prevRoot::class != target::class) {
-                                    if (prevRoot != null && (
-                                            (prevRoot is AppRoute.Banzuke && prevRoot.reloadNonce > 0) ||
-                                            (prevRoot is AppRoute.Torikumi && (prevRoot.reloadNonce > 0 || prevRoot.initialDay != null))
+                                stack.add(app.allocateNavEntry(rootRoute))
+                            }
+                            return stack
+                        }
+
+                        val push: (AppRoute) -> Unit = remember(app, stateHolder, captureController) {
+                            { route ->
+                                if (!captureController.isCapturing) {
+                                    captureController.dismissPrompt()
+                                    pendingNavJob[0]?.cancel()
+                                    pendingNavJob[0] = null
+                                    val tab = app.activeNavTab
+                                    val stack = ensureTabRoot(tab)
+                                    val top = stack.lastOrNull()
+                                    if (top != null && matchesExistingEntry(top, route, app.navLiveContexts[top.id])) {
+                                        // Already displaying this exact destination — no-op
+                                    } else if (stack.size >= 2 &&
+                                        matchesExistingEntry(
+                                            stack[stack.lastIndex - 1],
+                                            route,
+                                            app.navLiveContexts[stack[stack.lastIndex - 1].id]
                                         )
                                     ) {
-                                        stateHolder.removeState(stateKeyOf(1, prevRoot))
+                                        // Adjacent A -> B -> A ping-pong fold: pop back to existing previous entry
+                                        val removed = stack.removeAt(stack.lastIndex)
+                                        removeEntryState(tab, removed)
+                                        app.lastNavTransition = NavTransitionDir.POP
+                                    } else {
+                                        app.lastNavTransition = NavTransitionDir.PUSH
+                                        stack.add(app.allocateNavEntry(route))
+                                        while (stack.size > GrandSumoApp.MAX_TAB_STACK_DEPTH) {
+                                            val evicted = stack.removeAt(1)
+                                            removeEntryState(tab, evicted)
+                                        }
                                     }
-                                    backStack.clear()
-                                    backStack.add(target)
                                 }
                             }
                         }
 
-                        val cur = backStack.lastOrNull() ?: AppRoute.Home
-                        val rootRoute = backStack.firstOrNull() ?: AppRoute.Home
-                        val activeBottomTab = when (rootRoute) {
-                            is AppRoute.Home -> 0
-                            is AppRoute.Banzuke -> 1
-                            is AppRoute.Torikumi -> 2
-                            is AppRoute.Search -> 3
-                            is AppRoute.Records -> 4
-                            else -> 0
+                        val popIfTop: (Int, Long) -> Unit = remember(app, stateHolder, captureController) {
+                            { tab, entryId ->
+                                if (!captureController.isCapturing) {
+                                    captureController.dismissPrompt()
+                                    pendingNavJob[0]?.cancel()
+                                    pendingNavJob[0] = null
+                                    val stack = app.tabBackStacks[tab]
+                                    if (app.activeNavTab == tab && stack.size > 1 && stack.last().id == entryId) {
+                                        val removed = stack.removeAt(stack.lastIndex)
+                                        removeEntryState(tab, removed)
+                                        app.lastNavTransition = NavTransitionDir.POP
+                                    }
+                                }
+                            }
                         }
+
+                        val handleSystemBack: () -> Boolean = remember(app, stateHolder, captureController) {
+                            {
+                                pendingNavJob[0]?.cancel()
+                                pendingNavJob[0] = null
+                                val tab = app.activeNavTab
+                                val stack = app.tabBackStacks[tab]
+                                when {
+                                    stack.size > 1 -> {
+                                        val removed = stack.removeAt(stack.lastIndex)
+                                        removeEntryState(tab, removed)
+                                        app.lastNavTransition = NavTransitionDir.POP
+                                        true
+                                    }
+                                    tab != 0 -> {
+                                        ensureTabRoot(0)
+                                        app.lastNavTransition = NavTransitionDir.TAB_SWITCH
+                                        app.activeNavTab = 0
+                                        true
+                                    }
+                                    else -> false
+                                }
+                            }
+                        }
+                        SideEffect { backHandler = handleSystemBack }
+
+                        val selectTab: (Int) -> Unit = remember(app, stateHolder, captureController) {
+                            { rawIdx ->
+                                if (!captureController.isCapturing) {
+                                    captureController.dismissPrompt()
+                                    val tabIdx = rawIdx.coerceIn(0, GrandSumoApp.TAB_COUNT - 1)
+                                    pendingNavJob[0]?.cancel()
+                                    pendingNavJob[0] = null
+                                    val stack = ensureTabRoot(tabIdx)
+                                    if (tabIdx != app.activeNavTab) {
+                                        app.lastNavTransition = NavTransitionDir.TAB_SWITCH
+                                        app.activeNavTab = tabIdx
+                                    } else if (stack.size > 1) {
+                                        for (idx in stack.lastIndex downTo 1) {
+                                            removeEntryState(tabIdx, stack.removeAt(idx))
+                                        }
+                                        app.lastNavTransition = NavTransitionDir.POP
+                                    } else {
+                                        tabReselectTicks[tabIdx].intValue += 1
+                                    }
+                                }
+                            }
+                        }
+
+                        val openBanzukeTab: (String, Boolean) -> Unit = remember(app, stateHolder, captureController) {
+                            { bashoId, forceReload ->
+                                if (!captureController.isCapturing) {
+                                    captureController.dismissPrompt()
+                                    pendingNavJob[0]?.cancel()
+                                    pendingNavJob[0] = null
+                                    val targetBid = bashoId.ifBlank { latestBashoState }
+                                    val stack = app.tabBackStacks[1]
+                                    val existingRoot = stack.firstOrNull()
+                                    val existingBid = existingRoot?.let {
+                                        app.navLiveContexts[it.id]?.bashoId?.ifBlank { null }
+                                            ?: (it.route as? AppRoute.Banzuke)?.bashoId?.ifBlank { null }
+                                    }
+                                    if (!forceReload && existingRoot != null && existingBid != null && existingBid == targetBid) {
+                                        val hadSubPages = stack.size > 1
+                                        for (idx in stack.lastIndex downTo 1) {
+                                            removeEntryState(1, stack.removeAt(idx))
+                                        }
+                                        if (app.activeNavTab != 1) {
+                                            app.lastNavTransition = NavTransitionDir.TAB_SWITCH
+                                            app.activeNavTab = 1
+                                        } else if (hadSubPages) {
+                                            app.lastNavTransition = NavTransitionDir.POP
+                                        }
+                                    } else {
+                                        for (idx in stack.lastIndex downTo 0) {
+                                            removeEntryState(1, stack.removeAt(idx))
+                                        }
+                                        stack.add(app.allocateNavEntry(AppRoute.Banzuke(targetBid)))
+                                        app.lastNavTransition = NavTransitionDir.TAB_SWITCH
+                                        app.activeNavTab = 1
+                                    }
+                                }
+                            }
+                        }
+
+                        val openTorikumiTab: (String, Int) -> Unit = remember(app, stateHolder, captureController) {
+                            { bashoId, day ->
+                                if (!captureController.isCapturing) {
+                                    captureController.dismissPrompt()
+                                    pendingNavJob[0]?.cancel()
+                                    pendingNavJob[0] = null
+                                    val targetBid = bashoId.ifBlank { latestTorikumiBashoState.ifBlank { latestBashoState } }
+                                    val stack = app.tabBackStacks[2]
+                                    for (idx in stack.lastIndex downTo 0) {
+                                        removeEntryState(2, stack.removeAt(idx))
+                                    }
+                                    stack.add(
+                                        app.allocateNavEntry(
+                                            AppRoute.Torikumi(
+                                                bashoId = targetBid,
+                                                initialDay = day
+                                            )
+                                        )
+                                    )
+                                    app.lastNavTransition = NavTransitionDir.TAB_SWITCH
+                                    app.activeNavTab = 2
+                                }
+                            }
+                        }
+
+                        val navigateHome: () -> Unit = remember(app, stateHolder, captureController) {
+                            {
+                                if (!captureController.isCapturing) {
+                                    captureController.dismissPrompt()
+                                    pendingNavJob[0]?.cancel()
+                                    pendingNavJob[0] = null
+                                    val homeStack = ensureTabRoot(0)
+                                    val hadSubPages = homeStack.size > 1
+                                    for (idx in homeStack.lastIndex downTo 1) {
+                                        removeEntryState(0, homeStack.removeAt(idx))
+                                    }
+                                    if (app.activeNavTab != 0) {
+                                        app.lastNavTransition = NavTransitionDir.TAB_SWITCH
+                                        app.activeNavTab = 0
+                                    } else if (hadSubPages) {
+                                        app.lastNavTransition = NavTransitionDir.POP
+                                    } else {
+                                        tabReselectTicks[0].intValue += 1
+                                    }
+                                }
+                            }
+                        }
+
+                        val activeTab = app.activeNavTab.coerceIn(0, GrandSumoApp.TAB_COUNT - 1)
+                        val curStack = app.tabBackStacks[activeTab]
+                        val curEntry = curStack.lastOrNull() ?: app.tabBackStacks[0].first()
 
                         val navScope = rememberCoroutineScope()
                         val sumoNavigator = remember(database, push, navScope) {
@@ -322,12 +589,14 @@ class MainActivity : ComponentActivity() {
                                             push(AppRoute.Search(initialHeya = clean))
                                         }
                                     } else if (clean.isNotBlank()) {
-                                        val originDepth = backStack.size
-                                        val originRoute = backStack.lastOrNull()
+                                        val originTab = app.activeNavTab
+                                        val originEntryId = app.tabBackStacks[originTab].lastOrNull()?.id
                                         pendingNavJob[0]?.cancel()
                                         pendingNavJob[0] = navScope.launch {
                                             val resolvedHid = withContext(Dispatchers.IO) { database.resolveHeyaIdSync(clean) }
-                                            if (backStack.size == originDepth && backStack.lastOrNull() == originRoute) {
+                                            if (app.activeNavTab == originTab &&
+                                                app.tabBackStacks[originTab].lastOrNull()?.id == originEntryId
+                                            ) {
                                                 if (resolvedHid != null) {
                                                     push(AppRoute.HeyaDetail(resolvedHid))
                                                 } else {
@@ -342,12 +611,15 @@ class MainActivity : ComponentActivity() {
                                     if (cachedIdx != null) {
                                         push(AppRoute.KimariteDetail(cachedIdx))
                                     } else if (kName.isNotBlank()) {
-                                        val originDepth = backStack.size
-                                        val originRoute = backStack.lastOrNull()
+                                        val originTab = app.activeNavTab
+                                        val originEntryId = app.tabBackStacks[originTab].lastOrNull()?.id
                                         pendingNavJob[0]?.cancel()
                                         pendingNavJob[0] = navScope.launch {
                                             val resolvedIdx = withContext(Dispatchers.IO) { database.resolveKimariteIdxSync(kName) }
-                                            if (resolvedIdx != null && backStack.size == originDepth && backStack.lastOrNull() == originRoute) {
+                                            if (resolvedIdx != null &&
+                                                app.activeNavTab == originTab &&
+                                                app.tabBackStacks[originTab].lastOrNull()?.id == originEntryId
+                                            ) {
                                                 push(AppRoute.KimariteDetail(resolvedIdx))
                                             }
                                         }
@@ -366,12 +638,8 @@ class MainActivity : ComponentActivity() {
                             )
                         }
 
-                        val navigateHome = remember(switchRootTab) { { switchRootTab(0) } }
-                        val captureScope = rememberCoroutineScope()
-                        val captureController = remember(captureScope) {
-                            LongCaptureController(applicationContext, captureScope)
-                        }
-                        val shouldInterceptBack = backStack.size > 1 ||
+                        val shouldInterceptBack = curStack.size > 1 ||
+                            activeTab != 0 ||
                             captureController.isCapturing ||
                             captureController.pendingPrompt != null
                         SideEffect {
@@ -409,12 +677,20 @@ class MainActivity : ComponentActivity() {
                             ) {
                                 val screenContent: @Composable () -> Unit = {
                                     AnimatedContent(
-                                        targetState = NavSnapshot(backStack.size, cur),
+                                        targetState = NavSnapshot(
+                                            tab = activeTab,
+                                            depth = curStack.size,
+                                            entry = curEntry,
+                                            transition = app.lastNavTransition
+                                        ),
+                                        contentKey = { "${it.tab}:${it.entry.id}" },
                                         transitionSpec = {
                                             val ease = FastOutSlowInEasing
                                             when {
-                                                // Push: incoming slides & fades in ON TOP while outgoing stays 100% opaque underneath (zero white washout)
-                                                targetState.depth > initialState.depth -> (
+                                                targetState.tab != initialState.tab ||
+                                                    targetState.transition == NavTransitionDir.TAB_SWITCH ->
+                                                    sumoOpaqueCrossfade(180)
+                                                targetState.transition == NavTransitionDir.PUSH -> (
                                                     slideInHorizontally(tween(240, easing = ease)) { it / 5 } +
                                                         fadeIn(tween(185, easing = ease))
                                                 ).togetherWith(
@@ -423,8 +699,7 @@ class MainActivity : ComponentActivity() {
                                                 ).apply {
                                                     targetContentZIndex = 1f
                                                 }
-                                                // Pop: outgoing peels off ON TOP while incoming underneath is 100% opaque from Frame 0 (zero white washout)
-                                                targetState.depth < initialState.depth -> (
+                                                else -> (
                                                     slideInHorizontally(tween(210, easing = ease)) { -it / 12 }
                                                 ).togetherWith(
                                                     slideOutHorizontally(tween(210, easing = ease)) { it / 5 } +
@@ -432,19 +707,31 @@ class MainActivity : ComponentActivity() {
                                                 ).apply {
                                                     targetContentZIndex = -1f
                                                 }
-                                                // Root tab switch: 100%-opaque over-blend crossfade (navy TopBar & cards never wash out)
-                                                else -> sumoOpaqueCrossfade(180)
                                             }
                                         },
                                         label = "routeTransition"
                                     ) { snap ->
-                                        val route = snap.route
+                                        val route = snap.entry.route
                                         val isSnapRoot = snap.depth == 1
-                                        stateHolder.SaveableStateProvider(stateKeyOf(snap.depth, route)) {
+                                        val snapReselectTickState: State<Int> =
+                                            if (isSnapRoot) tabReselectTicks[snap.tab] else ZERO_TAB_RESELECT_TICK
+                                        val popThisEntry: () -> Unit = remember(snap.tab, snap.entry.id, popIfTop) {
+                                            { popIfTop(snap.tab, snap.entry.id) }
+                                        }
+                                        val recordLiveContext: (NavLiveContext) -> Unit = remember(snap.tab, snap.entry.id) {
+                                            { ctx ->
+                                                if (app.tabBackStacks[snap.tab].any { it.id == snap.entry.id }) {
+                                                    app.navLiveContexts[snap.entry.id] = ctx
+                                                }
+                                            }
+                                        }
+                                        CompositionLocalProvider(LocalTabReselectTick provides snapReselectTickState) {
+                                        stateHolder.SaveableStateProvider(stateKeyOf(snap.tab, snap.entry.id)) {
                                             when (route) {
                                                 is AppRoute.Home -> HomeScreen(
                                                     app = app,
                                                     db = database,
+                                                    onOpenLatestBanzukeTab = { bid -> openBanzukeTab(bid, false) },
                                                     onOpenRikishi = { push(AppRoute.Rikishi(it)) },
                                                     onOpenRikishiBasho = { rid, bid -> push(AppRoute.RikishiBasho(rid, bid)) },
                                                     onOpenHeyaList = { push(AppRoute.HeyaList) },
@@ -453,30 +740,46 @@ class MainActivity : ComponentActivity() {
                                                     onOpenYushoSansho = { push(AppRoute.YushoSansho(it)) },
                                                     onOpenDataSync = { push(AppRoute.DataSync) }
                                                 )
-                                                is AppRoute.Banzuke -> BanzukeScreen(
-                                                    db = database,
-                                                    initialBashoId = route.bashoId.ifBlank { latestBashoId },
-                                                    onBack = if (isSnapRoot) null else pop,
-                                                    onOpenRikishi = { push(AppRoute.Rikishi(it)) },
-                                                    onOpenRikishiBasho = { rid, bid -> push(AppRoute.RikishiBasho(rid, bid)) },
-                                                    onOpenTorikumi = { push(AppRoute.Torikumi(it)) }
-                                                )
-                                                is AppRoute.Torikumi -> TorikumiScreen(
-                                                    db = database,
-                                                    initialBashoId = route.bashoId.ifBlank { latestTorikumiBashoId.ifBlank { latestBashoId } },
-                                                    initialDay = route.initialDay,
-                                                    initialDiv = route.initialDiv,
-                                                    onBack = if (isSnapRoot) null else pop,
-                                                    onOpenRikishi = { push(AppRoute.Rikishi(it)) },
-                                                    onOpenRikishiBasho = { rid, bid -> push(AppRoute.RikishiBasho(rid, bid)) },
-                                                    onOpenOpponent = { r1, r2 -> push(AppRoute.RikishiOpponent(r1, r2)) },
-                                                    onOpenBanzuke = { push(AppRoute.Banzuke(it)) },
-                                                    onRefreshLive = { app.runFastLiveRefresh() }
-                                                )
+                                                is AppRoute.Banzuke -> {
+                                                    val frozenInitialBasho = rememberSaveable(snap.entry.id) {
+                                                        route.bashoId.ifBlank { latestBashoId }
+                                                    }
+                                                    BanzukeScreen(
+                                                        db = database,
+                                                        initialBashoId = frozenInitialBasho,
+                                                        onBack = if (isSnapRoot) null else popThisEntry,
+                                                        onOpenRikishi = { push(AppRoute.Rikishi(it)) },
+                                                        onOpenRikishiBasho = { rid, bid -> push(AppRoute.RikishiBasho(rid, bid)) },
+                                                        onOpenTorikumi = { push(AppRoute.Torikumi(it)) },
+                                                        onActiveBashoChanged = { bid -> recordLiveContext(NavLiveContext(bashoId = bid)) }
+                                                    )
+                                                }
+                                                is AppRoute.Torikumi -> {
+                                                    val frozenInitialBasho = rememberSaveable(snap.entry.id) {
+                                                        route.bashoId.ifBlank { latestTorikumiBashoId.ifBlank { latestBashoId } }
+                                                    }
+                                                    TorikumiScreen(
+                                                        db = database,
+                                                        initialBashoId = frozenInitialBasho,
+                                                        initialDay = route.initialDay,
+                                                        initialDiv = route.initialDiv,
+                                                        onBack = if (isSnapRoot) null else popThisEntry,
+                                                        onOpenRikishi = { push(AppRoute.Rikishi(it)) },
+                                                        onOpenRikishiBasho = { rid, bid -> push(AppRoute.RikishiBasho(rid, bid)) },
+                                                        onOpenOpponent = { r1, r2 -> push(AppRoute.RikishiOpponent(r1, r2)) },
+                                                        onOpenBanzuke = { push(AppRoute.Banzuke(it)) },
+                                                        onRefreshLive = { app.runFastLiveRefresh() },
+                                                        onActiveStateChanged = { bid, day, div, raceMode ->
+                                                            recordLiveContext(
+                                                                NavLiveContext(bashoId = bid, day = day, div = div, raceMode = raceMode)
+                                                            )
+                                                        }
+                                                    )
+                                                }
                                                 is AppRoute.Rikishi -> RikishiDetailScreen(
                                                     db = database,
                                                     rikishiId = route.rikishiId,
-                                                    onBack = pop,
+                                                    onBack = popThisEntry,
                                                     onOpenRikishi = { push(AppRoute.Rikishi(it)) },
                                                     onOpenBanzuke = { push(AppRoute.Banzuke(it)) },
                                                     onOpenRikishiBasho = { rid, bid -> push(AppRoute.RikishiBasho(rid, bid)) },
@@ -488,19 +791,20 @@ class MainActivity : ComponentActivity() {
                                                     db = database,
                                                     rikishiId = route.rikishiId,
                                                     initialBashoId = route.bashoId,
-                                                    onBack = pop,
+                                                    onBack = popThisEntry,
                                                     onOpenRikishi = { push(AppRoute.Rikishi(it)) },
                                                     onOpenBanzuke = { push(AppRoute.Banzuke(it)) },
                                                     onOpenTorikumi = { bid, day, div -> push(AppRoute.Torikumi(bid, day, div)) },
                                                     onOpenRikishiBasho = { rid, bid -> push(AppRoute.RikishiBasho(rid, bid)) },
                                                     onOpenOpponent = { r1, r2 -> push(AppRoute.RikishiOpponent(r1, r2)) },
-                                                    onOpenKimariteBouts = { rid, kName, isWin -> push(AppRoute.RikishiKimariteBouts(rid, kName, isWin)) }
+                                                    onOpenKimariteBouts = { rid, kName, isWin -> push(AppRoute.RikishiKimariteBouts(rid, kName, isWin)) },
+                                                    onActiveBashoChanged = { bid -> recordLiveContext(NavLiveContext(bashoId = bid)) }
                                                 )
                                                 is AppRoute.RikishiOpponent -> RikishiOpponentScreen(
                                                     db = database,
                                                     rikishiId = route.rikishiId,
                                                     opponentId = route.opponentId,
-                                                    onBack = pop,
+                                                    onBack = popThisEntry,
                                                     onOpenRikishi = { push(AppRoute.Rikishi(it)) },
                                                     onOpenTorikumi = { bid, day, div -> push(AppRoute.Torikumi(bid, day, div)) }
                                                 )
@@ -509,10 +813,13 @@ class MainActivity : ComponentActivity() {
                                                     rikishiId = route.rikishiId,
                                                     kimariteName = route.kimariteName,
                                                     initialAsWinner = route.asWinner,
-                                                    onBack = pop,
+                                                    onBack = popThisEntry,
                                                     onOpenRikishi = { push(AppRoute.Rikishi(it)) },
                                                     onOpenTorikumi = { bid, day, div -> push(AppRoute.Torikumi(bid, day, div)) },
-                                                    onOpenOpponent = { r1, r2 -> push(AppRoute.RikishiOpponent(r1, r2)) }
+                                                    onOpenOpponent = { r1, r2 -> push(AppRoute.RikishiOpponent(r1, r2)) },
+                                                    onActiveWinnerModeChanged = { isWin ->
+                                                        recordLiveContext(NavLiveContext(asWinner = isWin))
+                                                    }
                                                 )
                                                 is AppRoute.Search -> SearchScreen(
                                                     db = database,
@@ -520,55 +827,69 @@ class MainActivity : ComponentActivity() {
                                                     initialBirthplace = route.initialBirthplace,
                                                     initialRankTier = route.initialRankTier,
                                                     initialUniversity = route.initialUniversity,
-                                                    onBack = if (isSnapRoot) null else pop,
-                                                    onOpenRikishi = { push(AppRoute.Rikishi(it)) }
+                                                    onBack = if (isSnapRoot) null else popThisEntry,
+                                                    onOpenRikishi = { push(AppRoute.Rikishi(it)) },
+                                                    onActiveFilterChanged = { q, ret, heya, bp, tier, uni, sort ->
+                                                        recordLiveContext(
+                                                            NavLiveContext(
+                                                                searchQuery = q,
+                                                                searchRetiredFilter = ret,
+                                                                searchHeya = heya,
+                                                                searchBirthplace = bp,
+                                                                searchRankTier = tier,
+                                                                searchUniversity = uni,
+                                                                searchSortMode = sort
+                                                            )
+                                                        )
+                                                    }
                                                 )
                                                 is AppRoute.HeyaList -> HeyaListScreen(
                                                     db = database,
-                                                    onBack = pop,
+                                                    onBack = popThisEntry,
                                                     onOpenHeya = { push(AppRoute.HeyaDetail(it)) }
                                                 )
                                                 is AppRoute.HeyaDetail -> HeyaDetailScreen(
                                                     db = database,
                                                     heyaId = route.heyaId,
-                                                    onBack = pop,
+                                                    onBack = popThisEntry,
                                                     onOpenRikishi = { push(AppRoute.Rikishi(it)) }
                                                 )
                                                 is AppRoute.Kimarite -> KimariteListScreen(
                                                     db = database,
-                                                    onBack = pop,
+                                                    onBack = popThisEntry,
                                                     onOpenKimariteDetail = { push(AppRoute.KimariteDetail(it)) }
                                                 )
                                                 is AppRoute.KimariteDetail -> KimariteDetailScreen(
                                                     db = database,
                                                     sekitorikunIdx = route.sekitorikunIdx,
-                                                    onBack = pop,
+                                                    onBack = popThisEntry,
                                                     onOpenRikishi = { push(AppRoute.Rikishi(it)) },
                                                     onOpenTorikumi = { bid, day, div -> push(AppRoute.Torikumi(bid, day, div)) }
                                                 )
                                                 is AppRoute.Rekidai -> RekidaiScreen(
                                                     db = database,
-                                                    onBack = pop,
+                                                    onBack = popThisEntry,
                                                     onOpenRikishi = { push(AppRoute.Rikishi(it)) }
                                                 )
                                                 is AppRoute.YushoSansho -> YushoSanshoScreen(
                                                     db = database,
                                                     initialTab = route.initialTab,
-                                                    onBack = pop,
+                                                    onBack = popThisEntry,
                                                     onOpenRikishi = { push(AppRoute.Rikishi(it)) },
                                                     onOpenRikishiBasho = { rid, bid -> push(AppRoute.RikishiBasho(rid, bid)) },
                                                     onOpenBanzuke = { push(AppRoute.Banzuke(it)) }
                                                 )
                                                 is AppRoute.Records -> RecordsScreen(
                                                     db = database,
-                                                    onBack = if (isSnapRoot) null else pop,
+                                                    onBack = if (isSnapRoot) null else popThisEntry,
                                                     onOpenRikishi = { push(AppRoute.Rikishi(it)) }
                                                 )
                                                 is AppRoute.DataSync -> DataSyncScreen(
                                                     db = database,
-                                                    onBack = pop
+                                                    onBack = popThisEntry
                                                 )
                                             }
+                                        }
                                         }
                                     }
                                 }
@@ -597,9 +918,9 @@ class MainActivity : ComponentActivity() {
                                         if (windowLayout.useNavigationRail) {
                                             Row(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
                                                 GrandSumoNavigationRail(
-                                                    activeTab = activeBottomTab,
+                                                    activeTab = activeTab,
                                                     isCapturing = captureController.isCapturing,
-                                                    onSelectTab = switchRootTab,
+                                                    onSelectTab = selectTab,
                                                     onCapture = { captureController.requestCapture() }
                                                 )
                                                 Box(
@@ -634,14 +955,21 @@ class MainActivity : ComponentActivity() {
                                                     screenContent()
                                                 }
                                                 GrandSumoBottomBar(
-                                                    activeTab = activeBottomTab,
+                                                    activeTab = activeTab,
                                                     isCapturing = captureController.isCapturing,
-                                                    onSelectTab = switchRootTab,
+                                                    onSelectTab = selectTab,
                                                     onCapture = { captureController.requestCapture() }
                                                 )
                                             }
                                         }
                                     }
+
+                                    SyncFeedbackOverlay(
+                                        app = app,
+                                        useNavigationRail = windowLayout.useNavigationRail,
+                                        onOpenLatestTorikumi = { bid, day -> openTorikumiTab(bid, day) },
+                                        onOpenLatestBanzuke = { bid -> openBanzukeTab(bid, true) }
+                                    )
 
                                     captureController.progress?.let { prog ->
                                         CaptureFreezeOverlay(
@@ -649,31 +977,6 @@ class MainActivity : ComponentActivity() {
                                             onStopEarly = { captureController.requestStopEarly() }
                                         )
                                     }
-
-                                    SyncFeedbackOverlay(
-                                        app = app,
-                                        useNavigationRail = windowLayout.useNavigationRail,
-                                        onOpenLatestTorikumi = { bid, day ->
-                                            val curTop = backStack.lastOrNull()
-                                            if (curTop is AppRoute.Torikumi) {
-                                                val target = AppRoute.Torikumi(bid, initialDay = day, reloadNonce = curTop.reloadNonce + 1)
-                                                stateHolder.removeState(stateKeyOf(backStack.size, curTop))
-                                                backStack[backStack.lastIndex] = target
-                                            } else {
-                                                push(AppRoute.Torikumi(bid, initialDay = day))
-                                            }
-                                        },
-                                        onOpenLatestBanzuke = { bid ->
-                                            val curTop = backStack.lastOrNull()
-                                            if (curTop is AppRoute.Banzuke) {
-                                                val target = AppRoute.Banzuke(bid, reloadNonce = curTop.reloadNonce + 1)
-                                                stateHolder.removeState(stateKeyOf(backStack.size, curTop))
-                                                backStack[backStack.lastIndex] = target
-                                            } else {
-                                                push(AppRoute.Banzuke(bid))
-                                            }
-                                        }
-                                    )
 
                                     CaptureResultOverlay(
                                         controller = captureController,

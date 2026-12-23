@@ -68,6 +68,7 @@ import com.grandsumo.app.data.H2HRecord
 import com.grandsumo.app.data.SumoDatabase
 import com.grandsumo.app.data.TorikumiBout
 import com.grandsumo.app.data.YushoRaceEntry
+import com.grandsumo.app.ui.components.BindTabReselectScrollToTop
 import com.grandsumo.app.ui.components.LocalSumoNavigator
 import com.grandsumo.app.ui.components.ScrollToTopFab
 import com.grandsumo.app.ui.components.SectionBanner
@@ -122,7 +123,8 @@ fun TorikumiScreen(
     onOpenRikishiBasho: (Int, String) -> Unit,
     onOpenOpponent: (Int, Int) -> Unit,
     onOpenBanzuke: (String) -> Unit,
-    onRefreshLive: (suspend () -> Unit)? = null
+    onRefreshLive: (suspend () -> Unit)? = null,
+    onActiveStateChanged: ((bashoId: String, day: Int?, div: Int, raceMode: Boolean) -> Unit)? = null
 ) {
     val scope = rememberCoroutineScope()
     val dataRevision = LocalDataRevision.current
@@ -238,6 +240,17 @@ fun TorikumiScreen(
     var lastLoadedRev by remember { mutableIntStateOf(if (initSnap != null) dataRevision else -1) }
     var undecidedCheckedKey by remember { mutableStateOf(if (initialPage != null) initSnap?.key else null) }
     var showPicker by remember { mutableStateOf(false) }
+
+    LaunchedEffect(selectedBashoId, selectedDay, dayResolved, selectedDiv, showRaceMode) {
+        if (selectedBashoId.isNotBlank()) {
+            onActiveStateChanged?.invoke(
+                selectedBashoId,
+                if (dayResolved) selectedDay else null,
+                selectedDiv,
+                showRaceMode
+            )
+        }
+    }
 
     LaunchedEffect(dataRevision) {
         val loadedBashos = db.peekBashosSince1958().ifEmpty {
@@ -605,6 +618,7 @@ fun TorikumiScreen(
                 val snapDay = snap.day
                 val snapBashoId = snap.bashoId
                 val pageListState = rememberLazyListState()
+                BindTabReselectScrollToTop(pageListState)
                 val raceCaptureTarget = rememberLazyCaptureTarget(
                     listState = pageListState,
                     title = "優勝争い_${snapBashoId}_${DivisionNames.nameOf(snapDiv)}",
@@ -716,6 +730,7 @@ fun TorikumiScreen(
                 val snapDiv = snap.div
                 val snapDayTitle = if (snap.day == 16) "優勝決定戦" else "${snap.day}日目"
                 val pageListState = rememberLazyListState()
+                BindTabReselectScrollToTop(pageListState)
                 val boutsCaptureTarget = rememberLazyCaptureTarget(
                     listState = pageListState,
                     title = "取組_${snap.bashoId}_${DivisionNames.nameOf(snapDiv)}_${snapDayTitle}",

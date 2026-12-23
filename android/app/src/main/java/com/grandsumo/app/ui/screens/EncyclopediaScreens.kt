@@ -58,6 +58,7 @@ import com.grandsumo.app.data.RekidaiItem
 import com.grandsumo.app.data.RikishiRankTierEntry
 import com.grandsumo.app.data.SumoDatabase
 import com.grandsumo.app.data.TorikumiBout
+import com.grandsumo.app.ui.components.BindTabReselectScrollToTop
 import com.grandsumo.app.ui.components.ChevronGlyph
 import com.grandsumo.app.ui.components.FullscreenLocalImageDialog
 import com.grandsumo.app.ui.components.InfoKeyValueRow
@@ -2032,6 +2033,7 @@ fun RecordsScreen(
                 Box(Modifier.fillMaxSize().background(SumoColors.Page))
             } else {
                 val pageListState = rememberLazyListState()
+                BindTabReselectScrollToTop(pageListState)
                 val modeTitle = modes.firstOrNull { it.first == activeMode }?.second ?: "記録"
                 val recCaptureTarget = rememberLazyCaptureTarget(
                     listState = pageListState,

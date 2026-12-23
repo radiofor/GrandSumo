@@ -52,7 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grandsumo.app.GrandSumoApp
 import com.grandsumo.app.data.SumoDatabase
-import com.grandsumo.app.ui.components.LocalSumoNavigator
+import com.grandsumo.app.ui.components.BindTabReselectScrollToTop
 import com.grandsumo.app.ui.components.sumoOpaqueCrossfade
 import com.grandsumo.app.ui.theme.LocalDataRevision
 import com.grandsumo.app.ui.theme.LocalSumoImage
@@ -80,6 +80,7 @@ private val HOME_SYNC_TIME_FMT: DateTimeFormatter =
 fun HomeScreen(
     app: GrandSumoApp,
     db: SumoDatabase,
+    onOpenLatestBanzukeTab: (String) -> Unit,
     onOpenRikishi: (Int) -> Unit,
     onOpenRikishiBasho: (Int, String) -> Unit,
     onOpenHeyaList: () -> Unit,
@@ -95,7 +96,6 @@ fun HomeScreen(
         mutableStateOf<Map<String, com.grandsumo.app.data.HomeBashoDigest>>(if (initDigest != null) mapOf(initDigest.basho.bashoId to initDigest) else emptyMap())
     }
     var digestKey by remember { mutableStateOf(initDigest?.basho?.bashoId ?: "loading") }
-    val nav = LocalSumoNavigator.current
 
     LaunchedEffect(dataRevision) {
         val latest = db.getLatestBashoId()
@@ -114,6 +114,11 @@ fun HomeScreen(
 
     val isCapturing = LocalIsCapturing.current
     val captureScrollState = rememberScrollState()
+    val leftPaneScrollState = rememberScrollState()
+    val rightPaneScrollState = rememberScrollState()
+    BindTabReselectScrollToTop(captureScrollState)
+    BindTabReselectScrollToTop(leftPaneScrollState)
+    BindTabReselectScrollToTop(rightPaneScrollState)
     val homeCaptureTarget = rememberScrollCaptureTarget(captureScrollState, "ホーム")
     val useTwoPaneDashboard = layout.contentWidthDp >= 740.dp
     val hPad = layout.horizontalPadding
@@ -186,7 +191,7 @@ fun HomeScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(6.dp))
-                        .clickable { nav.openBanzuke(lb.bashoId) },
+                        .clickable { onOpenLatestBanzukeTab(lb.bashoId) },
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.Bottom
                 ) {
@@ -299,7 +304,7 @@ fun HomeScreen(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
                             .background(Color.White.copy(alpha = 0.12f))
-                            .clickable { nav.openBanzuke(lb.bashoId) }
+                            .clickable { onOpenLatestBanzukeTab(lb.bashoId) }
                             .padding(horizontal = 11.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
@@ -628,7 +633,7 @@ fun HomeScreen(
                         modifier = Modifier
                             .weight(0.47f)
                             .fillMaxHeight()
-                            .verticalScroll(rememberScrollState()),
+                            .verticalScroll(leftPaneScrollState),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         bashoDigestCard(true)
@@ -638,7 +643,7 @@ fun HomeScreen(
                         modifier = Modifier
                             .weight(0.53f)
                             .fillMaxHeight()
-                            .let { if (tightHeight) it.verticalScroll(rememberScrollState()) else it },
+                            .let { if (tightHeight) it.verticalScroll(rightPaneScrollState) else it },
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         HomeSectionTitle("図鑑・アーカイブ")

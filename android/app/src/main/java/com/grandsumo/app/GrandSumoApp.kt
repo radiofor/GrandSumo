@@ -3,7 +3,12 @@ package com.grandsumo.app
 import android.app.Application
 import android.content.ComponentCallbacks2
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.SnapshotStateList
 import com.grandsumo.app.data.BootstrapProgress
 import com.grandsumo.app.data.BootstrapStage
 import com.grandsumo.app.data.LiveRefreshResult
@@ -24,6 +29,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
@@ -60,10 +66,34 @@ class GrandSumoApp : Application() {
     lateinit var syncEngine: SyncEngine
         private set
 
+    companion object {
+        const val TAB_COUNT = 5
+        const val MAX_TAB_STACK_DEPTH = 20
+    }
+
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    /** Navigation back stack retained across Activity configuration changes. */
-    val navBackStack = mutableStateListOf<AppRoute>(AppRoute.Home)
+    /** Unique per-process navigation session ID so process-death SavedInstanceState never collides with fresh stacks. */
+    val navSessionId: String = UUID.randomUUID().toString()
+
+    private var nextNavEntryId: Long = 1L
+
+    fun allocateNavEntry(route: AppRoute): NavEntry = NavEntry(id = nextNavEntryId++, route = route)
+
+    /** Active bottom/rail tab (0=Home, 1=Banzuke, 2=Torikumi, 3=Search, 4=Records), retained across config changes. */
+    var activeNavTab by mutableIntStateOf(0)
+
+    /** Direction hint for the latest route change so bounded-depth pushes always animate as push. */
+    var lastNavTransition by mutableStateOf(NavTransitionDir.TAB_SWITCH)
+
+    /** Independent per-tab back stacks (tabs 1..4 are lazily seeded on first visit). */
+    val tabBackStacks: List<SnapshotStateList<NavEntry>> = List(TAB_COUNT) { idx ->
+        if (idx == 0) mutableStateListOf(allocateNavEntry(AppRoute.Home))
+        else mutableStateListOf()
+    }
+
+    /** Live in-screen basho/day/div state keyed by NavEntry.id for exact dedup & A->B->A ping-pong folding. */
+    val navLiveContexts = HashMap<Long, NavLiveContext>()
 
     private val _dataRevision = MutableStateFlow(0)
     val dataRevision: StateFlow<Int> = _dataRevision.asStateFlow()
