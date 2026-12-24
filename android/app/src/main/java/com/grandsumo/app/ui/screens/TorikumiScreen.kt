@@ -971,24 +971,25 @@ fun TorikumiBoutRow(
     val nav = LocalSumoNavigator.current
     val eastWon = bout.winnerSide == "east"
     val westWon = bout.winnerSide == "west"
+    val isFusenBout = bout.isFusensho || bout.kimariteName?.trim() == "不戦"
     val isKinboshi = remember(bout) {
         when {
-            eastWon -> isKinboshiBout(bout.divisionCode, bout.isPlayoff, bout.isFusensho, bout.eastRank, bout.westRank)
-            westWon -> isKinboshiBout(bout.divisionCode, bout.isPlayoff, bout.isFusensho, bout.westRank, bout.eastRank)
+            eastWon -> isKinboshiBout(bout.divisionCode, bout.isPlayoff, isFusenBout, bout.eastRank, bout.westRank)
+            westWon -> isKinboshiBout(bout.divisionCode, bout.isPlayoff, isFusenBout, bout.westRank, bout.eastRank)
             else -> false
         }
     }
     val eastMark = when {
-        eastWon -> if (isKinboshi) '★' else if (bout.isFusensho) '□' else '○'
-        westWon -> if (bout.isFusensho) '■' else '●'
-        bout.isFusensho -> '■'
+        eastWon -> if (isKinboshi) '★' else if (isFusenBout) '□' else '○'
+        westWon -> if (isFusenBout) '■' else '●'
+        isFusenBout -> '■'
         bout.winnerSide == "draw" -> '△'
         else -> '-'
     }
     val westMark = when {
-        westWon -> if (isKinboshi) '★' else if (bout.isFusensho) '□' else '○'
-        eastWon -> if (bout.isFusensho) '■' else '●'
-        bout.isFusensho -> '■'
+        westWon -> if (isKinboshi) '★' else if (isFusenBout) '□' else '○'
+        eastWon -> if (isFusenBout) '■' else '●'
+        isFusenBout -> '■'
         bout.winnerSide == "draw" -> '△'
         else -> '-'
     }

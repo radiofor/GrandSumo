@@ -1301,10 +1301,23 @@ fun RekidaiScreen(
                     InfoKeyValueRow("得意技", sel.tokuiwaza, outerHorizontalPadding = 0.dp, keyWidth = 76.dp)
                     InfoKeyValueRow("生涯戦歴", sel.careerRecordRaw, outerHorizontalPadding = 0.dp, keyWidth = 76.dp)
                     InfoKeyValueRow("幕内戦歴", sel.makuuchiRecordRaw, outerHorizontalPadding = 0.dp, keyWidth = 76.dp)
+                    var bashoReady by remember(sel.profileId) { mutableStateOf(db.peekAllBashos().isNotEmpty()) }
+                    LaunchedEffect(sel.profileId) {
+                        if (!bashoReady) {
+                            db.getAllBashos()
+                            bashoReady = true
+                        }
+                    }
+                    val debutBid = remember(sel.debutRaw, bashoReady) {
+                        parseJapaneseBashoId(sel.debutRaw)?.takeIf { db.peekHasBasho(it) != false }
+                    }
+                    val intaiBid = remember(sel.intaiRaw, bashoReady) {
+                        parseJapaneseBashoId(sel.intaiRaw)?.takeIf { db.peekHasBasho(it) != false }
+                    }
                     InfoKeyValueRow(
                         "初土俵",
                         sel.debutRaw,
-                        onClick = parseJapaneseBashoId(sel.debutRaw)?.let { bid ->
+                        onClick = debutBid?.let { bid ->
                             {
                                 selected = null
                                 nav.openBanzuke(bid)
@@ -1316,7 +1329,7 @@ fun RekidaiScreen(
                     InfoKeyValueRow(
                         "引退",
                         sel.intaiRaw,
-                        onClick = parseJapaneseBashoId(sel.intaiRaw)?.let { bid ->
+                        onClick = intaiBid?.let { bid ->
                             {
                                 selected = null
                                 nav.openBanzuke(bid)

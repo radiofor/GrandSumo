@@ -570,8 +570,19 @@ fun HeyaDetailScreen(
                     val cleanDebut = st.debutRaw?.trim()?.ifBlank { null }
                     val cleanHired = st.hiredDateRaw?.trim()?.ifBlank { null }
                     val debutOrHire = cleanDebut ?: cleanHired
-                    // Only link genuine rikishi debut bashos (not non-basho staff hire months)
-                    val debutBashoId = if (cleanDebut != null) parseJapaneseBashoId(cleanDebut) else null
+                    // Only link genuine rikishi debut bashos that actually exist in the local basho table
+                    var bashoReady by remember(st.id) { mutableStateOf(db.peekAllBashos().isNotEmpty()) }
+                    LaunchedEffect(st.id) {
+                        if (!bashoReady) {
+                            db.getAllBashos()
+                            bashoReady = true
+                        }
+                    }
+                    val debutBashoId = remember(cleanDebut, bashoReady) {
+                        if (cleanDebut != null) {
+                            parseJapaneseBashoId(cleanDebut)?.takeIf { db.peekHasBasho(it) != false }
+                        } else null
+                    }
                     InfoKeyValueRow(
                         "初土俵・採用",
                         debutOrHire,

@@ -242,7 +242,7 @@ fun BanzukeScreen(
             r.heyaNameAtBasho?.takeIf { formatHeyaName(it, withSuffix = false) != null }
         }.distinct().sorted()
     }
-    val availablePrefs = remember(rows) { rows.mapNotNull { it.prefName?.ifBlank { null } }.distinct().sorted() }
+    val availablePrefs = remember(rows) { rows.mapNotNull { formatBirthplace(it.prefName) }.distinct().sorted() }
 
     val layout = LocalSumoWindowLayout.current
     Column(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
@@ -784,7 +784,7 @@ fun BanzukeScreen(
                             )
                             ClickableMetaLine(
                                 heyaName = r.heyaNameAtBasho,
-                                shusshin = r.shusshin ?: r.prefName,
+                                shusshin = formatBirthplace(r.shusshin) ?: formatBirthplace(r.prefName),
                                 extraParts = emptyList()
                             )
                         }
@@ -1129,6 +1129,9 @@ private fun EventCardRow(
     extraParts: List<String>,
     onClick: (() -> Unit)?
 ) {
+    val cleanPrimary = cleanShikonaDisplay(primary).ifBlank { primary }
+    val cleanOld = oldShikona?.let(::cleanShikonaDisplay)?.ifBlank { null }
+    val cleanKana = kana?.let(::cleanShikonaDisplay)?.ifBlank { null }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1145,7 +1148,7 @@ private fun EventCardRow(
         LocalSumoImage(
             db = db,
             localPath = thumbPath,
-            contentDescription = primary,
+            contentDescription = cleanPrimary,
             modifier = Modifier
                 .width(40.dp)
                 .height(50.dp)
@@ -1153,7 +1156,7 @@ private fun EventCardRow(
                 .border(0.5.dp, SumoColors.TableBorder, RoundedCornerShape(8.dp)),
             contentScale = ContentScale.Crop,
             alignment = Alignment.TopCenter,
-            placeholderText = primary
+            placeholderText = cleanPrimary
         )
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             FlowRow(
@@ -1181,9 +1184,9 @@ private fun EventCardRow(
                         )
                     }
                 }
-                if (!oldShikona.isNullOrBlank()) {
+                if (cleanOld != null) {
                     Text(
-                        oldShikona,
+                        cleanOld,
                         style = SumoTightTextStyle,
                         fontSize = 13.5.sp,
                         lineHeight = 16.sp,
@@ -1193,16 +1196,16 @@ private fun EventCardRow(
                     HorizontalArrowGlyph(color = SumoColors.MutedText, size = 12.dp)
                 }
                 Text(
-                    primary,
+                    cleanPrimary,
                     style = SumoTightTextStyle,
                     fontSize = 14.5.sp,
                     lineHeight = 17.sp,
                     fontWeight = FontWeight.Bold,
                     color = if (onClick != null) SumoColors.Link else SumoColors.Heading
                 )
-                if (!kana.isNullOrBlank()) {
+                if (cleanKana != null) {
                     Text(
-                        kana,
+                        cleanKana,
                         style = SumoTightTextStyle,
                         fontSize = 11.sp,
                         lineHeight = 13.sp,
@@ -1483,7 +1486,9 @@ private fun ModernBanzukeSideSlot(
     val borderCol = if (r.isNewHighestRank) SumoColors.Crimson.copy(alpha = 0.75f) else Color.Transparent
     val nav = LocalSumoNavigator.current
     val heyaLabel = remember(r.heyaNameAtBasho) { formatHeyaName(r.heyaNameAtBasho, withSuffix = false) }
-    val birthplaceLabel = remember(r.shusshin, r.prefName) { formatBirthplace(r.shusshin ?: r.prefName, compact = true) }
+    val birthplaceLabel = remember(r.shusshin, r.prefName) {
+        formatBirthplace(r.shusshin, compact = true) ?: formatBirthplace(r.prefName, compact = true)
+    }
     val birthplaceKey = remember(birthplaceLabel) { extractBirthplaceFilterKey(birthplaceLabel) }
     val showPortrait = hasPhoto || reservePortraitSlot
 

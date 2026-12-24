@@ -63,20 +63,25 @@ def http_get_text(url: str, timeout: int = 25, retries: int = 3) -> str:
     raise RuntimeError(f"HTTP fetch failed for {url}: {last_err}")
 
 
-def http_post_form_text(url: str, form: Dict[str, str], timeout: int = 25, retries: int = 3) -> str:
+def http_post_form_text(
+    url: str,
+    form: Dict[str, str],
+    timeout: int = 25,
+    retries: int = 3,
+    referer: Optional[str] = None,
+) -> str:
     body = urllib.parse.urlencode(form).encode("utf-8")
+    headers = {
+        "User-Agent": UA,
+        "Accept-Language": "ja,en;q=0.8",
+        "Content-Type": "application/x-www-form-urlencoded",
+    }
+    if referer:
+        headers["Referer"] = referer
     last_err: Optional[Exception] = None
     for attempt in range(retries):
         try:
-            req = urllib.request.Request(
-                url,
-                data=body,
-                headers={
-                    "User-Agent": UA,
-                    "Accept-Language": "ja,en;q=0.8",
-                    "Content-Type": "application/x-www-form-urlencoded",
-                },
-            )
+            req = urllib.request.Request(url, data=body, headers=headers)
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 raw = resp.read()
                 charset = resp.headers.get_content_charset() or "utf-8"
@@ -156,10 +161,198 @@ def _parse_jsa_rank(full_rank: str, div_code: int) -> Tuple[str, str, str, int]:
     for pref, short_p in prefixes:
         if rank_name.startswith(pref):
             rest = rank_name[len(pref):].replace("枚目", "").strip()
+            if "付出" in rest:
+                if "最下位" in rest:
+                    num = 61 if div_code == 3 else (91 if div_code == 4 else 99)
+                    return side, rank_name, f"{short_p}付出", num
+                if "百" in rest and div_code == 4:
+                    return side, rank_name, f"{short_p}100付", 100
+                if "十五" in rest:
+                    return side, rank_name, f"{short_p}15付", 15
+                if "九十" in rest:
+                    return side, rank_name, f"{short_p}90付", 90
+                if "十" in rest:
+                    return side, rank_name, f"{short_p}10付", 10
+                num = _parse_kanji_rank_num(re.sub(r"格?付出.*$", "", rest))
+                return side, rank_name, f"{short_p}{num}付", num
             num = _parse_kanji_rank_num(rest)
             return side, rank_name, f"{short_p}{num}", num
     fallback_short = {1: "前", 2: "十", 3: "下", 4: "三", 5: "二", 6: "口"}.get(div_code, "")
     return side, rank_name, f"{fallback_short}1", 1
+
+
+def _norm_shikona_glyphs(s: Optional[str]) -> str:
+    if not s:
+        return ""
+    cleaned = s.replace("\ufeff", "").replace("濵", "浜").replace("\U00020BB7", "吉")
+    return normalize_search_text(cleaned)
+
+
+def _base_shikona(s: Optional[str]) -> str:
+    if not s:
+        return ""
+    cleaned = re.sub(r"\([^)]*\)|（[^）]*）", "", s.replace("\ufeff", "")).strip()
+    if not cleaned:
+        return ""
+    return re.split(r"[\s\u3000]+", cleaned)[0].strip()
+
+
+def _append_shikona_to_history_str(existing: Optional[str], old_base: Optional[str], new_token: str) -> Optional[str]:
+    clean_new = new_token.replace("\ufeff", "").strip()
+    new_b = _base_shikona(clean_new)
+    if not new_b:
+        return existing
+    old_b = _base_shikona(old_base) if old_base else ""
+    cur = (existing or "").replace("\ufeff", "").strip()
+    if not cur:
+        if old_b and _norm_shikona_glyphs(old_b) != _norm_shikona_glyphs(new_b):
+            return f"{old_b} → {clean_new}"
+        return clean_new
+    last_tok = cur.split("→")[-1].strip()
+    last_b = _base_shikona(last_tok)
+    if _norm_shikona_glyphs(last_b) == _norm_shikona_glyphs(new_b):
+        return cur
+    return f"{cur} → {clean_new}"
+
+
+def _append_shikona_history_db(
+    conn: sqlite3.Connection,
+    rid: int,
+    basho_id: str,
+    old_base: Optional[str],
+    new_base: str,
+    kana: Optional[str] = None,
+    full_new_shikona: Optional[str] = None,
+) -> None:
+    clean_new = _base_shikona(new_base)
+    if not clean_new:
+        return
+    clean_old = _base_shikona(old_base) if old_base else None
+    if clean_old and _norm_shikona_glyphs(clean_old) == _norm_shikona_glyphs(clean_new):
+        return
+    row = conn.execute(
+        "SELECT shikona, shikona_history, shikona_history_sumodb FROM rikishi WHERE id = ?",
+        (rid,),
+    ).fetchone()
+    if row:
+        cur_sh = str(row["shikona"] or "").strip()
+        cur_hist = row["shikona_history"]
+        cur_hist_sdb = row["shikona_history_sumodb"]
+        full_new = (full_new_shikona or "").strip()
+        if not full_new:
+            parts = re.split(r"[\s\u3000]+", cur_sh, maxsplit=1)
+            if parts and _norm_shikona_glyphs(parts[0]) == _norm_shikona_glyphs(clean_new):
+                full_new = cur_sh
+            elif len(parts) == 2 and parts[1].strip():
+                full_new = f"{clean_new} {parts[1].strip()}"
+            else:
+                full_new = clean_new
+        upd_hist = _append_shikona_to_history_str(cur_hist, clean_old, clean_new)
+        upd_hist_sdb = (
+            _append_shikona_to_history_str(cur_hist_sdb, clean_old, full_new)
+            if cur_hist_sdb and str(cur_hist_sdb).strip()
+            else None
+        )
+        if upd_hist != cur_hist or upd_hist_sdb != cur_hist_sdb:
+            conn.execute(
+                """
+                UPDATE rikishi SET
+                    shikona_history = COALESCE(?, shikona_history),
+                    shikona_history_sumodb = COALESCE(?, shikona_history_sumodb)
+                WHERE id = ?
+                """,
+                (upd_hist, upd_hist_sdb, rid),
+            )
+    conn.execute(
+        """
+        INSERT INTO rikishi_shikona_history (rikishi_id, basho_id, shikona_jp, shikona_kana, old_shikona_jp)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(rikishi_id, basho_id) DO UPDATE SET
+            shikona_jp=excluded.shikona_jp,
+            shikona_kana=COALESCE(excluded.shikona_kana, rikishi_shikona_history.shikona_kana),
+            old_shikona_jp=COALESCE(excluded.old_shikona_jp, rikishi_shikona_history.old_shikona_jp)
+        """,
+        (rid, basho_id, clean_new, kana, clean_old),
+    )
+
+
+def _rank_tier_and_norm(div_code: int, rank_value: Optional[int], rank_name: str) -> Tuple[int, int]:
+    rn = re.sub(r"^[東西張出]+", "", clean_text(rank_name or "")).strip()
+    if rn == "番付外" or (rank_value is not None and rank_value >= 1200) or div_code > 6:
+        return 12, 99999
+    if div_code == 1:
+        rv = int(rank_value) if rank_value is not None else 599
+        if rv < 200 or "横" in rn:
+            return 1, 1000
+        if rv < 300 or "大関" in rn:
+            return 2, 2000
+        if rv < 400 or "関脇" in rn:
+            return 3, 3000
+        if rv < 500 or "小結" in rn:
+            return 4, 4000
+        return 5, 5000 + max(1, rv - 500)
+    tier = div_code + 4
+    if "最下位格付出" in rn:
+        return tier, (7061 if div_code == 3 else 8091 if div_code == 4 else tier * 1000 + 99)
+    if "百枚目格付出" in rn and div_code == 4:
+        return tier, 8100
+    rv = int(rank_value) if rank_value is not None else 9999
+    base_v = (div_code + 4) * 100
+    if "付出" in rn and div_code in (3, 4) and rv < base_v:
+        return tier, tier * 1000 + (rv % 100)
+    if div_code == 2 and rv >= 700:
+        num = _parse_kanji_rank_num(rn.replace("十両", "").replace("枚目", ""))
+        return tier, 6000 + num
+    if rv > base_v and rv < base_v + 300:
+        return tier, tier * 1000 + (rv - base_v)
+    rest = re.sub(r"^(十両|幕下|三段目|序二段|序ノ口|序の口)", "", rn).replace("枚目", "").strip()
+    return tier, tier * 1000 + _parse_kanji_rank_num(rest)
+
+
+def _format_sumodb_highest_rank(div_code: int, rank_name: str, rank_value: Optional[int]) -> str:
+    clean_rn = re.sub(r"^[東西張出]+", "", clean_text(rank_name or "")).strip()
+    tier, norm = _rank_tier_and_norm(div_code, rank_value, clean_rn)
+    if tier == 1:
+        return "横綱"
+    if tier == 2:
+        return "大関"
+    if tier == 3:
+        return "関脇"
+    if tier == 4:
+        return "小結"
+    pref = {5: "前頭", 6: "十両", 7: "幕下", 8: "三段目", 9: "序二段", 10: "序ノ口"}.get(tier)
+    if pref:
+        return f"{pref} {max(1, norm - tier * 1000)}"
+    return clean_rn or rank_name
+
+
+def _parse_rank_str_tier_norm(raw: Optional[str]) -> Tuple[int, int]:
+    if not raw:
+        return 99, 99999
+    s = re.sub(r"^[東西張出]+", "", clean_text(raw)).strip()
+    s = re.sub(r"^第\d+代", "", s).strip()
+    if "横綱" in s:
+        return 1, 1000
+    if "大関" in s:
+        return 2, 2000
+    if "関脇" in s:
+        return 3, 3000
+    if "小結" in s:
+        return 4, 4000
+    if "番付外" in s or "前相" in s:
+        return 12, 99999
+    if "付出" in s:
+        return 11, 99999
+    for pref, tier in (
+        ("前頭", 5), ("前", 5), ("十両", 6), ("十", 6), ("幕下", 7), ("下", 7),
+        ("三段目", 8), ("三", 8), ("序二段", 9), ("二", 9), ("序ノ口", 10), ("序の口", 10), ("口", 10),
+    ):
+        if s.startswith(pref):
+            rest = s[len(pref):].replace("枚目", "").strip()
+            m_d = re.match(r"^(\d+)", rest)
+            num = int(m_d.group(1)) if m_d else _parse_kanji_rank_num(rest)
+            return tier, tier * 1000 + max(1, num)
+    return 99, 99999
 
 
 def discover_jsa_latest_basho() -> Tuple[Optional[str], Optional[str]]:
@@ -270,18 +463,24 @@ def _resolve_or_create_rikishi(
     norm_s = normalize_search_text(shikona)
     if norm_s:
         cands = conn.execute(
-            "SELECT id, heya_name, shikona FROM rikishi WHERE sumodb_id IS NULL AND is_retired = 0 AND (shikona_search = ? OR shikona = ? OR shikona LIKE ?)",
+            """
+            SELECT id, heya_name, shikona FROM rikishi
+            WHERE sumodb_id IS NULL AND is_retired = 0
+              AND (data_source IN ('live_sumodb', 'jsa')
+                   OR (current_rank IS NOT NULL AND current_rank != '')
+                   OR (debut_basho IS NOT NULL AND debut_basho >= '202001'))
+              AND (shikona_search = ? OR shikona = ? OR shikona LIKE ?)
+            """,
             (norm_s, shikona, f"{shikona} %"),
         ).fetchall()
-        matched_rid = None
-        if len(cands) == 1:
-            matched_rid = int(cands[0]["id"])
-        elif len(cands) > 1 and heya_name:
-            clean_h = clean_text(heya_name).removesuffix("部屋")
-            for c_row in cands:
-                if clean_text(c_row["heya_name"] or "").removesuffix("部屋") == clean_h:
-                    matched_rid = int(c_row["id"])
-                    break
+        clean_h = clean_text(heya_name).removesuffix("部屋") if heya_name else ""
+        compatible = [
+            c_row for c_row in cands
+            if (not clean_h)
+            or (not clean_text(c_row["heya_name"] or "").removesuffix("部屋"))
+            or (clean_text(c_row["heya_name"] or "").removesuffix("部屋") == clean_h)
+        ]
+        matched_rid = int(compatible[0]["id"]) if len(compatible) == 1 else None
         if matched_rid is not None:
             conn.execute("UPDATE rikishi SET sumodb_id = ? WHERE id = ?", (sdb_id, matched_rid))
             sdb_to_rid[sdb_id] = matched_rid
@@ -425,13 +624,13 @@ def update_banzuke_from_jsa(
 
     prev_row = conn.execute("SELECT MAX(basho_id) FROM banzuke WHERE basho_id < ?", (basho_id,)).fetchone()
     prev_bid = prev_row[0] if prev_row else None
-    prev_map: Dict[int, Tuple[Optional[int], Optional[str], Optional[str], Optional[str]]] = {}
+    prev_map: Dict[int, Tuple[int, Optional[int], str, Optional[str], Optional[str], Optional[str]]] = {}
     if prev_bid:
         for r in conn.execute(
-            "SELECT rikishi_id, rank_value, side, rank_short_jp, record_raw FROM banzuke WHERE basho_id = ?",
+            "SELECT rikishi_id, division_code, rank_value, COALESCE(rank_name, ''), side, rank_short_jp, record_raw FROM banzuke WHERE basho_id = ?",
             (prev_bid,),
         ).fetchall():
-            prev_map[int(r[0])] = (r[1], r[2], r[3], r[4])
+            prev_map[int(r[0])] = (int(r[1]), r[2], str(r[3] or ""), r[4], r[5], r[6])
 
     max_basho_in_db = conn.execute("SELECT MAX(basho_id) FROM basho").fetchone()[0] or basho_id
     is_latest_basho = basho_id >= max_basho_in_db
@@ -470,23 +669,30 @@ def update_banzuke_from_jsa(
             heya_name = item["heya_name"]
             heya_id = item["heya_id"] or (heya_to_id.get(clean_text(heya_name)) if heya_name else None)
 
-            # Reconcile Maezumo/SumoDB rookies (nsk_id IS NULL) before inserting a new rikishi row
+            # Reconcile ONLY genuinely recent/active Maezumo/SumoDB rookies (nsk_id IS NULL) — never pre-1958 historical ghosts!
             if existing_r is None:
+                recent_cutoff = f"{int(basho_id[:4]) - 3}01"
                 norm_j = normalize_search_text(jsa_name)
                 if norm_j:
                     cands = conn.execute(
-                        "SELECT id, shikona, shikona_kana, heya_name FROM rikishi WHERE nsk_id IS NULL AND is_retired = 0 AND (shikona_search = ? OR shikona = ? OR shikona LIKE ?)",
-                        (norm_j, jsa_name, f"{jsa_name} %"),
+                        """
+                        SELECT id, shikona, shikona_kana, heya_name FROM rikishi
+                        WHERE nsk_id IS NULL AND is_retired = 0
+                          AND (data_source IN ('live_sumodb', 'jsa')
+                               OR (current_rank IS NOT NULL AND current_rank != '')
+                               OR (debut_basho IS NOT NULL AND debut_basho >= ?))
+                          AND (shikona_search = ? OR shikona = ? OR shikona LIKE ?)
+                        """,
+                        (recent_cutoff, norm_j, jsa_name, f"{jsa_name} %"),
                     ).fetchall()
-                    matched = None
-                    if len(cands) == 1:
-                        matched = cands[0]
-                    elif len(cands) > 1 and heya_name:
-                        clean_h = clean_text(heya_name).removesuffix("部屋")
-                        for c_row in cands:
-                            if clean_text(c_row["heya_name"] or "").removesuffix("部屋") == clean_h:
-                                matched = c_row
-                                break
+                    clean_h = clean_text(heya_name).removesuffix("部屋") if heya_name else ""
+                    compatible = [
+                        c_row for c_row in cands
+                        if (not clean_h)
+                        or (not clean_text(c_row["heya_name"] or "").removesuffix("部屋"))
+                        or (clean_text(c_row["heya_name"] or "").removesuffix("部屋") == clean_h)
+                    ]
+                    matched = compatible[0] if len(compatible) == 1 else None
                     if matched is not None:
                         m_rid = int(matched["id"])
                         conn.execute(
@@ -500,15 +706,16 @@ def update_banzuke_from_jsa(
                 rid = int(existing_r["id"])
                 ex_shikona = existing_r["shikona"] or ""
                 ex_parts = ex_shikona.split(" ", 1)
-                if ex_parts[0] == jsa_name:
+                if _norm_shikona_glyphs(ex_parts[0]) == _norm_shikona_glyphs(jsa_name):
                     final_shikona = ex_shikona
                 else:
-                    # Shikona changed (改名): preserve given name suffix if present
+                    # Shikona changed (改名): preserve given name suffix if present & append to shikona_history
                     final_shikona = f"{jsa_name} {ex_parts[1]}" if len(ex_parts) == 2 and ex_parts[1].strip() else jsa_name
                     conn.execute(
                         "UPDATE rikishi SET shikona = ?, shikona_search = ?, shikona_kana = COALESCE(?, shikona_kana) WHERE id = ?",
                         (final_shikona, normalize_search_text(final_shikona), jsa_kana, rid),
                     )
+                    _append_shikona_history_db(conn, rid, basho_id, ex_parts[0], jsa_name, jsa_kana, final_shikona)
                     existing_r["shikona"] = final_shikona
             else:
                 cur = conn.execute(
@@ -541,13 +748,15 @@ def update_banzuke_from_jsa(
             touched_rids.add(rid)
             div_name_to_rid[jsa_name] = rid
 
-            p_rv, p_side, p_rank_s, p_rec = prev_map.get(rid, (None, None, None, None))
+            p_div, p_rv, p_rn, p_side, p_rank_s, p_rec = prev_map.get(rid, (0, None, "", None, None, None))
             prev_rank_disp = (f"{'東' if p_side == 'east' else '西'}{p_rank_s}" if p_rank_s and p_side in ("east", "west") else p_rank_s)
             if p_rv is None:
                 mv, delta = "debut", None
             else:
-                cur_slot = rv * 2 + (1 if side == "west" else 0)
-                prv_slot = int(p_rv) * 2 + (1 if p_side == "west" else 0)
+                _, cur_norm = _rank_tier_and_norm(div_code, rv, rank_name)
+                _, prv_norm = _rank_tier_and_norm(p_div, int(p_rv), p_rn)
+                cur_slot = cur_norm * 2 + (1 if side == "west" else 0)
+                prv_slot = prv_norm * 2 + (1 if p_side == "west" else 0)
                 delta = prv_slot - cur_slot
                 mv = "up" if delta > 0 else ("down" if delta < 0 else "same")
 
@@ -604,39 +813,22 @@ def update_banzuke_from_jsa(
     hist_prior: Dict[int, Tuple[Optional[int], Optional[int]]] = {}
     for hr in conn.execute(
         """
-        WITH cur AS (
-            SELECT rikishi_id FROM banzuke WHERE basho_id = ? AND division_code BETWEEN 1 AND 6
-        ),
-        hist AS (
-            SELECT
-                b.rikishi_id,
-                CASE
-                    WHEN b.division_code = 1 AND (b.rank_value < 200 OR b.rank_name LIKE '%横%') THEN 1
-                    WHEN b.division_code = 1 AND (b.rank_value < 300 OR b.rank_name LIKE '%大関%') THEN 2
-                    WHEN b.division_code = 1 AND (b.rank_value < 400 OR b.rank_name LIKE '%関脇%') THEN 3
-                    WHEN b.division_code = 1 AND (b.rank_value < 500 OR b.rank_name LIKE '%小結%') THEN 4
-                    WHEN b.division_code = 1 THEN 5
-                    WHEN b.division_code BETWEEN 2 AND 6 THEN b.division_code + 4
-                    ELSE 12
-                END AS tier,
-                CASE
-                    WHEN b.division_code > 6 OR b.rank_value IS NULL THEN 9999
-                    WHEN b.rank_name LIKE '%最下位格付出%' THEN
-                        CASE WHEN b.division_code = 3 THEN 799 WHEN b.division_code = 4 THEN 899 ELSE b.rank_value END
-                    WHEN b.rank_name LIKE '%付出%' AND b.division_code IN (3, 4) AND b.rank_value < (b.division_code + 4) * 100 THEN
-                        (b.division_code + 4) * 100 + (b.rank_value % 100)
-                    WHEN b.division_code = 1 AND b.rank_value < 500 THEN (b.rank_value / 100) * 100
-                    ELSE b.rank_value
-                END AS norm_rv
-            FROM banzuke b
-            JOIN cur ON cur.rikishi_id = b.rikishi_id
-            WHERE b.basho_id < ? AND b.division_code BETWEEN 1 AND 6
-        )
-        SELECT rikishi_id, MIN(norm_rv), MIN(tier) FROM hist GROUP BY rikishi_id
+        SELECT b.rikishi_id, b.division_code, b.rank_value, COALESCE(b.rank_name, '')
+        FROM banzuke b
+        WHERE b.basho_id < ? AND b.division_code BETWEEN 1 AND 6
+          AND b.rikishi_id IN (SELECT rikishi_id FROM banzuke WHERE basho_id = ? AND division_code BETWEEN 1 AND 6)
         """,
         (basho_id, basho_id),
     ).fetchall():
-        hist_prior[int(hr[0])] = (hr[1], hr[2])
+        h_rid = int(hr[0])
+        h_tier, h_norm = _rank_tier_and_norm(int(hr[1]), hr[2], str(hr[3] or ""))
+        if h_tier > 10 or h_norm >= 99999:
+            continue
+        prev_n, prev_t = hist_prior.get(h_rid, (None, None))
+        hist_prior[h_rid] = (
+            h_norm if (prev_n is None or h_norm < prev_n) else prev_n,
+            h_tier if (prev_t is None or h_tier < prev_t) else prev_t,
+        )
 
     for br in conn.execute(
         "SELECT rikishi_id, division_code, rank_value, rank_name FROM banzuke WHERE basho_id = ? AND division_code BETWEEN 1 AND 6",
@@ -645,14 +837,9 @@ def update_banzuke_from_jsa(
         rid, div_c, rv_raw, rname = int(br[0]), int(br[1]), br[2], str(br[3] or "")
         if "付出" in rname or rv_raw is None:
             continue
-        rv_i = int(rv_raw)
-        cur_norm = (rv_i // 100) * 100 if (div_c == 1 and rv_i < 500) else rv_i
-        if div_c == 1:
-            cur_tier = 1 if (rv_i < 200 or "横" in rname) else (2 if (rv_i < 300 or "大関" in rname) else (3 if (rv_i < 400 or "関脇" in rname) else (4 if (rv_i < 500 or "小結" in rname) else 5)))
-        else:
-            cur_tier = div_c + 4
+        cur_tier, cur_norm = _rank_tier_and_norm(div_c, int(rv_raw), rname)
         min_rv, min_t = hist_prior.get(rid, (None, None))
-        is_new_hi = 1 if (min_rv is None or cur_norm < int(min_rv)) else 0
+        is_new_hi = 1 if (min_rv is not None and cur_norm < int(min_rv)) else 0
         is_div_deb = 1 if (min_t is None or cur_tier < int(min_t)) else 0
         if is_new_hi or is_div_deb:
             conn.execute(
@@ -664,8 +851,29 @@ def update_banzuke_from_jsa(
                 """,
                 (is_new_hi, is_div_deb, basho_id, rid),
             )
-            if is_latest_basho and is_new_hi and rname:
-                conn.execute("UPDATE rikishi SET highest_rank = ? WHERE id = ?", (rname, rid))
+            if is_latest_basho and rname and (is_new_hi or min_rv is None):
+                sdb_hr = _format_sumodb_highest_rank(div_c, rname, int(rv_raw))
+                if is_new_hi:
+                    conn.execute(
+                        """
+                        UPDATE rikishi
+                        SET highest_rank = ?,
+                            highest_rank_sumodb = CASE WHEN highest_rank_sumodb IS NOT NULL THEN ? ELSE NULL END
+                        WHERE id = ?
+                        """,
+                        (rname, sdb_hr, rid),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        UPDATE rikishi
+                        SET highest_rank = ?,
+                            highest_rank_sumodb = CASE WHEN highest_rank_sumodb IS NOT NULL THEN ? ELSE NULL END
+                        WHERE id = ?
+                          AND (highest_rank IS NULL OR highest_rank = '' OR highest_rank LIKE '%前相%' OR highest_rank = '番付外')
+                        """,
+                        (rname, sdb_hr, rid),
+                    )
 
     # Fetch official JSA Kaimei (改名力士一覧) for this basho
     km_count = 0
@@ -696,8 +904,20 @@ def update_banzuke_from_jsa(
                         touched_rids.add(rid)
                         r_sdb = conn.execute("SELECT sumodb_id FROM rikishi WHERE id = ?", (rid,)).fetchone()
                         sdb_id = r_sdb[0] if r_sdb else None
-                    side, _, r_short, _ = _parse_jsa_rank(rk_raw, 1)
-                    rk_short_disp = f"{'東' if side == 'east' else '西'}{r_short}"
+                    raw_rk_clean = clean_text(rk_raw)
+                    if any(tok in raw_rk_clean for tok in ("番付外", "前相", "新弟子")):
+                        rk_short_disp = raw_rk_clean
+                    else:
+                        inferred_div = (
+                            6 if ("序ノ口" in raw_rk_clean or "序の口" in raw_rk_clean)
+                            else 5 if "序二段" in raw_rk_clean
+                            else 4 if "三段目" in raw_rk_clean
+                            else 3 if "幕下" in raw_rk_clean
+                            else 2 if "十両" in raw_rk_clean
+                            else 1
+                        )
+                        side, _, r_short, _ = _parse_jsa_rank(raw_rk_clean, inferred_div)
+                        rk_short_disp = f"{'東' if side == 'east' else '西'}{r_short}"
                     conn.execute(
                         """
                         INSERT INTO basho_kaimei (basho_id, sort_order, rank_jp, sumodb_id, rikishi_id, new_shikona, kana, old_shikona)
@@ -706,17 +926,7 @@ def update_banzuke_from_jsa(
                         (basho_id, idx, rk_short_disp, sdb_id, rid, new_name, kana, old_name),
                     )
                     if rid:
-                        conn.execute(
-                            """
-                            INSERT INTO rikishi_shikona_history (rikishi_id, basho_id, shikona_jp, shikona_kana, old_shikona_jp)
-                            VALUES (?, ?, ?, ?, ?)
-                            ON CONFLICT(rikishi_id, basho_id) DO UPDATE SET
-                                shikona_jp=excluded.shikona_jp,
-                                shikona_kana=COALESCE(excluded.shikona_kana, rikishi_shikona_history.shikona_kana),
-                                old_shikona_jp=COALESCE(excluded.old_shikona_jp, rikishi_shikona_history.old_shikona_jp)
-                            """,
-                            (rid, basho_id, new_name, kana, old_name),
-                        )
+                        _append_shikona_history_db(conn, rid, basho_id, old_name, new_name, kana)
                     km_count += 1
     except Exception as e:
         print(f"[CloudUpdate] Info: JSA kaimei fetch skipped ({e})", flush=True)
@@ -772,10 +982,10 @@ def update_banzuke_and_events(
     # Previous basho rank map for canonical half-rank rank_movement / rank_delta calculation
     prev_row = conn.execute("SELECT MAX(basho_id) FROM banzuke WHERE basho_id < ?", (basho_id,)).fetchone()
     prev_bid = prev_row[0] if prev_row else None
-    prev_rv: Dict[int, Tuple[int, str]] = {}
+    prev_rv: Dict[int, Tuple[int, int, str, str]] = {}
     if prev_bid:
-        for r in conn.execute("SELECT rikishi_id, rank_value, side FROM banzuke WHERE basho_id = ? AND rank_value IS NOT NULL", (prev_bid,)).fetchall():
-            prev_rv[int(r[0])] = (int(r[1]), str(r[2] or "east"))
+        for r in conn.execute("SELECT rikishi_id, division_code, rank_value, COALESCE(rank_name, ''), side FROM banzuke WHERE basho_id = ? AND rank_value IS NOT NULL", (prev_bid,)).fetchall():
+            prev_rv[int(r[0])] = (int(r[1]), int(r[2]), str(r[3] or ""), str(r[4] or "east"))
 
     # Load existing banzuke rows for this basho to preserve official pref_id/pref_name/rank_name if present
     existing_bz: Dict[int, Dict[str, Any]] = {}
@@ -798,9 +1008,11 @@ def update_banzuke_and_events(
         if p_info is None:
             mv, delta = "debut", None
         else:
-            p_rv, p_side = p_info
-            cur_slot = rv * 2 + (1 if e["side"] == "west" else 0)
-            prv_slot = p_rv * 2 + (1 if p_side == "west" else 0)
+            p_div, p_rv, p_rn, p_side = p_info
+            _, cur_norm = _rank_tier_and_norm(int(e["division_code"]), rv, str(e.get("rank_name") or ""))
+            _, prv_norm = _rank_tier_and_norm(p_div, p_rv, p_rn)
+            cur_slot = cur_norm * 2 + (1 if e["side"] == "west" else 0)
+            prv_slot = prv_norm * 2 + (1 if p_side == "west" else 0)
             delta = prv_slot - cur_slot
             mv = "up" if delta > 0 else ("down" if delta < 0 else "same")
 
@@ -838,7 +1050,7 @@ def update_banzuke_and_events(
                 is_new_highest_rank=excluded.is_new_highest_rank,
                 is_division_debut=excluded.is_division_debut,
                 is_retired_at_basho=excluded.is_retired_at_basho,
-                award_marks=excluded.award_marks,
+                award_marks=COALESCE(NULLIF(excluded.award_marks, ''), banzuke.award_marks),
                 prev_rank_jp=excluded.prev_rank_jp,
                 prev_record_raw=excluded.prev_record_raw,
                 rank_movement=excluded.rank_movement,
@@ -866,7 +1078,7 @@ def update_banzuke_and_events(
             conn.execute(
                 """
                 UPDATE rikishi SET
-                    current_rank = ?,
+                    current_rank = CASE WHEN ? = 1 THEN NULL ELSE ? END,
                     heya_id = COALESCE(?, heya_id),
                     heya_name = COALESCE(?, heya_name),
                     height_cm = COALESCE(?, height_cm),
@@ -874,11 +1086,15 @@ def update_banzuke_and_events(
                     is_retired = CASE WHEN ? = 1 THEN 1 ELSE 0 END
                 WHERE id = ?
                 """,
-                (e["full_rank_name"], new_heya_id, new_heya, e["height_cm"], e["weight_kg"], e["is_retired_at_basho"], rid),
+                (e["is_retired_at_basho"], e["full_rank_name"], new_heya_id, new_heya, e["height_cm"], e["weight_kg"], e["is_retired_at_basho"], rid),
             )
             if e["is_new_highest_rank"]:
                 clean_hr = re.sub(r"^[東西張出]+", "", e.get("rank_name") or e["full_rank_name"]).strip()
-                conn.execute("UPDATE rikishi SET highest_rank_sumodb = ? WHERE id = ?", (clean_hr or e["full_rank_name"], rid))
+                sdb_hr = _format_sumodb_highest_rank(int(e["division_code"]), clean_hr or e["full_rank_name"], rv)
+                conn.execute(
+                    "UPDATE rikishi SET highest_rank = ?, highest_rank_sumodb = ? WHERE id = ?",
+                    (clean_hr or e["full_rank_name"], sdb_hr, rid),
+                )
         if e["height_cm"] is not None or e["weight_kg"] is not None:
             conn.execute(
                 """
@@ -910,17 +1126,16 @@ def update_banzuke_and_events(
             (basho_id, km["sort_order"], km["rank_jp"], km["sumodb_id"], rid, km["new_shikona"], km["kana"], km["old_shikona"]),
         )
         if rid and km["new_shikona"]:
-            conn.execute(
-                """
-                INSERT INTO rikishi_shikona_history (rikishi_id, basho_id, shikona_jp, shikona_kana, old_shikona_jp)
-                VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT(rikishi_id, basho_id) DO UPDATE SET
-                    shikona_jp=excluded.shikona_jp, shikona_kana=COALESCE(excluded.shikona_kana, rikishi_shikona_history.shikona_kana),
-                    old_shikona_jp=COALESCE(excluded.old_shikona_jp, rikishi_shikona_history.old_shikona_jp)
-                """,
-                (rid, basho_id, km["new_shikona"], km["kana"], km["old_shikona"]),
-            )
+            _append_shikona_history_db(conn, rid, basho_id, km["old_shikona"], km["new_shikona"], km["kana"])
             if is_latest_basho:
+                ex_r = conn.execute("SELECT shikona FROM rikishi WHERE id = ?", (rid,)).fetchone()
+                ex_sh = str(ex_r[0] or "").strip() if ex_r else ""
+                ex_parts = re.split(r"[\s\u3000]+", ex_sh, maxsplit=1)
+                km_base = _base_shikona(km["new_shikona"])
+                final_sh = (
+                    ex_sh if (ex_parts and _norm_shikona_glyphs(ex_parts[0]) == _norm_shikona_glyphs(km_base))
+                    else (f"{km_base} {ex_parts[1].strip()}" if len(ex_parts) == 2 and ex_parts[1].strip() else km["new_shikona"])
+                )
                 conn.execute(
                     """
                     UPDATE rikishi SET
@@ -929,11 +1144,11 @@ def update_banzuke_and_events(
                         shikona_kana = COALESCE(?, shikona_kana)
                     WHERE id = ?
                     """,
-                    (km["new_shikona"], normalize_search_text(km["new_shikona"]), km["kana"], rid),
+                    (final_sh, normalize_search_text(final_sh), km["kana"], rid),
                 )
                 conn.execute(
                     "UPDATE banzuke SET shikona = ? WHERE basho_id = ? AND rikishi_id = ?",
-                    (km["new_shikona"], basho_id, rid),
+                    (final_sh, basho_id, rid),
                 )
 
     if parsed["shindeshi"]:
@@ -960,7 +1175,7 @@ def update_banzuke_and_events(
         rid = sdb_to_rid.get(it["sumodb_id"]) if it["sumodb_id"] else None
         if rid:
             touched_rids.add(rid)
-            conn.execute("UPDATE rikishi SET is_retired = 1, intai_basho = COALESCE(intai_basho, ?) WHERE id = ?", (basho_id, rid))
+            conn.execute("UPDATE rikishi SET is_retired = 1, current_rank = NULL, intai_basho = COALESCE(intai_basho, ?) WHERE id = ?", (basho_id, rid))
         conn.execute(
             """
             INSERT INTO basho_intai (basho_id, sort_order, rank_jp, sumodb_id, rikishi_id, shikona, kana, heya_name, shusshin, birth_date_raw, birth_date, highest_rank)
@@ -1094,7 +1309,12 @@ def update_torikumi_days(
                 yt_m = re.search(r"href=['\"]([^'\"]*youtube\.com/embed/[^'\"]*)['\"]", tds[2][1], re.I)
                 yt_url = yt_m.group(1) if yt_m else None
                 kim_raw = strip_tags(re.sub(r"<a\b[^>]*>.*?</a>", "", tds[2][1], flags=re.S | re.I)) or None
-                kim_txt = {"浴せ倒し": "浴びせ倒し", "たすき反り": "襷反り"}.get(kim_raw, kim_raw) if kim_raw else None
+                kim_txt = {
+                    "浴せ倒し": "浴びせ倒し",
+                    "たすき反り": "襷反り",
+                    "ずぶねり": "頭捻り",
+                    "つかみ投げ": "掴み投げ",
+                }.get(kim_raw, kim_raw) if kim_raw else None
                 kim_id = kim_name_to_id.get(kim_txt) if kim_txt else None
 
                 bout_order += 1
@@ -1159,8 +1379,10 @@ def update_torikumi_days(
 def _fetch_jsa_champions_and_sansho_for_basho(
     conn: sqlite3.Connection,
     bid: str,
-) -> Tuple[int, int]:
-    """Check JSA official (/ResultData/champions/ -> /ResultRikishiDataDaicho/champions/) first."""
+) -> Tuple[int, int, Set[int]]:
+    """Check JSA official (/ResultData/champions/ -> /ResultRikishiDataDaicho/champions/) first.
+    Returns (yusho_count, sansho_count, fetched_yusho_divisions).
+    """
     y_cnt, s_cnt = 0, 0
     html = ""
     try:
@@ -1171,18 +1393,23 @@ def _fetch_jsa_champions_and_sansho_for_basho(
             html = live_html
         else:
             yr, mo = bid[:4], str(int(bid[4:6]))
-            html = http_post_form_text(
+            daicho_html = http_post_form_text(
                 f"{JSA_BASE}/ResultRikishiDataDaicho/champions/",
                 {"year": yr, "basho_month": mo, "contents": "champions"},
                 timeout=12,
                 retries=2,
+                referer=f"{JSA_BASE}/ResultRikishiDataDaicho/search/",
             )
+            m_d2 = re.search(r"<p[^>]*class=['\"]mdDate['\"][^>]*>(.*?)</p>", daicho_html, re.S | re.I)
+            d2_bid = parse_jp_basho(strip_tags(m_d2.group(1))) if m_d2 else None
+            if d2_bid == bid:
+                html = daicho_html
     except Exception as e:
         print(f"[CloudUpdate] Warning: JSA champions fetch skipped for {bid}: {e}", flush=True)
-        return 0, 0
+        return 0, 0, set()
 
     if not html or "決定次第、掲載致します" in html:
-        return 0, 0
+        return 0, 0, set()
 
     div_name_map = {
         "幕内優勝": 1, "十両優勝": 2, "幕下優勝": 3,
@@ -1215,6 +1442,7 @@ def _fetch_jsa_champions_and_sansho_for_basho(
 
     yusho_rows = []
     sansho_rows = []
+    placeholder_tokens = ("該当者", "決定次第", "なし", "無し", "-", "—", "－")
     for m in re.finditer(
         r'<h3[^>]*class=["\'][^"\']*mdTtl6[^"\']*["\'][^>]*>(.*?)</h3>\s*<table[^>]*class=["\'][^"\']*mdTable3[^"\']*["\'][^>]*>(.*?)</table>',
         html,
@@ -1222,26 +1450,27 @@ def _fetch_jsa_champions_and_sansho_for_basho(
     ):
         aw_name = strip_tags(m.group(1))
         tbl = m.group(2)
-        m_th = re.search(r"<th[^>]*>(.*?)</th>", tbl, re.S | re.I)
-        if not m_th:
-            continue
-        th_html = m_th.group(1)
-        m_prof = re.search(r'href=["\']/ResultRikishiData/profile/(\d+)/?["\'][^>]*>(.*?)</a>', th_html, re.S | re.I)
-        nsk_id = int(m_prof.group(1)) if m_prof else None
-        shikona = strip_tags(m_prof.group(2)) if m_prof else strip_tags(th_html).split("（")[0].strip()
-        if not shikona:
-            continue
-        th_txt = strip_tags(th_html)
-        m_rec = re.search(r"[（(]([^）)]*勝[^）)]*)[）)]", th_txt)
-        rec_raw = clean_text(m_rec.group(1)) if m_rec else None
-        if aw_name in sansho_set:
-            sansho_rows.append((aw_name, nsk_id, shikona, rec_raw))
-        elif aw_name in div_name_map:
-            yusho_rows.append((div_name_map[aw_name], nsk_id, shikona, rec_raw))
+        for m_th in re.finditer(r"<th[^>]*>(.*?)</th>", tbl, re.S | re.I):
+            th_html = m_th.group(1)
+            m_prof = re.search(r'href=["\']/ResultRikishiData/profile/(\d+)/?["\'][^>]*>(.*?)</a>', th_html, re.S | re.I)
+            nsk_id = int(m_prof.group(1)) if m_prof else None
+            shikona = strip_tags(m_prof.group(2)) if m_prof else strip_tags(th_html).split("（")[0].split("(")[0].strip()
+            if not shikona or any(pt in shikona for pt in placeholder_tokens):
+                continue
+            th_txt = strip_tags(th_html)
+            m_rec = re.search(r"[（(]([^）)]*勝[^）)]*)[）)]", th_txt)
+            rec_raw = clean_text(m_rec.group(1)) if m_rec else None
+            if aw_name in sansho_set:
+                sansho_rows.append((aw_name, nsk_id, shikona, rec_raw))
+            elif aw_name in div_name_map:
+                yusho_rows.append((div_name_map[aw_name], nsk_id, shikona, rec_raw))
 
+    fetched_yusho_divs: Set[int] = set()
     if yusho_rows:
-        conn.execute("DELETE FROM all_time_yusho WHERE basho_id = ?", (bid,))
         div_ord: Dict[int, int] = {}
+        for div_c in {r[0] for r in yusho_rows}:
+            conn.execute("DELETE FROM all_time_yusho WHERE basho_id = ? AND division_code = ?", (bid, div_c))
+            fetched_yusho_divs.add(div_c)
         for div_c, nsk_id, shikona, rec_raw in yusho_rows:
             div_ord[div_c] = div_ord.get(div_c, 0) + 1
             info = nsk_map.get(nsk_id) if nsk_id else None
@@ -1271,6 +1500,17 @@ def _fetch_jsa_champions_and_sansho_for_basho(
                 """,
                 (bid, era_label, div_c, DIVISION_CODE_TO_NAME[div_c], div_ord[div_c], sdb_id, rid, rank_jp, disp_sh, cnt_note, rec_raw, has_po),
             )
+            if rid is not None:
+                cur_aw = conn.execute(
+                    "SELECT award_marks FROM banzuke WHERE basho_id = ? AND rikishi_id = ?",
+                    (bid, rid),
+                ).fetchone()
+                ex = str(cur_aw[0] or "") if cur_aw else ""
+                suffix = "".join(c for c in "技殊敢" if c in ex)
+                conn.execute(
+                    "UPDATE banzuke SET award_marks = ? WHERE basho_id = ? AND rikishi_id = ?",
+                    ("優" + suffix, bid, rid),
+                )
             y_cnt += 1
 
     if sansho_rows:
@@ -1321,8 +1561,8 @@ def _fetch_jsa_champions_and_sansho_for_basho(
             )
 
     if y_cnt or s_cnt:
-        print(f"[CloudUpdate] JSA Official Champions/Sansho {bid}: yusho={y_cnt}, sansho={s_cnt}", flush=True)
-    return y_cnt, s_cnt
+        print(f"[CloudUpdate] JSA Official Champions/Sansho {bid}: yusho={y_cnt} (divs={len(fetched_yusho_divs)}), sansho={s_cnt}", flush=True)
+    return y_cnt, s_cnt, fetched_yusho_divs
 
 
 def update_yusho_and_sansho_for_basho(
@@ -1334,12 +1574,14 @@ def update_yusho_and_sansho_for_basho(
     y_count = 0
     s_count = 0
     jsa_yusho_done: Set[str] = set()
+    jsa_yusho_divs_by_bid: Dict[str, Set[int]] = {}
     jsa_sansho_done: Set[str] = set()
     for bid in sorted(target_basho_ids):
-        jy, js = _fetch_jsa_champions_and_sansho_for_basho(conn, bid)
+        jy, js, jdivs = _fetch_jsa_champions_and_sansho_for_basho(conn, bid)
         y_count += jy
         s_count += js
-        if jy > 0:
+        jsa_yusho_divs_by_bid[bid] = jdivs
+        if len(jdivs) >= 6:
             jsa_yusho_done.add(bid)
         if js > 0:
             jsa_sansho_done.add(bid)
@@ -1362,7 +1604,7 @@ def update_yusho_and_sansho_for_basho(
                 if bid in jsa_yusho_done:
                     continue
                 blabel = strip_tags(tds[0][1])
-                conn.execute("DELETE FROM all_time_yusho WHERE basho_id = ?", (bid,))
+                done_divs = jsa_yusho_divs_by_bid.get(bid, set())
                 expanded: List[Tuple[str, str]] = []
                 for attrs, body, cs in tds[1:]:
                     expanded.append((attrs, body))
@@ -1372,21 +1614,22 @@ def update_yusho_and_sansho_for_basho(
                     cw, cr = div_idx * 2, div_idx * 2 + 1
                     if cw >= len(expanded):
                         break
+                    div_code = div_idx + 1
+                    if div_code in done_divs:
+                        continue
                     win_html = expanded[cw][1]
                     rec_html = expanded[cr][1] if cr < len(expanded) else ""
                     if not strip_tags(win_html):
                         continue
-                    div_code = div_idx + 1
                     div_name = DIVISION_CODE_TO_NAME[div_code]
                     rec_txt = strip_tags(rec_html) or None
                     has_po = 1 if "d=16" in rec_html else 0
                     parts = re.split(r"<br\s*/?>", win_html, flags=re.I)
-                    sort_order = 0
+                    parsed_div_winners = []
                     for part in parts:
                         pt = strip_tags(part)
                         if not pt or pt == "該当者無し":
                             continue
-                        sort_order += 1
                         sdb_id, link_txt, _ = _extract_rikishi_link(part)
                         rid = sdb_to_rid.get(sdb_id) if sdb_id else None
                         cnt_m = re.search(r"\(([^)]+)\)\s*$", pt)
@@ -1394,6 +1637,11 @@ def update_yusho_and_sansho_for_basho(
                         toks = link_txt.split(" ", 1)
                         rank_jp = toks[0] if len(toks) == 2 else None
                         shikona = toks[1] if len(toks) == 2 else link_txt
+                        parsed_div_winners.append((sdb_id, rid, rank_jp, shikona, cnt_note))
+                    if not parsed_div_winners:
+                        continue
+                    conn.execute("DELETE FROM all_time_yusho WHERE basho_id = ? AND division_code = ?", (bid, div_code))
+                    for sort_order, (sdb_id, rid, rank_jp, shikona, cnt_note) in enumerate(parsed_div_winners, 1):
                         conn.execute(
                             """
                             INSERT INTO all_time_yusho (
@@ -1410,6 +1658,17 @@ def update_yusho_and_sansho_for_basho(
                             """,
                             (bid, blabel, div_code, div_name, sort_order, sdb_id, rid, rank_jp, shikona, cnt_note, rec_txt, has_po),
                         )
+                        if rid is not None:
+                            cur_aw = conn.execute(
+                                "SELECT award_marks FROM banzuke WHERE basho_id = ? AND rikishi_id = ?",
+                                (bid, rid),
+                            ).fetchone()
+                            ex = str(cur_aw[0] or "") if cur_aw else ""
+                            suffix = "".join(c for c in "技殊敢" if c in ex)
+                            conn.execute(
+                                "UPDATE banzuke SET award_marks = ? WHERE basho_id = ? AND rikishi_id = ?",
+                                ("優" + suffix, bid, rid),
+                            )
                         y_count += 1
       except Exception as e:
         print(f"[CloudUpdate] Warning: Yusho fetch skipped: {e}", flush=True)
@@ -1469,12 +1728,355 @@ def update_yusho_and_sansho_for_basho(
                             """,
                             (bid, blabel, award_name, sort_order, sdb_id, rid, rank_jp, shikona, cnt_note, pt),
                         )
+                        if rid is not None:
+                            ch = {"技能賞": "技", "殊勲賞": "殊", "敢闘賞": "敢"}.get(award_name, "")
+                            if ch:
+                                cur_aw = conn.execute(
+                                    "SELECT award_marks FROM banzuke WHERE basho_id = ? AND rikishi_id = ?",
+                                    (bid, rid),
+                                ).fetchone()
+                                ex = str(cur_aw[0] or "") if cur_aw else ""
+                                prefix = "".join(c for c in ex if c in "優同準")
+                                suffix = "".join(c for c in "技殊敢" if c == ch or c in ex)
+                                conn.execute(
+                                    "UPDATE banzuke SET award_marks = ? WHERE basho_id = ? AND rikishi_id = ?",
+                                    (prefix + suffix, bid, rid),
+                                )
                         s_count += 1
       except Exception as e:
         print(f"[CloudUpdate] Warning: Sansho fetch skipped: {e}", flush=True)
 
     print(f"[CloudUpdate] Yusho={y_count}, Sansho={s_count}", flush=True)
     return y_count, s_count
+
+
+def _reconcile_basho_derived_fields(conn: sqlite3.Connection, basho_id: str) -> Set[int]:
+    """Ensure kaimei history, highest_rank/highest_rank_sumodb, promo milestones, and heya roster stay in sync."""
+    reconciled_rids: Set[int] = set()
+    b_row = conn.execute("SELECT name_jp FROM basho WHERE basho_id = ?", (basho_id,)).fetchone()
+    promo_label = str(b_row[0]).strip() if (b_row and b_row[0]) else f"{basho_id[:4]}年{int(basho_id[4:6])}月場所"
+    max_bid_row = conn.execute("SELECT MAX(basho_id) FROM banzuke").fetchone()
+    max_bid = str(max_bid_row[0] or "") if max_bid_row else ""
+    is_latest = (not max_bid) or (basho_id >= max_bid)
+
+    for km in conn.execute(
+        "SELECT rikishi_id, old_shikona, new_shikona, kana FROM basho_kaimei WHERE basho_id = ? AND rikishi_id IS NOT NULL ORDER BY sort_order ASC",
+        (basho_id,),
+    ).fetchall():
+        rid = int(km[0])
+        later_km = conn.execute(
+            "SELECT old_shikona, new_shikona FROM basho_kaimei WHERE rikishi_id = ? AND basho_id > ? ORDER BY basho_id DESC, sort_order DESC LIMIT 1",
+            (rid, basho_id),
+        ).fetchone()
+        if later_km is not None:
+            later_old = _base_shikona(later_km[0])
+            later_new = _base_shikona(later_km[1])
+            cur_h_row = conn.execute("SELECT shikona_history FROM rikishi WHERE id = ?", (rid,)).fetchone()
+            h_toks = [_base_shikona(t) for t in str(cur_h_row[0] or "").split("→") if _base_shikona(t)] if cur_h_row else []
+            last_h = h_toks[-1] if h_toks else ""
+            prev_h = h_toks[-2] if len(h_toks) >= 2 else ""
+            later_applied = (
+                _norm_shikona_glyphs(last_h) == _norm_shikona_glyphs(later_new)
+                and (not later_old or _norm_shikona_glyphs(prev_h) == _norm_shikona_glyphs(later_old))
+            )
+            old_b = _base_shikona(km[1])
+            if later_applied or (h_toks and (not old_b or _norm_shikona_glyphs(last_h) != _norm_shikona_glyphs(old_b))):
+                continue
+        _append_shikona_history_db(conn, rid, basho_id, km[1], km[2], km[3])
+        reconciled_rids.add(rid)
+
+    bz_rows = conn.execute(
+        """
+        SELECT b.rikishi_id, b.division_code, b.rank_value, COALESCE(b.rank_name, ''),
+               COALESCE(b.full_rank_name, ''), COALESCE(b.side, 'east'),
+               COALESCE(b.shikona, ''), b.shikona_kana, COALESCE(b.is_division_debut, 0),
+               r.highest_rank, r.highest_rank_sumodb, r.nsk_id, r.heya_id,
+               r.shin_juryo_raw, r.shin_nyumaku_raw, r.shin_sanyaku_raw,
+               r.ozeki_promo_raw, r.yokozuna_promo_raw
+        FROM banzuke b
+        JOIN rikishi r ON r.id = b.rikishi_id
+        WHERE b.basho_id = ? AND b.division_code BETWEEN 1 AND 6
+        """,
+        (basho_id,),
+    ).fetchall()
+
+    for r in bz_rows:
+        rid, div_c, rv, rname, full_rn, side, sh, kana, is_deb = (
+            int(r[0]), int(r[1]), r[2], str(r[3] or ""), str(r[4] or ""),
+            str(r[5] or "east"), str(r[6] or ""), r[7], int(r[8] or 0)
+        )
+        cur_hr, cur_hr_sdb = r[9], r[10]
+        if rname and "付出" not in rname:
+            clean_rn = re.sub(r"^[東西張出]+", "", clean_text(rname)).strip()
+            cur_t, cur_n = _rank_tier_and_norm(div_c, rv, clean_rn)
+            if cur_t <= 10 and cur_n < 99999:
+                off_t, off_n = _parse_rank_str_tier_norm(cur_hr)
+                sdb_t, sdb_n = _parse_rank_str_tier_norm(cur_hr_sdb)
+                up_off = (cur_t, cur_n) < (off_t, off_n)
+                up_sdb = bool(cur_hr_sdb) and ((cur_t, cur_n) < (sdb_t, sdb_n))
+                if up_off or up_sdb:
+                    new_off = clean_rn if up_off else cur_hr
+                    new_sdb = _format_sumodb_highest_rank(div_c, clean_rn, rv) if up_sdb else cur_hr_sdb
+                    conn.execute(
+                        "UPDATE rikishi SET highest_rank = ?, highest_rank_sumodb = ? WHERE id = ?",
+                        (new_off, new_sdb, rid),
+                    )
+                    reconciled_rids.add(rid)
+                if is_deb == 1 and cur_t <= 6:
+                    promo_col_map = {
+                        6: ("shin_juryo_raw", r[13]),
+                        5: ("shin_nyumaku_raw", r[14]),
+                        4: ("shin_sanyaku_raw", r[15]),
+                        3: ("shin_sanyaku_raw", r[15]),
+                        2: ("ozeki_promo_raw", r[16]),
+                        1: ("yokozuna_promo_raw", r[17]),
+                    }
+                    col_name, existing_val = promo_col_map.get(cur_t, (None, None))
+                    if col_name and not (existing_val and str(existing_val).strip()):
+                        conn.execute(
+                            f"UPDATE rikishi SET {col_name} = ? WHERE id = ? AND ({col_name} IS NULL OR {col_name} = '')",
+                            (promo_label, rid),
+                        )
+                        reconciled_rids.add(rid)
+
+    if is_latest and len(bz_rows) >= 400:
+        now_ts = now_iso()
+        for r in bz_rows:
+            div_c, rv, rname, full_rn, side, sh, kana = int(r[1]), r[2], str(r[3] or ""), str(r[4] or ""), str(r[5] or "east"), str(r[6] or ""), r[7]
+            nsk_id, heya_id = r[11], r[12]
+            if nsk_id is None or heya_id is None:
+                continue
+            div_name = DIVISION_CODE_TO_NAME.get(div_c, "幕内")
+            side_code = 2 if side == "west" else 1
+            _, norm_rv = _rank_tier_and_norm(div_c, rv, rname)
+            sort_ord = norm_rv * 2 + (side_code - 1)
+            rank_disp = full_rn or f"{'西' if side_code == 2 else '東'}{rname}"
+            base_sh = _base_shikona(sh) or sh.strip()
+            ex = conn.execute("SELECT heya_id FROM heya_rikishi_roster WHERE nsk_id = ? LIMIT 1", (int(nsk_id),)).fetchone()
+            if ex and int(ex[0]) != int(heya_id):
+                conn.execute("DELETE FROM heya_rikishi_roster WHERE nsk_id = ?", (int(nsk_id),))
+            conn.execute(
+                """
+                INSERT INTO heya_rikishi_roster (
+                    heya_id, nsk_id, division, division_code, side_code,
+                    rank_name, shikona, shikona_kana, profile_url, hoshitori_url, sort_order, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
+                ON CONFLICT(heya_id, nsk_id) DO UPDATE SET
+                    division=excluded.division,
+                    division_code=excluded.division_code,
+                    side_code=excluded.side_code,
+                    rank_name=excluded.rank_name,
+                    shikona=excluded.shikona,
+                    shikona_kana=COALESCE(excluded.shikona_kana, heya_rikishi_roster.shikona_kana),
+                    sort_order=excluded.sort_order,
+                    updated_at=excluded.updated_at
+                """,
+                (int(heya_id), int(nsk_id), div_name, div_c, side_code, rank_disp, base_sh, kana, f"/ResultRikishiData/profile/{int(nsk_id)}/", sort_ord, now_ts),
+            )
+        conn.execute(
+            "DELETE FROM heya_rikishi_roster WHERE nsk_id IN (SELECT nsk_id FROM rikishi WHERE nsk_id IS NOT NULL AND is_retired = 1)"
+        )
+
+    return reconciled_rids
+
+
+def _recompute_banzuke_and_rikishi_aggregates(conn: sqlite3.Connection, basho_id: str) -> Set[int]:
+    """Recompute banzuke W/L/hoshi from torikumi (when ahead of SumoDB Banzuke) and refresh rikishi career/makuuchi/award counters."""
+    # 1. Backfill banzuke W/L/hoshi from torikumi whenever torikumi has more decided bouts than banzuke
+    t_rows = conn.execute(
+        """
+        SELECT day, east_rikishi_id, west_rikishi_id, winner_side, is_fusensho,
+               east_rank, west_rank, division_code, kimarite_name
+        FROM torikumi
+        WHERE basho_id = ? AND is_playoff = 0
+        ORDER BY day ASC, bout_order ASC
+        """,
+        (basho_id,),
+    ).fetchall()
+    if t_rows:
+        per_rik: Dict[int, Dict[int, str]] = {}
+        wl_counts: Dict[int, List[int]] = {}  # rid -> [wins, losses, draws]
+        decided_days_by_div: Dict[int, Set[int]] = {}
+        undecided_on_day_by_rik: Dict[int, Set[int]] = {}
+        undecided_day15_divs: Set[int] = set()
+        for tr in t_rows:
+            day, e_rid, w_rid, ws, fusen, e_rk, w_rk, div_c, kim = (
+                int(tr[0]), int(tr[1]), int(tr[2]), str(tr[3] or "none"),
+                int(tr[4] or 0), str(tr[5] or ""), str(tr[6] or ""), int(tr[7] or 1), str(tr[8] or "")
+            )
+            is_f = fusen == 1 or kim.strip() == "不戦"
+            if ws == "east":
+                is_kb = (div_c == 1 and not is_f and "横" in w_rk and "前" in e_rk and not any(x in e_rk for x in ("横", "大", "関", "小", "相撲")))
+                e_ch = "★" if is_kb else ("□" if is_f else "○")
+                w_ch = "■" if is_f else "●"
+                wl_counts.setdefault(e_rid, [0, 0, 0])[0] += 1
+                wl_counts.setdefault(w_rid, [0, 0, 0])[1] += 1
+            elif ws == "west":
+                is_kb = (div_c == 1 and not is_f and "横" in e_rk and "前" in w_rk and not any(x in w_rk for x in ("横", "大", "関", "小", "相撲")))
+                w_ch = "★" if is_kb else ("□" if is_f else "○")
+                e_ch = "■" if is_f else "●"
+                wl_counts.setdefault(w_rid, [0, 0, 0])[0] += 1
+                wl_counts.setdefault(e_rid, [0, 0, 0])[1] += 1
+            elif is_f:
+                e_ch, w_ch = "■", "■"
+                wl_counts.setdefault(e_rid, [0, 0, 0])[1] += 1
+                wl_counts.setdefault(w_rid, [0, 0, 0])[1] += 1
+            elif ws == "draw":
+                e_ch, w_ch = "△", "△"
+                wl_counts.setdefault(e_rid, [0, 0, 0])[2] += 1
+                wl_counts.setdefault(w_rid, [0, 0, 0])[2] += 1
+            else:
+                undecided_on_day_by_rik.setdefault(e_rid, set()).add(day)
+                undecided_on_day_by_rik.setdefault(w_rid, set()).add(day)
+                if day == 15:
+                    undecided_day15_divs.add(div_c)
+                continue
+            decided_days_by_div.setdefault(div_c, set()).add(day)
+            per_rik.setdefault(e_rid, {})[day] = e_ch
+            per_rik.setdefault(w_rid, {})[day] = w_ch
+
+        for rid, day_map in per_rik.items():
+            bz = conn.execute(
+                "SELECT wins, losses, absences, hoshi_str, record_raw, division_code, is_retired_at_basho FROM banzuke WHERE basho_id = ? AND rikishi_id = ?",
+                (basho_id, rid),
+            ).fetchone()
+            if not bz:
+                continue
+            cur_dec = int(bz[0] or 0) + int(bz[1] or 0)
+            cur_abs = int(bz[2] or 0)
+            cur_hoshi = str(bz[3] or "")
+            cur_rec = str(bz[4] or "")
+            div_c = int(bz[5] or 1)
+            is_ret_at_b = int(bz[6] or 0) == 1
+            w_cnt, l_cnt, d_cnt = wl_counts.get(rid, [0, 0, 0])
+            new_dec = w_cnt + l_cnt
+
+            div_days = decided_days_by_div.get(div_c, set())
+            target_day = max(div_days) if div_days else max(day_map.keys())
+            rik_undec = undecided_on_day_by_rik.get(rid, set())
+            eff_day = target_day - 1 if (target_day in rik_undec and target_day not in day_map) else target_day
+            eff_day = max(eff_day, max(day_map.keys()))
+            contiguous = all(d in div_days for d in range(1, eff_day + 1))
+            abs_cnt = cur_abs
+            if div_c in (1, 2):
+                hoshi = "".join(day_map.get(d, "-") for d in range(1, eff_day + 1))
+                if contiguous:
+                    abs_cnt = max(0, eff_day - new_dec - d_cnt)
+            else:
+                hoshi = "".join(day_map.get(d, "-") for d in range(1, eff_day + 1))
+                if eff_day == 15 and div_c not in undecided_day15_divs and contiguous:
+                    abs_cnt = max(0, 7 - new_dec - d_cnt)
+
+            has_rich_suffix = any(ch in cur_rec for ch in "優同準殊敢技引分")
+            should_update = (new_dec > cur_dec) or (
+                new_dec == cur_dec
+                and not is_ret_at_b
+                and not has_rich_suffix
+                and (abs_cnt > cur_abs or (contiguous and len(hoshi) > len(cur_hoshi)))
+            )
+            if should_update:
+                rec_raw = f"{w_cnt}勝{l_cnt}敗{f'{abs_cnt}休' if abs_cnt > 0 else ''}"
+                conn.execute(
+                    "UPDATE banzuke SET wins = ?, losses = ?, absences = ?, hoshi_str = ?, record_raw = ? WHERE basho_id = ? AND rikishi_id = ?",
+                    (w_cnt, l_cnt, abs_cnt, hoshi, rec_raw, basho_id, rid),
+                )
+
+    # 2. Recompute rikishi career/makuuchi/yusho/sansho/kinboshi counters for everyone touched in basho_id
+    rids: Set[int] = set()
+    for sql in (
+        "SELECT DISTINCT rikishi_id FROM banzuke WHERE basho_id = ?",
+        "SELECT DISTINCT rikishi_id FROM all_time_yusho WHERE basho_id = ? AND rikishi_id IS NOT NULL",
+        "SELECT DISTINCT rikishi_id FROM all_time_sansho WHERE basho_id = ? AND rikishi_id IS NOT NULL",
+    ):
+        for r in conn.execute(sql, (basho_id,)).fetchall():
+            rids.add(int(r[0]))
+    if not rids:
+        return rids
+
+    rid_list = sorted(rids)
+    for start in range(0, len(rid_list), 400):
+        sub = rid_list[start:start + 400]
+        ph = ",".join("?" for _ in sub)
+        for row in conn.execute(
+            f"""
+            SELECT rikishi_id,
+                   SUM(CASE WHEN division_code BETWEEN 1 AND 6 AND rank_name != '番付外' AND rank_name NOT LIKE '%前相%' AND (rank_value IS NULL OR rank_value < 1200) THEN COALESCE(wins, 0) ELSE 0 END),
+                   SUM(CASE WHEN division_code BETWEEN 1 AND 6 AND rank_name != '番付外' AND rank_name NOT LIKE '%前相%' AND (rank_value IS NULL OR rank_value < 1200) THEN COALESCE(losses, 0) ELSE 0 END),
+                   SUM(CASE WHEN division_code BETWEEN 1 AND 6 AND rank_name != '番付外' AND rank_name NOT LIKE '%前相%' AND (rank_value IS NULL OR rank_value < 1200) THEN COALESCE(absences, 0) ELSE 0 END),
+                   SUM(CASE WHEN division_code != 8 AND rank_name != '番付外' AND (rank_value IS NULL OR rank_value < 1200) AND (wins IS NOT NULL OR losses IS NOT NULL OR absences IS NOT NULL OR division_code = 7) THEN 1 ELSE 0 END),
+                   SUM(CASE WHEN division_code = 1 AND rank_name != '番付外' AND (rank_value IS NULL OR rank_value < 1200) THEN COALESCE(wins, 0) ELSE 0 END),
+                   SUM(CASE WHEN division_code = 1 AND rank_name != '番付外' AND (rank_value IS NULL OR rank_value < 1200) THEN COALESCE(losses, 0) ELSE 0 END),
+                   SUM(CASE WHEN division_code = 1 AND rank_name != '番付外' AND (rank_value IS NULL OR rank_value < 1200) THEN COALESCE(absences, 0) ELSE 0 END),
+                   SUM(CASE WHEN division_code = 1 AND rank_name != '番付外' AND (rank_value IS NULL OR rank_value < 1200) AND (wins IS NOT NULL OR losses IS NOT NULL OR absences IS NOT NULL) THEN 1 ELSE 0 END),
+                   SUM(CASE WHEN division_code = 1 AND (award_marks LIKE '%準%' OR award_marks LIKE '%同%') THEN 1 ELSE 0 END),
+                   MAX(CASE WHEN division_code BETWEEN 1 AND 6 AND rank_name != '番付外' AND rank_name NOT LIKE '%前相%' AND (rank_value IS NULL OR rank_value < 1200) AND (wins IS NOT NULL OR losses IS NOT NULL) THEN 1 ELSE 0 END)
+            FROM banzuke
+            WHERE rikishi_id IN ({ph})
+            GROUP BY rikishi_id
+            """,
+            tuple(sub),
+        ).fetchall():
+            if int(row[10] or 0) != 1:
+                continue
+            rid, cw, cl, ca, cb, mw, ml, ma, mb, jun_y = [int(row[i] or 0) for i in range(10)]
+            c_raw = f"{cw}勝{cl}敗{f'{ca}休' if ca > 0 else ''}({cb}場所)"
+            m_raw = f"{mw}勝{ml}敗{f'{ma}休' if ma > 0 else ''}({mb}場所)"
+            conn.execute(
+                """
+                UPDATE rikishi SET
+                    career_wins = ?, career_losses = ?, career_absences = ?, career_basho_count = ?,
+                    career_record_raw = ?,
+                    makuuchi_wins = CASE WHEN ? > 0 THEN ? ELSE makuuchi_wins END,
+                    makuuchi_losses = CASE WHEN ? > 0 THEN ? ELSE makuuchi_losses END,
+                    makuuchi_absences = CASE WHEN ? > 0 THEN ? ELSE makuuchi_absences END,
+                    makuuchi_basho_count = CASE WHEN ? > 0 THEN ? ELSE makuuchi_basho_count END,
+                    makuuchi_record_raw = CASE WHEN ? > 0 THEN ? ELSE makuuchi_record_raw END,
+                    jun_yusho_makuuchi = MAX(COALESCE(jun_yusho_makuuchi, 0), ?)
+                WHERE id = ? AND (debut_basho IS NULL OR debut_basho >= '195801')
+                """,
+                (cw, cl, ca, cb, c_raw, mb, mw, mb, ml, mb, ma, mb, mb, mb, m_raw, jun_y, rid),
+            )
+        conn.execute(
+            f"""
+            UPDATE rikishi SET
+                yusho_makuuchi = MAX(COALESCE(yusho_makuuchi, 0), (SELECT COUNT(*) FROM all_time_yusho y WHERE y.rikishi_id = rikishi.id AND y.division_code = 1)),
+                yusho_juryo = MAX(COALESCE(yusho_juryo, 0), (SELECT COUNT(*) FROM all_time_yusho y WHERE y.rikishi_id = rikishi.id AND y.division_code = 2)),
+                yusho_makushita = MAX(COALESCE(yusho_makushita, 0), (SELECT COUNT(*) FROM all_time_yusho y WHERE y.rikishi_id = rikishi.id AND y.division_code = 3)),
+                yusho_sandanme = MAX(COALESCE(yusho_sandanme, 0), (SELECT COUNT(*) FROM all_time_yusho y WHERE y.rikishi_id = rikishi.id AND y.division_code = 4)),
+                yusho_jonidan = MAX(COALESCE(yusho_jonidan, 0), (SELECT COUNT(*) FROM all_time_yusho y WHERE y.rikishi_id = rikishi.id AND y.division_code = 5)),
+                yusho_jonokuchi = MAX(COALESCE(yusho_jonokuchi, 0), (SELECT COUNT(*) FROM all_time_yusho y WHERE y.rikishi_id = rikishi.id AND y.division_code = 6)),
+                shukun_count = MAX(COALESCE(shukun_count, 0), (SELECT COUNT(*) FROM all_time_sansho s WHERE s.rikishi_id = rikishi.id AND s.award_name LIKE '%殊勲%')),
+                kanto_count = MAX(COALESCE(kanto_count, 0), (SELECT COUNT(*) FROM all_time_sansho s WHERE s.rikishi_id = rikishi.id AND s.award_name LIKE '%敢闘%')),
+                gino_count = MAX(COALESCE(gino_count, 0), (SELECT COUNT(*) FROM all_time_sansho s WHERE s.rikishi_id = rikishi.id AND s.award_name LIKE '%技能%'))
+            WHERE id IN ({ph})
+            """,
+            tuple(sub),
+        )
+
+    for (k_rid,) in conn.execute(
+        """
+        SELECT DISTINCT t.winner_rikishi_id
+        FROM torikumi t
+        WHERE t.basho_id = ? AND t.division_code = 1 AND t.is_playoff = 0 AND t.is_fusensho = 0
+          AND t.winner_rikishi_id IS NOT NULL
+          AND ((t.winner_rikishi_id = t.east_rikishi_id AND t.west_rank LIKE '%横%' AND t.east_rank NOT LIKE '%横%' AND t.east_rank NOT LIKE '%大関%' AND t.east_rank NOT LIKE '%関脇%' AND t.east_rank NOT LIKE '%小結%')
+            OR (t.winner_rikishi_id = t.west_rikishi_id AND t.east_rank LIKE '%横%' AND t.west_rank NOT LIKE '%横%' AND t.west_rank NOT LIKE '%大関%' AND t.west_rank NOT LIKE '%関脇%' AND t.west_rank NOT LIKE '%小結%'))
+        """,
+        (basho_id,),
+    ).fetchall():
+        conn.execute(
+            """
+            UPDATE rikishi SET kinboshi_count = MAX(COALESCE(kinboshi_count, 0), (
+                SELECT COUNT(*) FROM torikumi t
+                WHERE t.division_code = 1 AND t.is_playoff = 0 AND t.is_fusensho = 0
+                  AND t.winner_rikishi_id = ?
+                  AND ((t.east_rikishi_id = ? AND t.west_rank LIKE '%横%' AND t.east_rank NOT LIKE '%横%' AND t.east_rank NOT LIKE '%大関%' AND t.east_rank NOT LIKE '%関脇%' AND t.east_rank NOT LIKE '%小結%')
+                    OR (t.west_rikishi_id = ? AND t.east_rank LIKE '%横%' AND t.west_rank NOT LIKE '%横%' AND t.west_rank NOT LIKE '%大関%' AND t.west_rank NOT LIKE '%関脇%' AND t.west_rank NOT LIKE '%小結%'))
+            )) WHERE id = ?
+            """,
+            (k_rid, k_rid, k_rid, k_rid),
+        )
+    return rids
 
 
 def enrich_basho_from_sumo_api(conn: sqlite3.Connection, basho_id: str) -> None:
@@ -1730,7 +2332,14 @@ def main() -> None:
         if latest_day > 0:
             _, t_rids = update_torikumi_days(conn, target_basho, latest_day, has_po, prefetched_res, sdb_to_rid, heya_to_id)
             touched.update(t_rids)
-            update_yusho_and_sansho_for_basho(conn, {target_basho}, sdb_to_rid)
+            day15_decided = conn.execute(
+                "SELECT COUNT(*) FROM torikumi WHERE basho_id = ? AND division_code = 1 AND day = 15 AND is_playoff = 0 AND winner_side IN ('east', 'west')",
+                (target_basho,),
+            ).fetchone()[0]
+            if latest_day >= 15 and day15_decided >= 10:
+                update_yusho_and_sansho_for_basho(conn, {target_basho}, sdb_to_rid)
+        touched.update(_recompute_banzuke_and_rikishi_aggregates(conn, target_basho))
+        touched.update(_reconcile_basho_derived_fields(conn, target_basho))
     conn.close()
 
     patch_path = export_patch_from_release_db(

@@ -127,6 +127,8 @@ class SumoDatabase(private val context: Context) {
 
     fun peekAllBashos(): List<BashoItem> = allBashosCache ?: emptyList()
     fun peekBashosSince1958(): List<BashoItem> = allBashosSince1958Cache ?: emptyList()
+    /** O(1) memory check whether [bashoId] exists in the loaded basho table; returns null if not yet cached. */
+    fun peekHasBasho(bashoId: String): Boolean? = allBashosByIdCache?.containsKey(bashoId)
     fun peekHomeDigest(bashoId: String? = null): HomeBashoDigest? {
         val pair = homeDigestCache ?: return null
         return if (bashoId == null || pair.first == bashoId) pair.second else null
@@ -229,8 +231,8 @@ class SumoDatabase(private val context: Context) {
 
     /**
      * Lightweight invalidation used after match-day live Torikumi updates:
-     * preserves heavy static caches (3,759-image inventory, heya/kimarite/rekidai) while
-     * refreshing match-day views and derived rikishi aggregate caches (search index & records).
+     * preserves heavy static caches (3,759-image inventory, heya/kimarite) while
+     * refreshing match-day views and derived rikishi aggregate caches (search index, records & active rekidai).
      */
     fun invalidateLiveTorikumiCaches(alsoInvalidateBashos: Boolean = false) {
         cacheGeneration.incrementAndGet()
@@ -252,6 +254,7 @@ class SumoDatabase(private val context: Context) {
         rikishiSearchIndexCache = null
         lastSearchFilterCache = null
         recordsCache.clear()
+        rekidaiCache.clear()
         rankTierCache.clear()
         synchronized(lruLock) {
             banzukeCache.clear()
@@ -512,6 +515,8 @@ class SumoDatabase(private val context: Context) {
     private fun canonicalKimariteName(name: String): String = when (name.trim()) {
         "浴せ倒し" -> "浴びせ倒し"
         "たすき反り" -> "襷反り"
+        "ずぶねり" -> "頭捻り"
+        "つかみ投げ" -> "掴み投げ"
         else -> name.trim()
     }
 
@@ -520,6 +525,8 @@ class SumoDatabase(private val context: Context) {
         return when (canonical) {
             "浴びせ倒し" -> listOf("浴びせ倒し", "浴せ倒し")
             "襷反り" -> listOf("襷反り", "たすき反り")
+            "頭捻り" -> listOf("頭捻り", "ずぶねり")
+            "掴み投げ" -> listOf("掴み投げ", "つかみ投げ")
             else -> listOf(canonical)
         }
     }
@@ -748,6 +755,7 @@ class SumoDatabase(private val context: Context) {
         } catch (_: Exception) {
         }
         repairKnownMismergedRikishiIfNeeded(opened)
+        repairKaimeiAndDerivedFieldsV7IfNeeded(opened)
         db = opened
         return opened
     }
@@ -1461,6 +1469,166 @@ class SumoDatabase(private val context: Context) {
         }
     }
 
+    /**
+     * One-time idempotent offline repair stamped via scrape_meta['client_db_repair_v7']:
+     *  1) Reconciles all post-base incremental bashos (> '202611') so kaimei updates rikishi.shikona_history
+     *     & shikona_history_sumodb (including name reversions like 井上 → 肥後ノ海 → 井上), upgrades stale
+     *     highest_rank_sumodb / highest_rank, backfills division-debut promo milestones (新十両/新入幕/新三役/大関/横綱),
+     *     and keeps heya_rikishi_roster aligned with the latest banzuke.
+     *  2) Backfills shikona_history from chronological banzuke names for historical wrestlers whose
+     *     shikona_history and shikona_history_sumodb are both NULL and who used >= 2 distinct base shikonas.
+     */
+    private fun repairKaimeiAndDerivedFieldsV7IfNeeded(d: SQLiteDatabase) {
+        val alreadyRepairedV7 = try {
+            d.rawQuery("SELECT value FROM scrape_meta WHERE key = 'client_db_repair_v7' LIMIT 1", null).use { c ->
+                c.moveToFirst() && c.getString(0) == "1"
+            }
+        } catch (_: Exception) {
+            false
+        }
+        if (alreadyRepairedV7) return
+
+        try {
+            d.beginTransaction()
+            try {
+                // 0) Clean embedded UTF-8 BOM (\uFEFF), Edo-era date heya_name, shifted-date shusshin,
+                //    duplicate NSK shell id=1283 (大翔地 -> id=1260), and retired wrestlers lingering in heya_rikishi_roster
+                val bomTables = arrayOf(
+                    "rikishi" to "shikona_history_sumodb",
+                    "banzuke" to "shikona_kana",
+                    "basho_kaimei" to "kana",
+                    "basho_intai" to "kana",
+                    "basho_shindeshi" to "kana",
+                    "rikishi_shikona_history" to "shikona_kana"
+                )
+                for ((tbl, col) in bomTables) {
+                    d.execSQL(
+                        "UPDATE $tbl SET $col = REPLACE($col, char(65279), '') WHERE $col LIKE '%' || char(65279) || '%'"
+                    )
+                }
+                d.execSQL(
+                    "UPDATE rikishi SET heya_name = NULL WHERE heya_name LIKE '%年%月%日%' OR heya_name LIKE '安政%' OR heya_name LIKE '慶応%'"
+                )
+                d.execSQL(
+                    "UPDATE rikishi SET shusshin = NULL WHERE shusshin GLOB '[0-9][0-9][0-9][0-9].*'"
+                )
+                d.execSQL(
+                    "UPDATE banzuke SET pref_name = NULL WHERE pref_name GLOB '[0-9][0-9][0-9][0-9].*'"
+                )
+                // Restore 大翔地 in id=1260's shikona_history (even if v6 already deleted duplicate shell id=1283)
+                val hasDup1283 = d.rawQuery(
+                    "SELECT 1 FROM rikishi WHERE id = 1283 AND nsk_id = 2401 AND sumodb_id IS NULL",
+                    null
+                ).use { it.moveToFirst() }
+                val hasDst1260 = d.rawQuery(
+                    "SELECT 1 FROM rikishi WHERE id = 1260 AND nsk_id = 2384",
+                    null
+                ).use { it.moveToFirst() }
+                if (hasDst1260) {
+                    d.execSQL(
+                        "UPDATE rikishi SET shikona_history = '大翔地 → オランバヤル' WHERE id = 1260 AND (shikona_history IS NULL OR shikona_history = 'オランバヤル')"
+                    )
+                    if (hasDup1283) {
+                        val bz1283 = d.rawQuery("SELECT COUNT(*) FROM banzuke WHERE rikishi_id = 1283", null).use { c ->
+                            if (c.moveToFirst()) c.getInt(0) else 1
+                        }
+                        if (bz1283 == 0) {
+                            d.execSQL("DELETE FROM rikishi_shikona_history WHERE rikishi_id = 1283")
+                            d.execSQL("DELETE FROM rikishi WHERE id = 1283")
+                        }
+                    }
+                }
+                // Drop already-retired wrestlers (e.g. 202611 retirees) from active heya roster even offline
+                d.execSQL(
+                    "DELETE FROM heya_rikishi_roster WHERE nsk_id IN (SELECT nsk_id FROM rikishi WHERE nsk_id IS NOT NULL AND is_retired = 1)"
+                )
+
+                // 1) Reconcile every incremental basho after base DB ('202611') in chronological order
+                val incBashos = ArrayList<String>(8)
+                d.rawQuery(
+                    """
+                    SELECT DISTINCT basho_id FROM (
+                        SELECT basho_id FROM banzuke WHERE basho_id > '202611'
+                        UNION
+                        SELECT basho_id FROM basho_kaimei WHERE basho_id > '202611'
+                    ) ORDER BY basho_id ASC
+                    """.trimIndent(),
+                    null
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        val bid = c.getString(0)?.trim().orEmpty()
+                        if (bid.isNotEmpty()) incBashos.add(bid)
+                    }
+                }
+                for (bid in incBashos) {
+                    reconcileBashoDerivedFields(d, bid)
+                }
+
+                // 2) Backfill shikona_history for historical wrestlers missing both shikona_history & shikona_history_sumodb
+                val nullHistIds = HashSet<Int>(8192)
+                d.rawQuery(
+                    """
+                    SELECT id FROM rikishi
+                    WHERE (shikona_history IS NULL OR TRIM(shikona_history) = '')
+                      AND (shikona_history_sumodb IS NULL OR TRIM(shikona_history_sumodb) = '')
+                    """.trimIndent(),
+                    null
+                ).use { c ->
+                    while (c.moveToNext()) nullHistIds.add(c.getInt(0))
+                }
+                if (nullHistIds.isNotEmpty()) {
+                    val seqByRid = HashMap<Int, ArrayList<Pair<String, String>>>(4096)
+                    d.rawQuery(
+                        "SELECT rikishi_id, basho_id, shikona FROM banzuke WHERE shikona IS NOT NULL AND shikona != ''",
+                        null
+                    ).use { c ->
+                        while (c.moveToNext()) {
+                            val rid = c.getInt(0)
+                            if (rid !in nullHistIds) continue
+                            val bid = c.getString(1) ?: continue
+                            val base = extractBaseShikona(c.getString(2))
+                            if (base.isEmpty()) continue
+                            seqByRid.getOrPut(rid) { ArrayList(4) }.add(bid to base)
+                        }
+                    }
+                    val stmt = d.compileStatement("UPDATE rikishi SET shikona_history = ? WHERE id = ?")
+                    try {
+                        for ((rid, entries) in seqByRid) {
+                            entries.sortBy { it.first }
+                            val distinctSeq = ArrayList<String>(4)
+                            var lastNorm = ""
+                            for ((_, base) in entries) {
+                                val n = normalizeShikonaGlyphs(base)
+                                if (n.isNotEmpty() && n != lastNorm) {
+                                    distinctSeq.add(base)
+                                    lastNorm = n
+                                }
+                            }
+                            if (distinctSeq.size >= 2) {
+                                stmt.clearBindings()
+                                stmt.bindString(1, distinctSeq.joinToString(" → "))
+                                stmt.bindLong(2, rid.toLong())
+                                stmt.executeUpdateDelete()
+                            }
+                        }
+                    } finally {
+                        stmt.close()
+                    }
+                }
+
+                d.execSQL(
+                    "INSERT OR REPLACE INTO scrape_meta (key, value, updated_at) VALUES ('client_db_repair_v7', '1', ?)",
+                    arrayOf<Any>(java.time.Instant.now().toString())
+                )
+                d.setTransactionSuccessful()
+            } finally {
+                d.endTransaction()
+            }
+        } catch (e: Exception) {
+            android.util.Log.w("SumoDatabase", "Offline DB repair v7 skipped: ${e.message}", e)
+        }
+    }
+
     private fun ensureRuntimeIndexes(d: SQLiteDatabase) {
         if (indexesEnsuredForDb === d) return
         synchronized(runtimeIndexLock) {
@@ -1792,6 +1960,7 @@ class SumoDatabase(private val context: Context) {
                    b.rank_short_jp, b.rank_order, b.rank_value, b.shikona, b.shikona_kana,
                    b.pref_name,
                    CASE
+                       WHEN COALESCE(b.pref_name, '') GLOB '[0-9]*' THEN r.shusshin
                        WHEN LENGTH(COALESCE(r.shusshin, '')) >= LENGTH(COALESCE(b.pref_name, ''))
                             AND COALESCE(r.shusshin, '') != '' THEN r.shusshin
                        ELSE COALESCE(NULLIF(b.pref_name, ''), r.shusshin)
@@ -2158,6 +2327,7 @@ class SumoDatabase(private val context: Context) {
             SELECT k.rank_jp, k.rikishi_id, k.new_shikona, k.kana, k.old_shikona,
                    COALESCE(NULLIF(b.heya_name_at_basho, ''), r.heya_name) AS heya_name,
                    CASE
+                       WHEN COALESCE(b.pref_name, '') GLOB '[0-9]*' THEN r.shusshin
                        WHEN LENGTH(COALESCE(r.shusshin, '')) >= LENGTH(COALESCE(b.pref_name, ''))
                             AND COALESCE(r.shusshin, '') != '' THEN r.shusshin
                        ELSE COALESCE(NULLIF(b.pref_name, ''), r.shusshin)
@@ -2627,9 +2797,11 @@ class SumoDatabase(private val context: Context) {
                 b.winnerSide == "west" -> !iAmEast
                 else -> null
             }
+            val isFusen = b.isFusensho || b.kimariteName?.trim() == "不戦"
             val mark = when {
-                didWin == true -> if (b.isFusensho) '□' else '○'
-                didWin == false -> if (b.isFusensho) '■' else '●'
+                didWin == true -> if (isFusen) '□' else '○'
+                didWin == false -> if (isFusen) '■' else '●'
+                isFusen -> '■'
                 b.winnerSide == "draw" -> '△'
                 else -> '-'
             }
@@ -2645,7 +2817,7 @@ class SumoDatabase(private val context: Context) {
                 myRank = if (iAmEast) b.eastRank else b.westRank,
                 myResultMark = mark,
                 didWin = didWin,
-                isFusensho = b.isFusensho,
+                isFusensho = isFusen,
                 kimariteName = b.kimariteName,
                 opponentId = oppId,
                 opponentRank = if (iAmEast) b.westRank else b.eastRank,
@@ -3413,13 +3585,13 @@ class SumoDatabase(private val context: Context) {
                        CASE WHEN winner_rikishi_id = ? THEN 1 ELSE 0 END AS is_win,
                        CASE WHEN winner_rikishi_id = west_rikishi_id THEN 1 ELSE 0 END AS is_loss
                 FROM torikumi
-                WHERE east_rikishi_id = ? AND (winner_rikishi_id IS NOT NULL OR winner_side = 'draw' OR is_fusensho = 1)
+                WHERE east_rikishi_id = ? AND (winner_rikishi_id IS NOT NULL OR winner_side = 'draw' OR is_fusensho = 1 OR TRIM(COALESCE(kimarite_name, '')) = '不戦')
                 UNION ALL
                 SELECT east_rikishi_id AS opp_id, basho_id,
                        CASE WHEN winner_rikishi_id = ? THEN 1 ELSE 0 END AS is_win,
                        CASE WHEN winner_rikishi_id = east_rikishi_id THEN 1 ELSE 0 END AS is_loss
                 FROM torikumi
-                WHERE west_rikishi_id = ? AND (winner_rikishi_id IS NOT NULL OR winner_side = 'draw' OR is_fusensho = 1)
+                WHERE west_rikishi_id = ? AND (winner_rikishi_id IS NOT NULL OR winner_side = 'draw' OR is_fusensho = 1 OR TRIM(COALESCE(kimarite_name, '')) = '不戦')
             ) sub
             LEFT JOIN rikishi r ON r.id = sub.opp_id
             GROUP BY opp_id
@@ -4347,6 +4519,541 @@ class SumoDatabase(private val context: Context) {
 
         internal fun isTsukedashiRank(rankName: String): Boolean = rankName.contains("付出")
 
+        private val SHIKONA_PARENS_REGEX = Regex("\\([^)]*\\)|（[^）]*）")
+        private val SHIKONA_SPACE_SPLIT_REGEX = Regex("[\\s　]+")
+        private val LEADING_RANK_PREFIX_REGEX = Regex("^[東西張出]+")
+        private val LEADING_YOKO_GEN_REGEX = Regex("^第\\d+代")
+        private val LEADING_DIGITS_REGEX = Regex("^(\\d+)")
+
+        internal fun normalizeShikonaGlyphs(raw: String): String {
+            if (raw.isEmpty()) return ""
+            val sb = StringBuilder(raw.length)
+            var i = 0
+            while (i < raw.length) {
+                val cp = raw.codePointAt(i)
+                when {
+                    Character.isWhitespace(cp) || cp == 0x3000 || cp == 0xFEFF -> {}
+                    else -> sb.appendCodePoint(KANJI_NORM_CODEPOINTS[cp] ?: cp)
+                }
+                i += Character.charCount(cp)
+            }
+            return sb.toString()
+        }
+
+        internal fun extractBaseShikona(raw: String?): String {
+            if (raw.isNullOrBlank()) return ""
+            val cleaned = SHIKONA_PARENS_REGEX.replace(raw, "").replace("\uFEFF", "").trim()
+            if (cleaned.isEmpty()) return ""
+            return cleaned.split(SHIKONA_SPACE_SPLIT_REGEX).firstOrNull()?.trim().orEmpty()
+        }
+
+        /**
+         * Appends [newToken] to an arrow-delimited shikona history string only when its base shikona
+         * differs from the LAST stage (preserving name reversions like 井上 → 肥後ノ海 → 井上 while staying idempotent).
+         */
+        internal fun appendShikonaToHistoryString(existing: String?, oldBase: String?, newToken: String): String? {
+            val cleanNew = newToken.replace("\uFEFF", "").trim()
+            val newBase = extractBaseShikona(cleanNew)
+            if (newBase.isEmpty()) return existing
+            val cleanOld = oldBase?.let(::extractBaseShikona)?.takeIf { it.isNotEmpty() }
+            val cur = existing?.replace("\uFEFF", "")?.trim().orEmpty()
+            if (cur.isEmpty()) {
+                return if (cleanOld != null && normalizeShikonaGlyphs(cleanOld) != normalizeShikonaGlyphs(newBase)) {
+                    "$cleanOld → $cleanNew"
+                } else {
+                    cleanNew
+                }
+            }
+            val lastToken = cur.split("→").lastOrNull()?.trim().orEmpty()
+            val lastBase = extractBaseShikona(lastToken)
+            if (normalizeShikonaGlyphs(lastBase) == normalizeShikonaGlyphs(newBase)) {
+                return cur
+            }
+            return "$cur → $cleanNew"
+        }
+
+        private fun parseKanjiRankNumber(raw: String): Int {
+            val s = raw.trim()
+            if (s.isEmpty() || s == "筆頭") return 1
+            LEADING_DIGITS_REGEX.find(s)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { if (it > 0) return it }
+            val digits = mapOf('一' to 1, '二' to 2, '三' to 3, '四' to 4, '五' to 5, '六' to 6, '七' to 7, '八' to 8, '九' to 9)
+            var total = 0
+            var rest = s
+            if (rest.contains('百')) {
+                val parts = rest.split('百', limit = 2)
+                total += (if (parts[0].isEmpty()) 1 else (digits[parts[0].first()] ?: 1)) * 100
+                rest = parts.getOrElse(1) { "" }
+            }
+            if (rest.contains('十')) {
+                val parts = rest.split('十', limit = 2)
+                total += (if (parts[0].isEmpty()) 1 else (digits[parts[0].first()] ?: 1)) * 10
+                rest = parts.getOrElse(1) { "" }
+            }
+            if (rest.isNotEmpty()) {
+                total += digits[rest.first()] ?: 0
+            }
+            return if (total > 0) total else 99
+        }
+
+        internal fun formatSumodbHighestRank(divCode: Int, rankName: String, rankValue: Int?): String {
+            val clean = LEADING_RANK_PREFIX_REGEX.replace(rankName.trim(), "").trim()
+            val rv = rankValue ?: 9999
+            val tier = banzukeRankTier(divCode, rv, clean)
+            return when (tier) {
+                1 -> "横綱"
+                2 -> "大関"
+                3 -> "関脇"
+                4 -> "小結"
+                5, 6, 7, 8, 9, 10 -> {
+                    val norm = banzukeNormCareerRankValue(divCode, rv, clean)
+                    val num = (norm - tier * 1000).coerceAtLeast(1)
+                    val prefix = when (tier) {
+                        5 -> "前頭"
+                        6 -> "十両"
+                        7 -> "幕下"
+                        8 -> "三段目"
+                        9 -> "序二段"
+                        else -> "序ノ口"
+                    }
+                    "$prefix $num"
+                }
+                else -> clean.ifBlank { rankName.trim() }
+            }
+        }
+
+        internal fun parseRankStringTierAndNorm(raw: String?): Pair<Int, Int> {
+            if (raw.isNullOrBlank()) return 99 to 99999
+            var s = LEADING_RANK_PREFIX_REGEX.replace(raw.trim(), "").trim()
+            s = LEADING_YOKO_GEN_REGEX.replace(s, "").trim()
+            return when {
+                s.contains("横綱") -> 1 to 1000
+                s.contains("大関") -> 2 to 2000
+                s.contains("関脇") -> 3 to 3000
+                s.contains("小結") -> 4 to 4000
+                s.contains("番付外") || s.contains("前相") -> 12 to 99999
+                s.contains("付出") -> 11 to 99999
+                else -> {
+                    val prefixes = arrayOf(
+                        "前頭" to 5, "前" to 5,
+                        "十両" to 6, "十" to 6,
+                        "幕下" to 7, "下" to 7,
+                        "三段目" to 8, "三" to 8,
+                        "序二段" to 9, "二" to 9,
+                        "序ノ口" to 10, "序の口" to 10, "口" to 10
+                    )
+                    for ((pref, tier) in prefixes) {
+                        if (s.startsWith(pref)) {
+                            val rest = s.removePrefix(pref).replace("枚目", "").trim()
+                            val num = parseKanjiRankNumber(rest)
+                            return tier to (tier * 1000 + num)
+                        }
+                    }
+                    99 to 99999
+                }
+            }
+        }
+
+        private fun formatBashoJpForPromo(d: SQLiteDatabase, bashoId: String): String {
+            val fromTable = d.rawQuery("SELECT name_jp FROM basho WHERE basho_id = ? LIMIT 1", arrayOf(bashoId)).use { c ->
+                if (c.moveToFirst()) c.getString(0)?.trim().orEmpty() else ""
+            }
+            if (fromTable.isNotEmpty()) return fromTable
+            val yr = bashoId.take(4).toIntOrNull() ?: return bashoId
+            val mo = bashoId.drop(4).take(2).toIntOrNull() ?: return bashoId
+            val era = when {
+                yr >= 2019 -> "令和${if (yr == 2019) "元" else (yr - 2018)}年"
+                yr >= 1989 -> "平成${if (yr == 1989) "元" else (yr - 1988)}年"
+                else -> "${yr}年"
+            }
+            return "${era}${mo}月場所"
+        }
+
+        /**
+         * Reconciles derived rikishi & heya fields for [bashoId] inside an active writable transaction:
+         *  1) Ensures basho_kaimei & latest-basho renames are reflected in rikishi.shikona_history,
+         *     rikishi.shikona_history_sumodb, rikishi_shikona_history, and rikishi.shikona (including name reversions).
+         *  2) Upgrades stale rikishi.highest_rank & highest_rank_sumodb whenever a wrestler reaches a strictly higher
+         *     career rank in [bashoId], and backfills missing division-debut promo milestones (新十両/新入幕/新三役/大関/横綱).
+         *  3) Syncs heya_rikishi_roster (shikona, rank_name, division, division_code, side_code, heya_id) when [bashoId]
+         *     is the latest full banzuke (>= 400 ranked entries).
+         */
+        internal fun reconcileBashoDerivedFields(d: SQLiteDatabase, bashoId: String) {
+            if (bashoId.isBlank()) return
+            val maxBashoId = d.rawQuery("SELECT MAX(basho_id) FROM banzuke", null).use { c ->
+                if (c.moveToFirst()) c.getString(0)?.trim().orEmpty() else ""
+            }
+            val isLatestBasho = maxBashoId.isEmpty() || bashoId >= maxBashoId
+            val promoBashoLabel = formatBashoJpForPromo(d, bashoId)
+
+            // 1) Kaimei -> rikishi.shikona_history, shikona_history_sumodb, rikishi_shikona_history, rikishi.shikona
+            data class KmRow(val rid: Int, val oldSh: String?, val newSh: String, val kana: String?)
+            val kmRows = ArrayList<KmRow>(16)
+            d.rawQuery(
+                """
+                SELECT rikishi_id, old_shikona, new_shikona, kana
+                FROM basho_kaimei
+                WHERE basho_id = ? AND rikishi_id IS NOT NULL AND new_shikona IS NOT NULL AND new_shikona != ''
+                ORDER BY sort_order ASC
+                """.trimIndent(),
+                arrayOf(bashoId)
+            ).use { c ->
+                while (c.moveToNext()) {
+                    kmRows.add(
+                        KmRow(
+                            rid = c.getInt(0),
+                            oldSh = if (c.isNull(1)) null else c.getString(1),
+                            newSh = c.getString(2) ?: "",
+                            kana = if (c.isNull(3)) null else c.getString(3)
+                        )
+                    )
+                }
+            }
+            for (km in kmRows) {
+                val newBase = extractBaseShikona(km.newSh)
+                if (newBase.isEmpty()) continue
+                val oldBase = km.oldSh?.let(::extractBaseShikona)?.takeIf { it.isNotEmpty() }
+                // Upsert structured rikishi_shikona_history
+                d.execSQL(
+                    """
+                    INSERT OR IGNORE INTO rikishi_shikona_history (rikishi_id, basho_id, shikona_jp, shikona_kana, old_shikona_jp)
+                    VALUES (?, ?, ?, ?, ?)
+                    """.trimIndent(),
+                    arrayOf<Any?>(km.rid, bashoId, newBase, km.kana, oldBase)
+                )
+                d.execSQL(
+                    """
+                    UPDATE rikishi_shikona_history SET
+                        shikona_jp = ?,
+                        shikona_kana = COALESCE(?, shikona_kana),
+                        old_shikona_jp = COALESCE(?, old_shikona_jp)
+                    WHERE rikishi_id = ? AND basho_id = ?
+                    """.trimIndent(),
+                    arrayOf<Any?>(newBase, km.kana, oldBase, km.rid, bashoId)
+                )
+
+                // Guard against re-appending superseded kaimei rows when an older basho is re-patched
+                // after a newer rename already occurred (handles A -> B -> A reversions & NULL initial history).
+                val rikMaxBid = d.rawQuery(
+                    "SELECT MAX(basho_id) FROM banzuke WHERE rikishi_id = ?",
+                    arrayOf(km.rid.toString())
+                ).use { c -> if (c.moveToFirst()) c.getString(0)?.trim().orEmpty() else "" }
+                var laterOldBase: String? = null
+                var laterNewBase: String? = null
+                d.rawQuery(
+                    "SELECT old_shikona, new_shikona FROM basho_kaimei WHERE rikishi_id = ? AND basho_id > ? ORDER BY basho_id DESC, sort_order DESC LIMIT 1",
+                    arrayOf(km.rid.toString(), bashoId)
+                ).use { c ->
+                    if (c.moveToFirst()) {
+                        laterOldBase = extractBaseShikona(c.getString(0)).ifBlank { null }
+                        laterNewBase = extractBaseShikona(c.getString(1)).ifBlank { null }
+                    }
+                }
+                val canConsiderTail = if (laterNewBase == null) {
+                    bashoId > "202611" || rikMaxBid.isEmpty() || bashoId >= rikMaxBid
+                } else {
+                    bashoId > "202611"
+                }
+                if (canConsiderTail) {
+                    var curShikona = ""
+                    var curHist: String? = null
+                    var curHistSdb: String? = null
+                    val found = d.rawQuery(
+                        "SELECT shikona, shikona_history, shikona_history_sumodb FROM rikishi WHERE id = ?",
+                        arrayOf(km.rid.toString())
+                    ).use { c ->
+                        if (c.moveToFirst()) {
+                            curShikona = c.getString(0) ?: ""
+                            curHist = if (c.isNull(1)) null else c.getString(1)
+                            curHistSdb = if (c.isNull(2)) null else c.getString(2)
+                            true
+                        } else false
+                    }
+                    if (found) {
+                        val histTokens = curHist?.split("→")?.map(::extractBaseShikona)?.filter { it.isNotEmpty() }.orEmpty()
+                        val lastHistBase = histTokens.lastOrNull().orEmpty()
+                        val prevHistBase = if (histTokens.size >= 2) histTokens[histTokens.size - 2] else ""
+                        val allowAppend = if (laterNewBase == null) {
+                            true
+                        } else {
+                            // Skip only if the later kaimei's (laterOld -> laterNew) transition is ALREADY at the tail;
+                            // allow when curHist is empty (rookie's first rename) OR tail matches this kaimei's oldBase.
+                            val laterAlreadyApplied =
+                                normalizeShikonaGlyphs(lastHistBase) == normalizeShikonaGlyphs(laterNewBase!!) &&
+                                    (laterOldBase == null || normalizeShikonaGlyphs(prevHistBase) == normalizeShikonaGlyphs(laterOldBase!!))
+                            !laterAlreadyApplied && (
+                                histTokens.isEmpty() ||
+                                    (oldBase != null && normalizeShikonaGlyphs(lastHistBase) == normalizeShikonaGlyphs(oldBase))
+                                )
+                        }
+                        if (!allowAppend) continue
+                        val curParts = curShikona.trim().split(SHIKONA_SPACE_SPLIT_REGEX, limit = 2)
+                        val fullNew = if (normalizeShikonaGlyphs(curParts.firstOrNull().orEmpty()) == normalizeShikonaGlyphs(newBase)) {
+                            curShikona.trim()
+                        } else if (curParts.size == 2 && curParts[1].isNotBlank()) {
+                            "$newBase ${curParts[1]}"
+                        } else {
+                            newBase
+                        }
+                        val nextHist = appendShikonaToHistoryString(curHist, oldBase, newBase)
+                        val nextHistSdb = if (!curHistSdb.isNullOrBlank()) {
+                            appendShikonaToHistoryString(curHistSdb, oldBase, fullNew)
+                        } else {
+                            null
+                        }
+                        val needShikonaUpdate = isLatestBasho && normalizeShikonaGlyphs(curParts.firstOrNull().orEmpty()) != normalizeShikonaGlyphs(newBase)
+                        if (nextHist != curHist || nextHistSdb != curHistSdb || needShikonaUpdate) {
+                            if (needShikonaUpdate) {
+                                val searchNorm = normalizeShikonaGlyphs(fullNew)
+                                d.execSQL(
+                                    """
+                                    UPDATE rikishi SET
+                                        shikona = ?,
+                                        shikona_search = ?,
+                                        shikona_kana = COALESCE(?, shikona_kana),
+                                        shikona_history = COALESCE(?, shikona_history),
+                                        shikona_history_sumodb = COALESCE(?, shikona_history_sumodb)
+                                    WHERE id = ?
+                                    """.trimIndent(),
+                                    arrayOf<Any?>(fullNew, searchNorm, km.kana, nextHist, nextHistSdb, km.rid)
+                                )
+                            } else {
+                                d.execSQL(
+                                    """
+                                    UPDATE rikishi SET
+                                        shikona_history = COALESCE(?, shikona_history),
+                                        shikona_history_sumodb = COALESCE(?, shikona_history_sumodb)
+                                    WHERE id = ?
+                                    """.trimIndent(),
+                                    arrayOf<Any?>(nextHist, nextHistSdb, km.rid)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2) Reconcile highest_rank / highest_rank_sumodb & division-debut promo milestones
+            data class BzCheckRow(
+                val rid: Int,
+                val divCode: Int,
+                val rv: Int?,
+                val rankName: String,
+                val fullRankName: String,
+                val side: String,
+                val shikona: String,
+                val shikonaKana: String?,
+                val isDivDeb: Int,
+                val curHr: String?,
+                val curHrSdb: String?,
+                val nskId: Int?,
+                val heyaId: Int?,
+                val shinJuryo: String?,
+                val shinNyumaku: String?,
+                val shinSanyaku: String?,
+                val ozekiPromo: String?,
+                val yokoPromo: String?,
+                val curHist: String?,
+                val curHistSdb: String?,
+                val rikShikona: String
+            )
+            val bzRows = ArrayList<BzCheckRow>(650)
+            d.rawQuery(
+                """
+                SELECT b.rikishi_id, b.division_code, b.rank_value, COALESCE(b.rank_name, ''),
+                       COALESCE(b.full_rank_name, ''), COALESCE(b.side, 'east'),
+                       COALESCE(b.shikona, ''), b.shikona_kana, COALESCE(b.is_division_debut, 0),
+                       r.highest_rank, r.highest_rank_sumodb, r.nsk_id, r.heya_id,
+                       r.shin_juryo_raw, r.shin_nyumaku_raw, r.shin_sanyaku_raw,
+                       r.ozeki_promo_raw, r.yokozuna_promo_raw,
+                       r.shikona_history, r.shikona_history_sumodb, COALESCE(r.shikona, '')
+                FROM banzuke b
+                JOIN rikishi r ON r.id = b.rikishi_id
+                WHERE b.basho_id = ? AND b.division_code BETWEEN 1 AND 6
+                """.trimIndent(),
+                arrayOf(bashoId)
+            ).use { c ->
+                while (c.moveToNext()) {
+                    bzRows.add(
+                        BzCheckRow(
+                            rid = c.getInt(0),
+                            divCode = c.getInt(1),
+                            rv = if (c.isNull(2)) null else c.getInt(2),
+                            rankName = c.getString(3) ?: "",
+                            fullRankName = c.getString(4) ?: "",
+                            side = c.getString(5) ?: "east",
+                            shikona = c.getString(6) ?: "",
+                            shikonaKana = if (c.isNull(7)) null else c.getString(7),
+                            isDivDeb = c.getInt(8),
+                            curHr = if (c.isNull(9)) null else c.getString(9),
+                            curHrSdb = if (c.isNull(10)) null else c.getString(10),
+                            nskId = if (c.isNull(11)) null else c.getInt(11),
+                            heyaId = if (c.isNull(12)) null else c.getInt(12),
+                            shinJuryo = if (c.isNull(13)) null else c.getString(13),
+                            shinNyumaku = if (c.isNull(14)) null else c.getString(14),
+                            shinSanyaku = if (c.isNull(15)) null else c.getString(15),
+                            ozekiPromo = if (c.isNull(16)) null else c.getString(16),
+                            yokoPromo = if (c.isNull(17)) null else c.getString(17),
+                            curHist = if (c.isNull(18)) null else c.getString(18),
+                            curHistSdb = if (c.isNull(19)) null else c.getString(19),
+                            rikShikona = c.getString(20) ?: ""
+                        )
+                    )
+                }
+            }
+
+            val kmRidSet = kmRows.mapTo(HashSet(kmRows.size)) { it.rid }
+            for (row in bzRows) {
+                // Catch any latest-basho rename that appeared in banzuke even if kaimei page was empty/lagging
+                if (isLatestBasho && bashoId > "202611" && row.rid !in kmRidSet && row.shikona.isNotBlank()) {
+                    val bzBase = extractBaseShikona(row.shikona)
+                    val rikBase = extractBaseShikona(row.rikShikona)
+                    val lastTok = row.curHist?.split("→")?.lastOrNull()?.trim().orEmpty()
+                    val lastBase = extractBaseShikona(lastTok)
+                    val oldRef = lastBase.ifEmpty { rikBase }.takeIf { it.isNotEmpty() }
+                    val histNeedsAppend = bzBase.isNotEmpty() && oldRef != null &&
+                        normalizeShikonaGlyphs(oldRef) != normalizeShikonaGlyphs(bzBase)
+                    val shikonaNeedsUpdate = bzBase.isNotEmpty() && rikBase.isNotEmpty() &&
+                        normalizeShikonaGlyphs(rikBase) != normalizeShikonaGlyphs(bzBase)
+                    if (histNeedsAppend || shikonaNeedsUpdate) {
+                        val nextHist = appendShikonaToHistoryString(row.curHist, oldRef, bzBase)
+                        val rikParts = row.rikShikona.trim().split(SHIKONA_SPACE_SPLIT_REGEX, limit = 2)
+                        val bzTrim = row.shikona.trim()
+                        val fullNew = if (!bzTrim.contains(' ') && !bzTrim.contains('\u3000') && rikParts.size == 2 && rikParts[1].isNotBlank()) {
+                            "$bzBase ${rikParts[1]}"
+                        } else {
+                            bzTrim
+                        }
+                        val nextHistSdb = if (!row.curHistSdb.isNullOrBlank()) {
+                            appendShikonaToHistoryString(row.curHistSdb, oldRef, fullNew)
+                        } else null
+                        if (shikonaNeedsUpdate) {
+                            d.execSQL(
+                                """
+                                UPDATE rikishi SET
+                                    shikona = ?,
+                                    shikona_search = ?,
+                                    shikona_kana = COALESCE(?, shikona_kana),
+                                    shikona_history = COALESCE(?, shikona_history),
+                                    shikona_history_sumodb = COALESCE(?, shikona_history_sumodb)
+                                WHERE id = ?
+                                """.trimIndent(),
+                                arrayOf<Any?>(fullNew, normalizeShikonaGlyphs(fullNew), row.shikonaKana, nextHist, nextHistSdb, row.rid)
+                            )
+                        } else {
+                            d.execSQL(
+                                "UPDATE rikishi SET shikona_history = COALESCE(?, shikona_history), shikona_history_sumodb = COALESCE(?, shikona_history_sumodb) WHERE id = ?",
+                                arrayOf<Any?>(nextHist, nextHistSdb, row.rid)
+                            )
+                        }
+                        d.execSQL(
+                            """
+                            INSERT OR IGNORE INTO rikishi_shikona_history (rikishi_id, basho_id, shikona_jp, shikona_kana, old_shikona_jp)
+                            VALUES (?, ?, ?, ?, ?)
+                            """.trimIndent(),
+                            arrayOf<Any?>(row.rid, bashoId, bzBase, row.shikonaKana, oldRef)
+                        )
+                    }
+                }
+
+                if (row.rankName.isBlank() || isTsukedashiRank(row.rankName)) continue
+                val cleanRank = LEADING_RANK_PREFIX_REGEX.replace(row.rankName.trim(), "").trim()
+                val rvInt = row.rv ?: 9999
+                val curTier = banzukeRankTier(row.divCode, rvInt, cleanRank)
+                val curNorm = banzukeNormCareerRankValue(row.divCode, rvInt, cleanRank)
+                if (curTier > 10 || curNorm >= 99999) continue
+
+                val (offTier, offNorm) = parseRankStringTierAndNorm(row.curHr)
+                val (sdbTier, sdbNorm) = parseRankStringTierAndNorm(row.curHrSdb)
+                val upgradeOff = curTier < offTier || (curTier == offTier && curNorm < offNorm)
+                val upgradeSdb = !row.curHrSdb.isNullOrBlank() && (curTier < sdbTier || (curTier == sdbTier && curNorm < sdbNorm))
+                if (upgradeOff || upgradeSdb) {
+                    val newOff = if (upgradeOff) cleanRank else row.curHr
+                    val newSdb = if (upgradeSdb) formatSumodbHighestRank(row.divCode, cleanRank, row.rv) else row.curHrSdb
+                    d.execSQL(
+                        "UPDATE rikishi SET highest_rank = ?, highest_rank_sumodb = ? WHERE id = ?",
+                        arrayOf<Any?>(newOff, newSdb, row.rid)
+                    )
+                }
+
+                // Backfill division-debut promotion milestones when missing
+                if (row.isDivDeb == 1 && curTier <= 6) {
+                    val col = when (curTier) {
+                        6 -> if (row.shinJuryo.isNullOrBlank()) "shin_juryo_raw" else null
+                        5 -> if (row.shinNyumaku.isNullOrBlank()) "shin_nyumaku_raw" else null
+                        3, 4 -> if (row.shinSanyaku.isNullOrBlank()) "shin_sanyaku_raw" else null
+                        2 -> if (row.ozekiPromo.isNullOrBlank()) "ozeki_promo_raw" else null
+                        1 -> if (row.yokoPromo.isNullOrBlank()) "yokozuna_promo_raw" else null
+                        else -> null
+                    }
+                    if (col != null) {
+                        d.execSQL(
+                            "UPDATE rikishi SET $col = ? WHERE id = ? AND ($col IS NULL OR $col = '')",
+                            arrayOf<Any>(promoBashoLabel, row.rid)
+                        )
+                    }
+                }
+            }
+
+            // 3) Keep heya_rikishi_roster synchronized with the latest full banzuke (>= 400 ranked entries)
+            if (isLatestBasho && bzRows.size >= 400) {
+                val nowIso = java.time.Instant.now().toString()
+                val divNames = arrayOf("", "幕内", "十両", "幕下", "三段目", "序二段", "序ノ口")
+                for (row in bzRows) {
+                    val nsk = row.nskId ?: continue
+                    val hid = row.heyaId ?: continue
+                    val divName = divNames.getOrElse(row.divCode) { "幕内" }
+                    val sideCode = if (row.side == "west") 2 else 1
+                    val normRv = banzukeNormCareerRankValue(row.divCode, row.rv ?: 9999, row.rankName)
+                    val sortOrd = normRv * 2 + (sideCode - 1)
+                    val rankDisp = row.fullRankName.ifBlank {
+                        "${if (sideCode == 2) "西" else "東"}${row.rankName}"
+                    }
+                    val baseSh = extractBaseShikona(row.shikona).ifBlank { row.shikona.trim() }
+                    val existHeya = d.rawQuery(
+                        "SELECT heya_id FROM heya_rikishi_roster WHERE nsk_id = ? LIMIT 1",
+                        arrayOf(nsk.toString())
+                    ).use { c -> if (c.moveToFirst()) c.getInt(0) else null }
+                    if (existHeya != null && existHeya != hid) {
+                        d.execSQL("DELETE FROM heya_rikishi_roster WHERE nsk_id = ?", arrayOf<Any>(nsk))
+                    }
+                    if (existHeya == hid) {
+                        d.execSQL(
+                            """
+                            UPDATE heya_rikishi_roster SET
+                                division = ?,
+                                division_code = ?,
+                                side_code = ?,
+                                rank_name = ?,
+                                shikona = ?,
+                                shikona_kana = COALESCE(?, shikona_kana),
+                                sort_order = ?,
+                                updated_at = ?
+                            WHERE heya_id = ? AND nsk_id = ?
+                            """.trimIndent(),
+                            arrayOf<Any?>(divName, row.divCode, sideCode, rankDisp, baseSh, row.shikonaKana, sortOrd, nowIso, hid, nsk)
+                        )
+                    } else {
+                        d.execSQL(
+                            """
+                            INSERT OR REPLACE INTO heya_rikishi_roster (
+                                heya_id, nsk_id, division, division_code, side_code,
+                                rank_name, shikona, shikona_kana, profile_url, hoshitori_url, sort_order, updated_at
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
+                            """.trimIndent(),
+                            arrayOf<Any?>(
+                                hid, nsk, divName, row.divCode, sideCode,
+                                rankDisp, baseSh, row.shikonaKana, "/ResultRikishiData/profile/$nsk/", sortOrd, nowIso
+                            )
+                        )
+                    }
+                }
+                // Drop retired wrestlers from active heya roster
+                d.execSQL(
+                    "DELETE FROM heya_rikishi_roster WHERE nsk_id IN (SELECT nsk_id FROM rikishi WHERE nsk_id IS NOT NULL AND is_retired = 1)"
+                )
+            }
+        }
+
         internal data class HaridashiCutoffs(
             val yokoMin: Int?,
             val yokoMax: Int?,
@@ -4700,7 +5407,7 @@ class SumoDatabase(private val context: Context) {
         }
 
         fun computePrimaryRankTier(hrSumodb: String?, hrOfficial: String?): Int {
-            val s = (hrSumodb ?: hrOfficial).orEmpty()
+            val s = (hrSumodb?.ifBlank { null } ?: hrOfficial).orEmpty()
             if (s.isEmpty() || s.contains("前相") || s.contains("番付外")) return 0
             return when {
                 s.contains("横綱") -> 1
@@ -4724,49 +5431,8 @@ class SumoDatabase(private val context: Context) {
         }
 
         fun computeRankTierMask(hrSumodb: String?, hrOfficial: String?): Int {
-            val s1 = hrSumodb.orEmpty()
-            val s2 = hrOfficial.orEmpty()
-            if (s1.isEmpty() && s2.isEmpty()) return 0
-            fun hasPrefix(s: String, p: String): Boolean =
-                s.startsWith(p) || s.startsWith("東$p") || s.startsWith("西$p")
-            var mask = 0
-            if (s1.contains("横綱") || s2.contains("横綱")) mask = mask or (1 shl 0)
-            if (s1.contains("大関") || s2.contains("大関")) mask = mask or (1 shl 1)
-            if (s1.contains("関脇") || s2.contains("関脇")) mask = mask or (1 shl 2)
-            if (s1.contains("小結") || s2.contains("小結")) mask = mask or (1 shl 3)
-            val s1Mae = s1.contains("前相") || s1.contains("番付外")
-            val s2Mae = s2.contains("前相") || s2.contains("番付外")
-            if ((!s1Mae && (s1.contains("前頭") || hasPrefix(s1, "前"))) ||
-                (!s2Mae && (s2.contains("前頭") || hasPrefix(s2, "前")))
-            ) {
-                mask = mask or (1 shl 4)
-            }
-            if ((!s1Mae && (s1.contains("十両") || hasPrefix(s1, "十"))) ||
-                (!s2Mae && (s2.contains("十両") || hasPrefix(s2, "十")))
-            ) {
-                mask = mask or (1 shl 5)
-            }
-            if ((!s1Mae && (s1.contains("幕下") || hasPrefix(s1, "下"))) ||
-                (!s2Mae && (s2.contains("幕下") || hasPrefix(s2, "下")))
-            ) {
-                mask = mask or (1 shl 6)
-            }
-            if ((!s1Mae && (s1.contains("三段目") || hasPrefix(s1, "三"))) ||
-                (!s2Mae && (s2.contains("三段目") || hasPrefix(s2, "三")))
-            ) {
-                mask = mask or (1 shl 7)
-            }
-            if ((!s1Mae && (s1.contains("序二段") || hasPrefix(s1, "二"))) ||
-                (!s2Mae && (s2.contains("序二段") || hasPrefix(s2, "二")))
-            ) {
-                mask = mask or (1 shl 8)
-            }
-            if ((!s1Mae && (s1.contains("序ノ口") || s1.contains("序の口") || hasPrefix(s1, "口"))) ||
-                (!s2Mae && (s2.contains("序ノ口") || s2.contains("序の口") || hasPrefix(s2, "口")))
-            ) {
-                mask = mask or (1 shl 9)
-            }
-            return mask
+            val t = computePrimaryRankTier(hrSumodb, hrOfficial)
+            return if (t in 1..10) 1 shl (t - 1) else 0
         }
     }
 
@@ -5157,9 +5823,13 @@ class SumoDatabase(private val context: Context) {
         d.rawQuery(
             """
             SELECT h.heya_id, h.name, h.short_name, h.postal_code, h.address, h.area_group,
-                   (SELECT COUNT(*) FROM heya_rikishi_roster r WHERE r.heya_id = h.heya_id) AS rk_cnt,
+                   (SELECT COUNT(*) FROM heya_rikishi_roster hr
+                    LEFT JOIN rikishi rk ON rk.nsk_id = hr.nsk_id
+                    WHERE hr.heya_id = h.heya_id AND COALESCE(rk.is_retired, 0) = 0) AS rk_cnt,
                    (SELECT COUNT(*) FROM heya_staff s WHERE s.heya_id = h.heya_id) AS st_cnt,
-                   (SELECT COUNT(*) FROM heya_rikishi_roster r WHERE r.heya_id = h.heya_id AND r.division_code IN (1, 2)) AS sek_cnt
+                   (SELECT COUNT(*) FROM heya_rikishi_roster hr
+                    LEFT JOIN rikishi rk ON rk.nsk_id = hr.nsk_id
+                    WHERE hr.heya_id = h.heya_id AND hr.division_code IN (1, 2) AND COALESCE(rk.is_retired, 0) = 0) AS sek_cnt
             FROM heya h
             ORDER BY h.display_order ASC, h.heya_id ASC
             """,
@@ -5248,11 +5918,11 @@ class SumoDatabase(private val context: Context) {
             d.rawQuery(
                 """
                 SELECT hr.nsk_id, r.id AS rid, hr.division, hr.rank_name, hr.shikona,
-                       hr.shikona_kana, r.thumb_local_path
+                       hr.shikona_kana, COALESCE(r.thumb_local_path, r.photo_local_path, r.sumodb_photo_local_path) AS thumb_local_path
                 FROM heya_rikishi_roster hr
                 LEFT JOIN rikishi r ON r.nsk_id = hr.nsk_id
-                WHERE hr.heya_id = ?
-                ORDER BY hr.sort_order ASC
+                WHERE hr.heya_id = ? AND COALESCE(r.is_retired, 0) = 0
+                ORDER BY COALESCE(hr.division_code, 9) ASC, hr.sort_order ASC
                 """,
                 arrayOf(hid)
             ).use { c ->
@@ -5383,14 +6053,23 @@ class SumoDatabase(private val context: Context) {
         val out = ArrayList<RekidaiItem>(80)
         d.rawQuery(
             """
-            SELECT profile_id, role_type, list_order, generation, generation_label, era_group,
-                   shikona, shikona_kana, real_name, heya_name, tenure_raw, birth_date_raw,
-                   shusshin, height_cm, weight_kg, tokuiwaza, thumb_local_path, photo_local_path,
-                   yusho_makuuchi, career_record_raw, makuuchi_record_raw, debut_raw, intai_raw,
-                   linked_rikishi_id
-            FROM rekidai_yokozuna_ozeki
-            WHERE role_type = ?
-            ORDER BY list_order DESC
+            SELECT y.profile_id, y.role_type, y.list_order, y.generation, y.generation_label, y.era_group,
+                   y.shikona, y.shikona_kana, y.real_name,
+                   CASE WHEN r.id IS NOT NULL AND (r.is_retired = 0 OR r.intai_basho > '202611') THEN COALESCE(NULLIF(r.heya_name, ''), y.heya_name) ELSE y.heya_name END,
+                   y.tenure_raw, y.birth_date_raw, y.shusshin,
+                   CASE WHEN r.id IS NOT NULL AND (r.is_retired = 0 OR r.intai_basho > '202611') THEN COALESCE(r.height_cm, y.height_cm) ELSE y.height_cm END,
+                   CASE WHEN r.id IS NOT NULL AND (r.is_retired = 0 OR r.intai_basho > '202611') THEN COALESCE(r.weight_kg, y.weight_kg) ELSE y.weight_kg END,
+                   y.tokuiwaza, y.thumb_local_path, y.photo_local_path,
+                   CASE WHEN r.id IS NOT NULL AND (r.is_retired = 0 OR r.intai_basho > '202611') THEN COALESCE(r.yusho_makuuchi, y.yusho_makuuchi) ELSE y.yusho_makuuchi END,
+                   CASE WHEN r.id IS NOT NULL AND (r.is_retired = 0 OR r.intai_basho > '202611') THEN COALESCE(NULLIF(r.career_record_raw, ''), y.career_record_raw) ELSE y.career_record_raw END,
+                   CASE WHEN r.id IS NOT NULL AND (r.is_retired = 0 OR r.intai_basho > '202611') THEN COALESCE(NULLIF(r.makuuchi_record_raw, ''), y.makuuchi_record_raw) ELSE y.makuuchi_record_raw END,
+                   y.debut_raw,
+                   CASE WHEN r.id IS NOT NULL AND (r.is_retired = 0 OR r.intai_basho > '202611') THEN COALESCE(NULLIF(r.intai_raw, ''), y.intai_raw) ELSE y.intai_raw END,
+                   y.linked_rikishi_id
+            FROM rekidai_yokozuna_ozeki y
+            LEFT JOIN rikishi r ON r.id = y.linked_rikishi_id
+            WHERE y.role_type = ?
+            ORDER BY y.list_order DESC
             """,
             arrayOf(roleType)
         ).use { c ->

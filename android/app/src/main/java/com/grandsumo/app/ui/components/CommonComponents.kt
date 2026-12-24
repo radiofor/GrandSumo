@@ -1169,7 +1169,8 @@ fun formatBashoIdEraJp(bashoId: String): String {
         y > 1989 || (y == 1989 && m >= 1) -> "平成${if (y == 1989) "元" else (y - 1988)}年"
         y > 1926 || (y == 1926 && m == 12) -> "昭和${if (y == 1926) "元" else (y - 1925)}年"
         y > 1912 || (y == 1912 && m >= 8) -> "大正${if (y == 1912) "元" else (y - 1911)}年"
-        y >= 1868 -> "明治${if (y == 1868) "元" else (y - 1867)}年"
+        y > 1868 || (y == 1868 && m >= 9) -> "明治${if (y == 1868) "元" else (y - 1867)}年"
+        y > 1865 || (y == 1865 && m >= 5) -> "慶応${if (y == 1865) "元" else (y - 1864)}年"
         else -> "${y}年"
     }
     return "${eraPrefix}${m}月"
@@ -1307,28 +1308,31 @@ fun formatBirthDateJp(raw: String?, iso: String?): String? {
 private val DASH_PLACEHOLDER_REGEX = Regex("""^[-—–－\s]+$""")
 private val TRAILING_DASH_PLACEHOLDER_REGEX = Regex("""\s+[-—–－]{3,}$""")
 
-/** Removes trailing dash placeholders (e.g. "国の富士 -----------") from historical shikona strings. */
+/** Removes BOM and trailing dash placeholders (e.g. "国の富士 -----------") from historical shikona/kana strings. */
 fun cleanShikonaDisplay(raw: String?): String {
-    val s = raw?.trim() ?: return ""
+    val s = raw?.replace("\uFEFF", "")?.trim() ?: return ""
     if (s.isEmpty() || DASH_PLACEHOLDER_REGEX.matches(s)) return ""
     return s.replace(TRAILING_DASH_PLACEHOLDER_REGEX, "").trim()
 }
 
+private val INVALID_BIRTHPLACE_TOKENS = setOf("-", "—", "–", "－", "不明", "?", "？", "なし")
+
 /**
  * Returns the full official birthplace string (municipality-level from sumo.or.jp when available).
- * Filters out pure dash placeholders and optionally simplifies "A → B" transfers to "B" in compact cards.
+ * Filters out dash/unknown placeholders and shifted numeric basho dates (e.g. "1958.01", "1764.03"),
+ * and optionally simplifies "A → B" transfers to "B" in compact cards.
  */
 fun formatBirthplace(raw: String?, compact: Boolean = false): String? {
-    val s = raw?.trim()?.ifBlank { null } ?: return null
-    if (DASH_PLACEHOLDER_REGEX.matches(s)) return null
+    val s = raw?.replace("\uFEFF", "")?.trim()?.ifBlank { null } ?: return null
+    if (DASH_PLACEHOLDER_REGEX.matches(s) || s in INVALID_BIRTHPLACE_TOKENS || s[0].isDigit()) return null
     if (compact && s.contains("→")) {
         val latest = s.substringAfterLast("→").trim()
-        if (latest.isNotEmpty() && !DASH_PLACEHOLDER_REGEX.matches(latest)) return latest
+        if (latest.isNotEmpty() && !DASH_PLACEHOLDER_REGEX.matches(latest) && latest !in INVALID_BIRTHPLACE_TOKENS && !latest[0].isDigit()) {
+            return latest
+        }
     }
     return s
 }
-
-private val INVALID_BIRTHPLACE_TOKENS = setOf("-", "—", "–", "－", "不明", "?", "？", "なし")
 
 /**
  * Extracts Prefecture / Country prefix from a detailed birthplace string for Search filtering.
@@ -1390,6 +1394,7 @@ fun parseKanjiOrArabicInt(raw: String): Int? {
  */
 fun parseJapaneseBashoId(raw: String?): String? {
     val s = raw?.trim()?.ifBlank { null }?.let(::normalizeFullWidthDigits) ?: return null
+    if (s.contains("大阪")) return null
     BASHO_6_REGEX.find(s)?.let { m ->
         return m.groupValues[1] + m.groupValues[2]
     }

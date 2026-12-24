@@ -137,35 +137,105 @@ private data class ShikonaStageStats(
             if (absences > 0) append("${absences}休")
         }
     val periodLabel: String
-        get() = if (startBashoId == endBashoId) {
-            "${formatBashoIdJp(startBashoId)}（${bashoCount}場所）"
-        } else {
-            "${formatBashoIdJp(startBashoId)}〜${formatBashoIdJp(endBashoId)}（${bashoCount}場所）"
+        get() {
+            val countSuffix = if (bashoCount > 0) "（${bashoCount}場所）" else "（番付外）"
+            return if (startBashoId == endBashoId) {
+                "${formatBashoIdJp(startBashoId)}$countSuffix"
+            } else {
+                "${formatBashoIdJp(startBashoId)}〜${formatBashoIdJp(endBashoId)}$countSuffix"
+            }
         }
 }
 
-private fun normalizeStageGlyphVariants(name: String): String {
-    if (name.isEmpty()) return name
-    val sb = StringBuilder(name.length)
-    var i = 0
-    while (i < name.length) {
-        val cp = name.codePointAt(i)
-        when (cp) {
-            '﨑'.code -> sb.append('崎')
-            '濵'.code -> sb.append('濱')
-            '髙'.code -> sb.append('高')
-            0x20BB7 -> sb.append('吉')
-            else -> sb.appendCodePoint(cp)
+private fun normalizeStageGlyphVariants(name: String): String =
+    SumoDatabase.normalizeShikonaGlyphs(name)
+
+private fun extractBaseShikonaForStage(raw: String): String =
+    SumoDatabase.extractBaseShikona(cleanShikonaDisplay(raw))
+
+private fun countDistinctBaseShikonaStages(history: String?): List<String> {
+    if (history.isNullOrBlank()) return emptyList()
+    val out = ArrayList<String>(4)
+    var lastKey = ""
+    for (part in history.split("→")) {
+        val base = extractBaseShikonaForStage(part)
+        if (base.isEmpty()) continue
+        val key = normalizeStageGlyphVariants(base)
+        if (key != lastKey) {
+            out.add(key)
+            lastKey = key
         }
-        i += Character.charCount(cp)
     }
-    return sb.toString()
+    return out
 }
 
-private fun extractBaseShikonaForStage(raw: String): String {
-    val cleaned = cleanShikonaDisplay(raw).trim()
-    if (cleaned.isEmpty()) return ""
-    return cleaned.split(WHITESPACE_SPLIT_REGEX).firstOrNull().orEmpty()
+/**
+ * Selects the most complete 改名歴 display string:
+ *  - Prefers JSA official `shikonaHistory` when equally complete (concise format),
+ *  - Upgrades to `shikonaHistorySumodb` when SumoDB captures strictly more base-shikona stages
+ *    and ends on the same base shikona as either `official` or the wrestler's actual final banzuke stage,
+ *    OR when `official` has no `"→"` while `sumodb` captures given-name renames (e.g. 豊昇龍 知勝 → 豊昇龍 智勝),
+ *  - Synthesizes from `shikonaStages` if both DB strings are blank and >= 2 stages exist,
+ *  - Safety-appends any newer banzuke stages not yet mirrored in DB history.
+ */
+private fun chooseBestShikonaHistoryDisplay(
+    official: String?,
+    sumodb: String?,
+    stages: List<ShikonaStageStats>
+): String? {
+    val offTrim = official?.replace("\uFEFF", "")?.trim()?.ifBlank { null }
+    val sdbTrim = sumodb?.replace("\uFEFF", "")?.trim()?.ifBlank { null }
+    val latestBanzukeKey = stages.lastOrNull()?.shikona?.let(::normalizeStageGlyphVariants)
+    var chosen = when {
+        offTrim != null && sdbTrim != null -> {
+            val offStages = countDistinctBaseShikonaStages(offTrim)
+            val sdbStages = countDistinctBaseShikonaStages(sdbTrim)
+            val sdbMatchesTail = sdbStages.isNotEmpty() && (
+                (offStages.isNotEmpty() && sdbStages.last() == offStages.last()) ||
+                    (latestBanzukeKey != null && sdbStages.last() == latestBanzukeKey)
+                )
+            val givenNameRenameOnly = !offTrim.contains("→") && sdbTrim.contains("→") &&
+                offStages.isNotEmpty() && sdbStages.isNotEmpty() && sdbStages.last() == offStages.last()
+            if ((sdbStages.size > offStages.size && sdbMatchesTail) || givenNameRenameOnly) {
+                sdbTrim
+            } else {
+                offTrim
+            }
+        }
+        offTrim != null -> offTrim
+        sdbTrim != null -> sdbTrim
+        stages.size >= 2 -> stages.joinToString(" → ") { it.shikona }
+        else -> null
+    }
+    if (chosen != null && stages.size >= 2) {
+        val chosenStages = countDistinctBaseShikonaStages(chosen)
+        val chosenTail = chosenStages.lastOrNull()
+        if (chosenTail != null) {
+            val matchIdx = stages.indexOfLast { normalizeStageGlyphVariants(it.shikona) == chosenTail }
+            if (matchIdx in 0 until stages.lastIndex) {
+                val sb = StringBuilder(chosen)
+                for (idx in (matchIdx + 1)..stages.lastIndex) {
+                    sb.append(" → ").append(stages[idx].shikona)
+                }
+                chosen = sb.toString()
+            }
+        }
+    }
+    return chosen
+}
+
+private fun formatProfileHighestRankDisplay(p: RikishiProfile): String? {
+    val sdb = p.highestRankSumodb?.trim()?.ifBlank { null }
+    val off = p.highestRank?.trim()?.ifBlank { null }
+    if (off != null && off.startsWith("第") && off.contains("横綱") && (sdb == null || sdb.contains("横綱"))) {
+        return off
+    }
+    return sdb ?: off
+}
+
+private fun cleanPromoRawOrBasho(raw: String?, bashoId: String?): String? {
+    val cleanRaw = raw?.trim()?.takeIf { it.isNotEmpty() && !it.contains("不明") }
+    return cleanRaw ?: bashoId?.trim()?.ifBlank { null }?.let(::formatBashoIdJp)
 }
 
 private fun buildShikonaStages(rowsDesc: List<BanzukeRow>): List<ShikonaStageStats> {
@@ -198,8 +268,12 @@ private fun buildShikonaStages(rowsDesc: List<BanzukeRow>): List<ShikonaStageSta
                 stages.add(it)
             }
         }
-        cur.bashoCount++
-        if (row.wins != null || row.losses != null || row.absences != null) {
+        val isBanzukegai = row.divisionCode == 8 || row.rankName == "番付外" || row.rankValue >= 1200
+        val isRankedOfficial = row.divisionCode in 1..6 && !isBanzukegai && !row.rankName.contains("前相")
+        if (!isBanzukegai) {
+            cur.bashoCount++
+        }
+        if (isRankedOfficial && (row.wins != null || row.losses != null || row.absences != null)) {
             cur.hasStats = true
             cur.wins += row.wins ?: 0
             cur.losses += row.losses ?: 0
@@ -236,7 +310,12 @@ private fun buildShikonaStages(rowsDesc: List<BanzukeRow>): List<ShikonaStageSta
  * Computes the top-right age badge for a Rikishi profile.
  * Returns Pair(label, isDeceased): e.g. ("66歳", false) for living, ("72歳没", true) or ("故人", true) for deceased.
  */
-private fun computeRikishiAgeBadge(birthDate: String?, sumodbExtraFieldsJson: String?): Pair<String, Boolean>? {
+private fun computeRikishiAgeBadge(
+    birthDate: String?,
+    sumodbExtraFieldsJson: String?,
+    isRetired: Boolean = false,
+    nskId: Int? = null
+): Pair<String, Boolean>? {
     val deathRaw = sumodbExtraFieldsJson?.let { raw ->
         try { JSONObject(raw).optString("没年月日", "").trim().ifBlank { null } } catch (_: Exception) { null }
     }
@@ -292,6 +371,8 @@ private fun computeRikishiAgeBadge(birthDate: String?, sumodbExtraFieldsJson: St
     if (dob != null) {
         val todayJst = LocalDate.now(ZoneId.of("Asia/Tokyo"))
         val age = Period.between(dob, todayJst).years
+        // Suppress unverified living-age badges for pre-war SumoDB-only retired wrestlers missing death records
+        if (isRetired && nskId == null && age >= 85) return null
         if (age in 14..100) return "${age}歳" to false
     }
     return null
@@ -378,8 +459,8 @@ fun RikishiDetailScreen(
     val nav = LocalSumoNavigator.current
     val tabs = remember { listOf("基本情報", "場所戦績", "対戦相手", "決まり手", "体格推移") }
     val shikonaStages = remember(banzukeHist) { buildShikonaStages(banzukeHist) }
-    val ageBadge = remember(p?.birthDate, p?.sumodbExtraFieldsJson) {
-        p?.let { computeRikishiAgeBadge(it.birthDate, it.sumodbExtraFieldsJson) }
+    val ageBadge = remember(p?.birthDate, p?.sumodbExtraFieldsJson, p?.isRetired, p?.nskId) {
+        p?.let { computeRikishiAgeBadge(it.birthDate, it.sumodbExtraFieldsJson, it.isRetired, it.nskId) }
     }
 
     Column(
@@ -445,7 +526,7 @@ fun RikishiDetailScreen(
             val rankLine = if (isProfileActive) {
                 "現役：${loadedProfile.currentRank}"
             } else {
-                "最高位：${loadedProfile.highestRank ?: loadedProfile.highestRankSumodb ?: "不明"}（引退）"
+                "最高位：${formatProfileHighestRankDisplay(loadedProfile) ?: "不明"}（引退）"
             }
             val heroHeya = formatHeyaName(loadedProfile.heyaName)
             val heroShusshin = formatBirthplace(loadedProfile.shusshin)
@@ -889,10 +970,30 @@ private fun ProfileBasicTab(
             item { SectionBanner("基本プロフィール") }
             item {
                 val cleanKana = remember(p.shikonaKana) { cleanShikonaDisplay(p.shikonaKana).ifBlank { null } }
-                InfoKeyValueRow("四股名", listOfNotNull(cleanShikonaDisplay(p.shikona).ifBlank { null }, cleanKana?.let { "（$it）" }).joinToString(" "))
-                InfoKeyValueRow("本名", p.realName ?: p.realNameSumodb)
-                if (!p.realNameSumodb.isNullOrBlank() && p.realNameSumodb != p.realName) {
-                    InfoKeyValueRow("本名変遷", p.realNameSumodb)
+                val cleanShikona = remember(p.shikona) { cleanShikonaDisplay(p.shikona).ifBlank { null } }
+                InfoKeyValueRow("四股名", listOfNotNull(cleanShikona, cleanKana?.let { "（$it）" }).joinToString(" "))
+                val (displayRealName, displayRealNameHistory) = remember(p.realName, p.realNameSumodb, p.shikona, p.shikonaKana) {
+                    val offRn = p.realName?.trim()?.ifBlank { null }
+                    val sdbRn = p.realNameSumodb?.trim()?.ifBlank { null }
+                    val sdbHasTransition = sdbRn != null && sdbRn.contains("→")
+                    val offNorm = offRn?.let { SumoDatabase.normalizeQueryToken(it) }
+                    val shNorm = SumoDatabase.normalizeQueryToken(cleanShikonaDisplay(p.shikona))
+                    val kanaNorm = SumoDatabase.normalizeQueryToken(cleanShikonaDisplay(p.shikonaKana))
+                    val offIsPlaceholderShikona = offNorm != null && (offNorm == shNorm || (kanaNorm.isNotEmpty() && offNorm == kanaNorm))
+                    val sdbTail = if (sdbHasTransition) sdbRn.substringAfterLast("→").trim() else sdbRn
+                    val sdbTailMatchesOff = sdbHasTransition && offNorm != null &&
+                        SumoDatabase.normalizeQueryToken(sdbTail.orEmpty()) == offNorm
+                    val primary = when {
+                        offRn == null -> sdbRn
+                        offIsPlaceholderShikona && sdbRn != null && !sdbTailMatchesOff -> sdbTail ?: sdbRn
+                        else -> offRn
+                    }
+                    val hist = if (sdbHasTransition && sdbRn != primary) sdbRn else null
+                    primary to hist
+                }
+                InfoKeyValueRow("本名", displayRealName)
+                if (displayRealNameHistory != null) {
+                    InfoKeyValueRow("本名変遷", displayRealNameHistory)
                 }
                 val birthLabel = remember(p.birthDateRaw, p.birthDate) { formatBirthDateJp(p.birthDateRaw, p.birthDate) }
                 InfoKeyValueRow("生年月日", birthLabel)
@@ -943,25 +1044,41 @@ private fun ProfileBasicTab(
                     }
                     ProfileActionChipRow(label = "得意技", chips = tokuiChips)
                 }
-                InfoKeyValueRow("改名歴", p.shikonaHistory ?: p.shikonaHistorySumodb)
+                val displayShikonaHistory = remember(p.shikonaHistory, p.shikonaHistorySumodb, shikonaStages) {
+                    chooseBestShikonaHistoryDisplay(p.shikonaHistory, p.shikonaHistorySumodb, shikonaStages)
+                }
+                InfoKeyValueRow("改名歴", displayShikonaHistory)
                 InfoKeyValueRow("年寄名跡", p.toshiyoriHistory)
             }
 
             item(key = "sec_promo", contentType = "banner") { SectionBanner("昇進・番付履歴", "場所タップで番付へ") }
             item(key = "card_promo", contentType = "info_card") {
-                val promoBids = remember(p.id, p.debutBasho, p.debutRaw, p.shinJuryoRaw, p.shinNyumakuRaw, p.shinSanyakuRaw, p.ozekiPromoRaw, p.yokozunaPromoRaw, p.intaiBasho, p.intaiRaw) {
+                val dataRevision = LocalDataRevision.current
+                var bashoSetLoaded by remember(dataRevision) { mutableStateOf(db.peekAllBashos().isNotEmpty()) }
+                LaunchedEffect(dataRevision) {
+                    if (!bashoSetLoaded) {
+                        db.getAllBashos()
+                        bashoSetLoaded = true
+                    }
+                }
+                fun validPromoBid(bid: String?): String? {
+                    val b = bid?.trim()?.ifBlank { null } ?: return null
+                    val exists = db.peekHasBasho(b)
+                    return if (exists == false) null else b
+                }
+                val promoBids = remember(p.id, p.debutBasho, p.debutRaw, p.shinJuryoRaw, p.shinNyumakuRaw, p.shinSanyakuRaw, p.ozekiPromoRaw, p.yokozunaPromoRaw, p.intaiBasho, p.intaiRaw, bashoSetLoaded) {
                     listOf(
-                        p.debutBasho?.ifBlank { null } ?: parseJapaneseBashoId(p.debutRaw),
-                        parseJapaneseBashoId(p.shinJuryoRaw),
-                        parseJapaneseBashoId(p.shinNyumakuRaw),
-                        parseJapaneseBashoId(p.shinSanyakuRaw),
-                        parseJapaneseBashoId(p.ozekiPromoRaw),
-                        parseJapaneseBashoId(p.yokozunaPromoRaw),
-                        p.intaiBasho?.ifBlank { null } ?: parseJapaneseBashoId(p.intaiRaw)
+                        validPromoBid(p.debutBasho?.ifBlank { null } ?: parseJapaneseBashoId(p.debutRaw)),
+                        validPromoBid(parseJapaneseBashoId(p.shinJuryoRaw)),
+                        validPromoBid(parseJapaneseBashoId(p.shinNyumakuRaw)),
+                        validPromoBid(parseJapaneseBashoId(p.shinSanyakuRaw)),
+                        validPromoBid(parseJapaneseBashoId(p.ozekiPromoRaw)),
+                        validPromoBid(parseJapaneseBashoId(p.yokozunaPromoRaw)),
+                        validPromoBid(p.intaiBasho?.ifBlank { null } ?: parseJapaneseBashoId(p.intaiRaw))
                     )
                 }
-                InfoKeyValueRow("最高位", p.highestRankSumodb ?: p.highestRank)
-                InfoKeyValueRow("初土俵", p.debutRaw ?: p.debutBasho?.let(::formatBashoIdJp), onClick = promoBids[0]?.let { bid -> { onOpenBanzuke(bid) } })
+                InfoKeyValueRow("最高位", formatProfileHighestRankDisplay(p))
+                InfoKeyValueRow("初土俵", cleanPromoRawOrBasho(p.debutRaw, p.debutBasho), onClick = promoBids[0]?.let { bid -> { onOpenBanzuke(bid) } })
                 InfoKeyValueRow("新十両", p.shinJuryoRaw, onClick = promoBids[1]?.let { bid -> { onOpenBanzuke(bid) } })
                 InfoKeyValueRow("新入幕", p.shinNyumakuRaw, onClick = promoBids[2]?.let { bid -> { onOpenBanzuke(bid) } })
                 InfoKeyValueRow("新三役", p.shinSanyakuRaw, onClick = promoBids[3]?.let { bid -> { onOpenBanzuke(bid) } })
@@ -969,7 +1086,7 @@ private fun ProfileBasicTab(
                 InfoKeyValueRow("横綱昇進", p.yokozunaPromoRaw, onClick = promoBids[5]?.let { bid -> { onOpenBanzuke(bid) } })
                 val isBasicActive = !p.isRetired && !p.currentRank.isNullOrBlank()
                 if (!isBasicActive) {
-                    InfoKeyValueRow("引退・最終", p.intaiRaw ?: p.intaiBasho?.let(::formatBashoIdJp), onClick = promoBids[6]?.let { bid -> { onOpenBanzuke(bid) } })
+                    InfoKeyValueRow("引退・最終", cleanPromoRawOrBasho(p.intaiRaw, p.intaiBasho), onClick = promoBids[6]?.let { bid -> { onOpenBanzuke(bid) } })
                 }
             }
 

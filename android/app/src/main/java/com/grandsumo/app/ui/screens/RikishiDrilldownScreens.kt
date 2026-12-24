@@ -290,8 +290,9 @@ fun RikishiBashoScreen(
                 val preferBoutStats = pageBoutsLoaded && computedDecided > banzukeDecided
                 val kinboshiDays = remember(pageBouts, pageBanzuke) {
                     pageBouts.filter { b ->
+                        val isFusen = b.isFusensho || b.kimariteName?.trim() == "不戦"
                         b.didWin == true && isKinboshiBout(
-                            b.divisionCode, b.isPlayoff, b.isFusensho,
+                            b.divisionCode, b.isPlayoff, isFusen,
                             b.myRank ?: pageBanzuke?.fullRankName, b.opponentRank
                         )
                     }.map { it.day }.toSet()
@@ -494,8 +495,9 @@ fun RikishiBashoScreen(
                 val cleanOppRec = remember(b.opponentRecordRaw) { cleanRecordRaw(b.opponentRecordRaw) }
                 val won = b.didWin == true
                 val isKinboshi = remember(b, pageBanzuke) {
+                    val isFusen = b.isFusensho || b.kimariteName?.trim() == "不戦"
                     won && isKinboshiBout(
-                        b.divisionCode, b.isPlayoff, b.isFusensho,
+                        b.divisionCode, b.isPlayoff, isFusen,
                         b.myRank ?: pageBanzuke?.fullRankName, b.opponentRank
                     )
                 }
@@ -894,7 +896,7 @@ fun RikishiOpponentScreen(
     val winsA = remember(bouts, rikishiId) { bouts.count { it.winnerRikishiId == rikishiId } }
     val winsB = remember(bouts, opponentId) { bouts.count { it.winnerRikishiId == opponentId } }
     val playoffBouts = remember(bouts) { bouts.filter { it.isPlayoff } }
-    val fusenBouts = remember(bouts) { bouts.filter { it.isFusensho } }
+    val fusenBouts = remember(bouts) { bouts.filter { it.isFusensho || it.kimariteName?.trim() == "不戦" } }
     val distinctDivs = remember(bouts) { bouts.map { it.divisionCode }.distinct().sorted() }
     val summaryNotes = remember(bouts, distinctDivs, playoffBouts, fusenBouts, rikishiId, opponentId) {
         buildList {
@@ -1003,7 +1005,7 @@ fun RikishiOpponentScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             val subA = listOfNotNull(
-                                profileA?.highestRank?.ifBlank { null },
+                                profileA?.highestRankSumodb?.ifBlank { null } ?: profileA?.highestRank?.ifBlank { null },
                                 formatHeyaName(profileA?.heyaName, withSuffix = false)
                             ).joinToString("・")
                             if (subA.isNotBlank()) {
@@ -1119,7 +1121,7 @@ fun RikishiOpponentScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             val subB = listOfNotNull(
-                                profileB?.highestRank?.ifBlank { null },
+                                profileB?.highestRankSumodb?.ifBlank { null } ?: profileB?.highestRank?.ifBlank { null },
                                 formatHeyaName(profileB?.heyaName, withSuffix = false)
                             ).joinToString("・")
                             if (subB.isNotBlank()) {
@@ -1233,22 +1235,23 @@ fun RikishiOpponentScreen(
                 val bName = (if (aIsEast) b.westShikona else b.eastShikona).substringBefore(" ")
                 val aWon = b.winnerRikishiId == rikishiId
                 val bWon = b.winnerRikishiId == opponentId
+                val isFusenBout = b.isFusensho || b.kimariteName?.trim() == "不戦"
                 val isKinboshi = when {
-                    aWon -> isKinboshiBout(b.divisionCode, b.isPlayoff, b.isFusensho, aRank, bRank)
-                    bWon -> isKinboshiBout(b.divisionCode, b.isPlayoff, b.isFusensho, bRank, aRank)
+                    aWon -> isKinboshiBout(b.divisionCode, b.isPlayoff, isFusenBout, aRank, bRank)
+                    bWon -> isKinboshiBout(b.divisionCode, b.isPlayoff, isFusenBout, bRank, aRank)
                     else -> false
                 }
                 val markA = when {
-                    aWon -> if (isKinboshi) '★' else if (b.isFusensho) '□' else '○'
-                    bWon -> if (b.isFusensho) '■' else '●'
-                    b.isFusensho -> '■'
+                    aWon -> if (isKinboshi) '★' else if (isFusenBout) '□' else '○'
+                    bWon -> if (isFusenBout) '■' else '●'
+                    isFusenBout -> '■'
                     b.winnerSide == "draw" -> '△'
                     else -> '-'
                 }
                 val markB = when {
-                    bWon -> if (isKinboshi) '★' else if (b.isFusensho) '□' else '○'
-                    aWon -> if (b.isFusensho) '■' else '●'
-                    b.isFusensho -> '■'
+                    bWon -> if (isKinboshi) '★' else if (isFusenBout) '□' else '○'
+                    aWon -> if (isFusenBout) '■' else '●'
+                    isFusenBout -> '■'
                     b.winnerSide == "draw" -> '△'
                     else -> '-'
                 }
