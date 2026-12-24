@@ -53,6 +53,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 private val LIVE_SYNC_REGEX = Regex("^(\\d{6})_d(\\d+)\\s*\\(([^)]+)\\)$")
+private val PATCH_BASHO_REGEX = Regex("^(?:patch_)?(\\d{6})_")
 private val LOCAL_TIME_FORMATTER: DateTimeFormatter =
     DateTimeFormatter.ofPattern("yyyy/MM/dd HH:mm", Locale.JAPAN)
 
@@ -61,16 +62,42 @@ private data class FormattedSyncInfo(
     val detailText: String
 )
 
-private fun parseReadableSyncInfo(lastLiveSyncAt: String?, lastPatchId: String?): FormattedSyncInfo {
+private fun formatReadablePatchDetail(patchId: String): String {
+    val m = PATCH_BASHO_REGEX.find(patchId)
+    return if (m != null) {
+        "${formatBashoIdJp(m.groupValues[1])} クラウド更新"
+    } else {
+        "クラウド更新（$patchId）"
+    }
+}
+
+private fun parseReadableSyncInfo(
+    lastLiveSyncAt: String?,
+    lastPatchId: String?,
+    lastPatchUpdatedAt: String?
+): FormattedSyncInfo {
     val rawLive = lastLiveSyncAt?.trim().orEmpty()
     val match = LIVE_SYNC_REGEX.matchEntire(rawLive)
+    val liveInstant = match?.groupValues?.getOrNull(3)?.let { runCatching { Instant.parse(it) }.getOrNull() }
+    val patchInstant = lastPatchUpdatedAt?.trim()?.ifBlank { null }?.let { runCatching { Instant.parse(it) }.getOrNull() }
+
+    val patchIsNewer = !lastPatchId.isNullOrBlank() && (
+        match == null ||
+            (patchInstant != null && (liveInstant == null || patchInstant.isAfter(liveInstant)))
+        )
+
+    if (patchIsNewer && !lastPatchId.isNullOrBlank()) {
+        val timeText = patchInstant?.atZone(ZoneId.systemDefault())?.format(LOCAL_TIME_FORMATTER) ?: "適用済み"
+        return FormattedSyncInfo(
+            updatedAtText = timeText,
+            detailText = formatReadablePatchDetail(lastPatchId)
+        )
+    }
     if (match != null) {
         val bashoId = match.groupValues[1]
         val day = match.groupValues[2].toIntOrNull()
         val iso = match.groupValues[3]
-        val timeText = runCatching {
-            Instant.parse(iso).atZone(ZoneId.systemDefault()).format(LOCAL_TIME_FORMATTER)
-        }.getOrElse { iso }
+        val timeText = liveInstant?.atZone(ZoneId.systemDefault())?.format(LOCAL_TIME_FORMATTER) ?: iso
         val dayLabel = when {
             day == 16 -> "優勝決定戦"
             day != null && day in 1..15 -> "${day}日目"
@@ -78,9 +105,6 @@ private fun parseReadableSyncInfo(lastLiveSyncAt: String?, lastPatchId: String?)
         }
         val detail = listOf(formatBashoIdJp(bashoId), dayLabel).filter { it.isNotBlank() }.joinToString(" ")
         return FormattedSyncInfo(updatedAtText = timeText, detailText = detail)
-    }
-    if (!lastPatchId.isNullOrBlank()) {
-        return FormattedSyncInfo(updatedAtText = "適用済み", detailText = lastPatchId)
     }
     return FormattedSyncInfo(updatedAtText = "未更新", detailText = "初期収録データ")
 }
@@ -100,8 +124,8 @@ fun DataSyncScreen(
         stats = db.getOverviewStats()
     }
 
-    val syncInfo = remember(stats?.lastLiveSyncAt, stats?.lastPatchId) {
-        parseReadableSyncInfo(stats?.lastLiveSyncAt, stats?.lastPatchId)
+    val syncInfo = remember(stats?.lastLiveSyncAt, stats?.lastPatchId, stats?.lastPatchUpdatedAt) {
+        parseReadableSyncInfo(stats?.lastLiveSyncAt, stats?.lastPatchId, stats?.lastPatchUpdatedAt)
     }
 
     val layout = LocalSumoWindowLayout.current
@@ -214,12 +238,12 @@ private fun AlignedDataRow(
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(horizontal = 14.dp, vertical = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically
+        verticalAlignment = Alignment.Top
     ) {
         Text(
             text = label,
             fontSize = 12.sp,
-            lineHeight = 17.sp,
+            lineHeight = 18.sp,
             fontWeight = FontWeight.Medium,
             color = SumoColors.MutedText,
             modifier = Modifier.width(100.dp)
@@ -233,7 +257,12 @@ private fun AlignedDataRow(
             modifier = Modifier.weight(1f)
         )
         if (onClick != null) {
-            ChevronGlyph(isLeft = false, color = SumoColors.Link, size = 10.dp)
+            Box(
+                modifier = Modifier.height(18.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                ChevronGlyph(isLeft = false, color = SumoColors.Link, size = 10.dp)
+            }
         }
     }
 }

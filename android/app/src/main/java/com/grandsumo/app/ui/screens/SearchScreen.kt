@@ -574,7 +574,7 @@ fun SearchScreen(
                                 selectedUni = null
                                 sortMode = "default"
                             }
-                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                            .padding(horizontal = 9.dp, vertical = 5.dp)
                     )
                 }
             }
@@ -883,6 +883,7 @@ fun RikishiSummaryRow(
     db: SumoDatabase,
     r: RikishiSummary,
     trailingStat: String? = null,
+    trailingSubStat: String? = null,
     modifier: Modifier = Modifier,
     useOuterHorizontalPadding: Boolean = true,
     onClick: () -> Unit
@@ -897,8 +898,8 @@ fun RikishiSummaryRow(
     val rankLabel = remember(isActive, r.currentRank, r.highestRank) {
         if (isActive) "現役 ${r.currentRank}" else r.highestRank?.let { "最高位 $it" }
     }
-    val heyaDisplay = remember(r.heyaName) { formatHeyaName(r.heyaName, withSuffix = false) }
-    val bpDisplay = remember(r.shusshin) { formatBirthplace(r.shusshin) }
+    val heyaDisplay = remember(r.heyaName) { formatHeyaName(r.heyaName, withSuffix = false, compact = true) }
+    val bpDisplay = remember(r.shusshin) { formatBirthplace(r.shusshin, compact = true) }
     val bpKey = remember(bpDisplay) { extractBirthplaceFilterKey(bpDisplay) }
     val uniDisplay = r.university?.ifBlank { null }
 
@@ -935,7 +936,7 @@ fun RikishiSummaryRow(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.Top
             ) {
                 val identityText = remember(cleanName, cleanKana) {
                     buildAnnotatedString {
@@ -957,28 +958,45 @@ fun RikishiSummaryRow(
                     lineHeight = 18.sp
                 )
                 if (!statText.isNullOrBlank()) {
-                    Box(
-                        modifier = Modifier
-                            .clip(SUMMARY_SHAPE_5)
-                            .background(if (!trailingStat.isNullOrBlank()) SumoColors.GoldSoft else SumoColors.IndigoSoft)
-                            .border(
-                                0.6.dp,
-                                if (!trailingStat.isNullOrBlank()) SumoColors.Gold.copy(alpha = 0.6f) else SumoColors.TableBorder,
-                                SUMMARY_SHAPE_5
-                            )
-                            .padding(horizontal = 6.dp, vertical = 2.5.dp),
-                        contentAlignment = Alignment.Center
+                    Column(
+                        horizontalAlignment = Alignment.End,
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        Text(
-                            text = statText,
-                            style = SumoTightTextStyle,
-                            fontSize = 11.sp,
-                            lineHeight = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (!trailingStat.isNullOrBlank()) SumoColors.AwardGold else SumoColors.Indigo,
-                            maxLines = 1,
-                            softWrap = false
-                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(SUMMARY_SHAPE_5)
+                                .background(if (!trailingStat.isNullOrBlank()) SumoColors.GoldSoft else SumoColors.IndigoSoft)
+                                .border(
+                                    0.6.dp,
+                                    if (!trailingStat.isNullOrBlank()) SumoColors.Gold.copy(alpha = 0.6f) else SumoColors.TableBorder,
+                                    SUMMARY_SHAPE_5
+                                )
+                                .padding(horizontal = 6.dp, vertical = 2.5.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = statText,
+                                style = SumoTightTextStyle,
+                                fontSize = 11.sp,
+                                lineHeight = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (!trailingStat.isNullOrBlank()) SumoColors.AwardGold else SumoColors.Indigo,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                        if (!trailingSubStat.isNullOrBlank()) {
+                            Text(
+                                text = trailingSubStat,
+                                style = SumoTightTextStyle,
+                                fontSize = 9.5.sp,
+                                lineHeight = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = SumoColors.MutedText,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
                     }
                 }
             }

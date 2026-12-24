@@ -58,8 +58,10 @@ import com.grandsumo.app.ui.components.SumoTightTextStyle
 import com.grandsumo.app.ui.components.SumoTopBar
 import com.grandsumo.app.ui.components.TopBarActionButton
 import com.grandsumo.app.ui.components.extractBirthplaceFilterKey
+import com.grandsumo.app.ui.components.formatArrowChainNoSplit
 import com.grandsumo.app.ui.components.formatBirthDateJp
 import com.grandsumo.app.ui.components.formatBirthplace
+import com.grandsumo.app.ui.components.formatRecordLineNoSplit
 import com.grandsumo.app.ui.components.parseJapaneseBashoId
 import com.grandsumo.app.ui.components.sumoOpaqueCrossfade
 import com.grandsumo.app.ui.theme.AdaptiveGridRow
@@ -557,7 +559,7 @@ fun HeyaDetailScreen(
                     val stBpKey = extractBirthplaceFilterKey(stBp)
                     InfoKeyValueRow(
                         "出身地",
-                        stBp,
+                        formatArrowChainNoSplit(stBp),
                         onClick = stBpKey?.let { key ->
                             {
                                 selectedStaff = null
@@ -565,7 +567,8 @@ fun HeyaDetailScreen(
                             }
                         },
                         outerHorizontalPadding = 0.dp,
-                        keyWidth = 76.dp
+                        keyWidth = 76.dp,
+                        collapsibleMaxLines = 2
                     )
                     val cleanDebut = st.debutRaw?.trim()?.ifBlank { null }
                     val cleanHired = st.hiredDateRaw?.trim()?.ifBlank { null }
@@ -608,8 +611,24 @@ fun HeyaDetailScreen(
                         keyWidth = 76.dp
                     )
                     InfoKeyValueRow("元最高位", st.formerHighestRank, outerHorizontalPadding = 0.dp, keyWidth = 76.dp)
-                    InfoKeyValueRow("生涯戦歴", st.careerRecordRaw, outerHorizontalPadding = 0.dp, keyWidth = 76.dp)
-                    InfoKeyValueRow("名跡履歴", st.nameHistory, outerHorizontalPadding = 0.dp, keyWidth = 76.dp)
+                    InfoKeyValueRow(
+                        "生涯戦歴",
+                        remember(st.careerRecordRaw) { formatRecordLineNoSplit(st.careerRecordRaw) },
+                        outerHorizontalPadding = 0.dp,
+                        keyWidth = 76.dp
+                    )
+                    val staffHistFormatted = remember(st.nameHistory) { formatArrowChainNoSplit(st.nameHistory) }
+                    val staffHistCount = remember(st.nameHistory) {
+                        st.nameHistory?.split('→')?.count { it.isNotBlank() } ?: 0
+                    }
+                    InfoKeyValueRow(
+                        "名跡履歴",
+                        staffHistFormatted,
+                        outerHorizontalPadding = 0.dp,
+                        keyWidth = 76.dp,
+                        collapsibleMaxLines = 2,
+                        expandCountLabel = if (staffHistCount >= 3) "全${staffHistCount}件" else null
+                    )
                 }
             },
             confirmButton = {

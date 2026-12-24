@@ -74,6 +74,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -421,6 +422,7 @@ fun SumoTopBar(
     title: String,
     subtitle: String? = null,
     onBack: (() -> Unit)? = null,
+    allowTwoLineTitle: Boolean = false,
     actions: @Composable RowScope.() -> Unit = {}
 ) {
     val navigateHome = LocalNavigateHome.current
@@ -505,8 +507,8 @@ fun SumoTopBar(
                     fontSize = titleFontSp,
                     lineHeight = (titleFontSp.value + 3f).sp,
                     fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    softWrap = false,
+                    maxLines = if (allowTwoLineTitle) 2 else 1,
+                    softWrap = allowTwoLineTitle,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -744,9 +746,21 @@ fun InfoKeyValueRow(
     value: String?,
     onClick: (() -> Unit)? = null,
     outerHorizontalPadding: Dp = 12.dp,
-    keyWidth: Dp = 96.dp
+    keyWidth: Dp = 96.dp,
+    collapsibleMaxLines: Int? = null,
+    expandCountLabel: String? = null
 ) {
     if (value.isNullOrBlank()) return
+    val isCapturing = LocalIsCapturing.current
+    var expanded by remember(value, collapsibleMaxLines) { mutableStateOf(false) }
+    var hasOverflow by remember(value, collapsibleMaxLines) { mutableStateOf(false) }
+    val effectiveExpanded = collapsibleMaxLines == null || expanded || isCapturing
+    val showToggle = collapsibleMaxLines != null && !isCapturing && hasOverflow
+    val rowClick: (() -> Unit)? = when {
+        onClick != null -> onClick
+        showToggle -> { { expanded = !expanded } }
+        else -> null
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -754,7 +768,7 @@ fun InfoKeyValueRow(
             .clip(RoundedCornerShape(10.dp))
             .background(SumoColors.CardBg)
             .border(0.5.dp, SumoColors.TableBorder, RoundedCornerShape(10.dp))
-            .let { if (onClick != null) it.clickable(onClick = onClick) else it }
+            .let { if (rowClick != null) it.clickable(onClick = rowClick) else it }
             .padding(horizontal = 11.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.Top
@@ -767,14 +781,69 @@ fun InfoKeyValueRow(
             fontWeight = FontWeight.Medium,
             modifier = Modifier.width(keyWidth)
         )
-        Text(
-            text = value,
-            color = if (onClick != null) SumoColors.Link else SumoColors.Heading,
-            fontSize = 13.sp,
-            lineHeight = 18.sp,
-            fontWeight = if (onClick != null) FontWeight.SemiBold else FontWeight.Normal,
-            modifier = Modifier.weight(1f)
-        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = value,
+                color = if (onClick != null) SumoColors.Link else SumoColors.Heading,
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                fontWeight = if (onClick != null) FontWeight.SemiBold else FontWeight.Normal,
+                maxLines = if (effectiveExpanded) Int.MAX_VALUE else collapsibleMaxLines!!,
+                overflow = if (effectiveExpanded) TextOverflow.Clip else TextOverflow.Ellipsis,
+                onTextLayout = { res ->
+                    if (collapsibleMaxLines != null) {
+                        val overflows = if (effectiveExpanded) {
+                            res.lineCount > collapsibleMaxLines
+                        } else {
+                            res.hasVisualOverflow
+                        }
+                        hasOverflow = overflows
+                        if (!overflows && expanded && !isCapturing) {
+                            expanded = false
+                        }
+                    }
+                }
+            )
+            if (showToggle) {
+                Row(
+                    modifier = Modifier
+                        .padding(top = 4.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(SumoColors.IndigoSoft)
+                        .clickable { expanded = !expanded }
+                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    val toggleLabel = if (expanded) {
+                        "折りたたむ"
+                    } else if (!expandCountLabel.isNullOrBlank()) {
+                        "すべて表示（$expandCountLabel）"
+                    } else {
+                        "すべて表示"
+                    }
+                    Text(
+                        text = toggleLabel,
+                        style = SumoTightTextStyle,
+                        fontSize = 10.5.sp,
+                        lineHeight = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = SumoColors.Link,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    DropdownArrowGlyph(expanded = expanded, color = SumoColors.Link, size = 8.dp)
+                }
+            }
+        }
+        if (onClick != null) {
+            Box(
+                modifier = Modifier.height(18.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                ChevronGlyph(isLeft = false, color = SumoColors.MutedText, size = 10.dp)
+            }
+        }
     }
 }
 
@@ -1176,7 +1245,12 @@ fun formatBashoIdEraJp(bashoId: String): String {
     return "${eraPrefix}${m}月"
 }
 
-/** Strips matching outer parentheses only when they enclose the entire string, e.g. "(2勝1敗)" -> "2勝1敗". */
+private val RECORD_EMBEDDED_AWARD_REGEX = Regex("\\s*[優同準技殊敢]+\\s*")
+
+/**
+ * Strips matching outer parentheses (e.g. "(2勝1敗)" -> "2勝1敗") and removes legacy embedded
+ * award marks (e.g. "14勝1敗 優技殊敢" -> "14勝1敗") that appear in pre-2013 banzuke rows.
+ */
 fun cleanRecordRaw(raw: String?): String? {
     var s = raw?.trim()?.ifBlank { null } ?: return null
     while (s.length >= 2) {
@@ -1201,21 +1275,24 @@ fun cleanRecordRaw(raw: String?): String? {
         if (!wrapsWhole) break
         s = s.substring(1, s.length - 1).trim()
     }
+    s = s.replace(RECORD_EMBEDDED_AWARD_REGEX, " ").trim()
     return s.ifBlank { null }
 }
 
 /**
  * Official JSA Kinboshi (金星) check:
- * Makuuchi regulation bout (not playoff, not fusensho) where a Maegashira defeats a Yokozuna.
+ * Makuuchi regulation bout (not playoff, not fusensho, not hansoku foul) where a Maegashira defeats a Yokozuna.
  */
 fun isKinboshiBout(
     divisionCode: Int,
     isPlayoff: Boolean,
     isFusensho: Boolean,
     winnerRank: String?,
-    loserRank: String?
+    loserRank: String?,
+    kimariteName: String? = null
 ): Boolean {
     if (divisionCode != 1 || isPlayoff || isFusensho) return false
+    if (kimariteName?.trim() == "反則") return false
     val w = winnerRank?.trim().orEmpty()
     val l = loserRank?.trim().orEmpty()
     val loserIsYokozuna = l.contains("横")
@@ -1284,9 +1361,11 @@ fun formatIsoDateShortMd(iso: String?): String? {
     return "${d.monthValue}/${d.dayOfMonth}"
 }
 
+private val TRAILING_SCRAPED_AGE_REGEX = Regex("""[（(]\s*\d+\s*歳\s*[）)]\s*$""")
+
 /**
- * Formats wrestler birth date uniformly in Japanese era style, preferring valid ISO dates
- * and ignoring malformed historical raw strings without throwing DateTimeParseException.
+ * Formats wrestler/staff birth date uniformly in Japanese era style, preferring valid ISO dates,
+ * stripping stale scraped static age suffixes (e.g. "（54歳）"), and ignoring malformed raw strings.
  */
 fun formatBirthDateJp(raw: String?, iso: String?): String? {
     val cleanIso = iso?.trim()?.ifBlank { null }
@@ -1294,7 +1373,7 @@ fun formatBirthDateJp(raw: String?, iso: String?): String? {
     if (cleanIso != null && isIsoDateLike(cleanIso) && runCatching { LocalDate.parse(cleanIso) }.isSuccess) {
         return formatIsoDateJp(cleanIso)
     }
-    val cleanRaw = raw?.trim()?.ifBlank { null } ?: return null
+    val cleanRaw = raw?.trim()?.replace(TRAILING_SCRAPED_AGE_REGEX, "")?.trim()?.ifBlank { null } ?: return null
     if (cleanRaw == "明治32年1月1日" || cleanRaw == "1899-01-01") return null
     if (isIsoDateLike(cleanRaw) && runCatching { LocalDate.parse(cleanRaw) }.isSuccess) {
         return formatIsoDateJp(cleanRaw)
@@ -1438,10 +1517,79 @@ fun parseJapaneseBashoId(raw: String?): String? {
     return null
 }
 
-fun formatHeyaName(raw: String?, withSuffix: Boolean = true): String? {
+private val INLINE_SPACE_RUN_REGEX = Regex("[ \\t　]+")
+
+/**
+ * Formats arrow-separated history strings (e.g. 改名歴, 年寄名跡, 本名変遷, 部屋変遷) so:
+ *  - Bare "A→B" arrows are normalized with clean spacing,
+ *  - Spaces inside a single name ("照ノ富士 春雄") become non-breaking spaces (\u00A0) so a full name
+ *    never splits across two lines,
+ *  - "\u00A0→ " keeps the arrow glued to the preceding name so line breaks only occur AFTER "→".
+ */
+fun formatArrowChainNoSplit(raw: String?): String? {
+    val s = raw?.replace("\uFEFF", "")?.trim()?.ifBlank { null } ?: return null
+    if ('→' !in s) return s
+    val parts = s.split('→').mapNotNull { seg ->
+        val trimmed = seg.trim()
+        if (trimmed.isEmpty()) null else trimmed.replace(INLINE_SPACE_RUN_REGEX, "\u00A0")
+    }
+    return if (parts.isEmpty()) null else parts.joinToString("\u00A0→ ")
+}
+
+private val RECORD_PAREN_GROUP_REGEX = Regex("[（(][^）)]+[）)]")
+private val RECORD_STAT_UNIT_REGEX = Regex("\\d+(?:勝|敗|休|痛分|分|預|無|出)")
+private val RECORD_SLASH_REGEX = Regex("\\s*([／/])\\s*")
+
+private fun joinWithWordJoiner(token: String): String {
+    if (token.length <= 1) return token
+    return buildString(token.length * 2 - 1) {
+        for (i in token.indices) {
+            if (i > 0) append('\u2060')
+            append(token[i])
+        }
+    }
+}
+
+/**
+ * Prevents ugly mid-token CJK line breaks inside career/makuuchi record lines:
+ *  - Keeps parenthesized basho counts atomic (e.g. "(103場所)" / "（140場所）"),
+ *  - Keeps numeric W/L/A/출 stat units atomic (e.g. "1282出", "155休"),
+ *  - Glues "／" / "/" to the preceding char so breaks occur cleanly AFTER the slash,
+ *  - Keeps short comma-separated award tokens atomic (e.g. "22準優勝", "3殊勲賞") and breaks AFTER "、".
+ */
+fun formatRecordLineNoSplit(raw: String?): String? {
+    val s = raw?.trim()?.ifBlank { null } ?: return null
+    val segments = s.split('、')
+    return buildString(s.length + 48) {
+        segments.forEachIndexed { idx, seg ->
+            val t = seg.trim()
+            if (idx > 0 && t.length in 2..8) {
+                append(joinWithWordJoiner(t))
+            } else {
+                var protected = RECORD_PAREN_GROUP_REGEX.replace(t) { m -> joinWithWordJoiner(m.value) }
+                protected = RECORD_STAT_UNIT_REGEX.replace(protected) { m -> joinWithWordJoiner(m.value) }
+                protected = RECORD_SLASH_REGEX.replace(protected) { m ->
+                    val sl = m.groupValues[1]
+                    if (sl == "/") "\u2060/ " else "\u2060／\u200B"
+                }
+                append(protected)
+            }
+            if (idx < segments.lastIndex) {
+                append('\u2060')
+                append('、')
+            }
+        }
+    }
+}
+
+fun formatHeyaName(raw: String?, withSuffix: Boolean = true, compact: Boolean = false): String? {
     val s = raw?.trim()?.ifBlank { null } ?: return null
     if (DASH_PLACEHOLDER_REGEX.matches(s)) return null
-    if (s.contains("→")) return s
+    if (s.contains("→")) {
+        if (!compact) return s
+        val latest = s.substringAfterLast("→").trim().removeSuffix("部屋").ifBlank { null } ?: return s
+        return if (withSuffix) "${latest}部屋" else latest
+    }
     val clean = s.removeSuffix("部屋").ifBlank { null } ?: return null
     return if (withSuffix) "${clean}部屋" else clean
 }
@@ -1611,5 +1759,145 @@ fun sumoOpaqueCrossfade(durationMs: Int = 185): ContentTransform {
         )
     ).apply {
         targetContentZIndex = 1f
+    }
+}
+
+private val AWARD_MARK_SHAPE = RoundedCornerShape(3.5.dp)
+
+data class AwardMarkStyle(
+    val bg: Color,
+    val border: Color,
+    val text: Color
+)
+
+/**
+ * Distinct Neo-Sumo styling for single-character banzuke award marks:
+ *  - 優 (優勝): Kinpaku Gold fill + Deep Indigo bold text
+ *  - 同 (優勝同点 / 決定戦敗退): CrimsonSoft fill + Crimson border & text
+ *  - 準 (準優勝 / 次点): IndigoSoft fill + Indigo border & text
+ *  - 殊 / 敢 / 技 (三賞): GoldSoft fill + Gold border + AwardGold text
+ */
+fun styleForAwardMark(ch: Char): AwardMarkStyle = when (ch) {
+    '優' -> AwardMarkStyle(
+        bg = SumoColors.Gold,
+        border = SumoColors.AwardGold.copy(alpha = 0.45f),
+        text = SumoColors.Indigo
+    )
+    '同' -> AwardMarkStyle(
+        bg = SumoColors.CrimsonSoft,
+        border = SumoColors.Crimson.copy(alpha = 0.58f),
+        text = SumoColors.Crimson
+    )
+    '準' -> AwardMarkStyle(
+        bg = SumoColors.IndigoSoft,
+        border = SumoColors.Indigo.copy(alpha = 0.35f),
+        text = SumoColors.Indigo
+    )
+    else -> AwardMarkStyle(
+        bg = SumoColors.GoldSoft,
+        border = SumoColors.Gold.copy(alpha = 0.72f),
+        text = SumoColors.AwardGold
+    )
+}
+
+/** Concise breakdown string distinguishing 優勝同点 (同) from 次点準優勝 (準). */
+fun formatJunYushoSubLabel(doCount: Int, junCount: Int): String? = when {
+    doCount > 0 && junCount > 0 -> "同${doCount}・準${junCount}"
+    doCount > 0 -> "同点${doCount}"
+    junCount > 0 -> "次点${junCount}"
+    else -> null
+}
+
+/** Concise breakdown string for 三賞合計 (殊勲・敢闘・技能), omitting 0-counts. */
+fun formatSanshoSubLabel(shukun: Int, kanto: Int, gino: Int): String? {
+    val parts = buildList(3) {
+        if (shukun > 0) add("殊$shukun")
+        if (kanto > 0) add("敢$kanto")
+        if (gino > 0) add("技$gino")
+    }
+    return if (parts.isEmpty()) null else parts.joinToString("・")
+}
+
+private fun canonicalAwardOrder(ch: Char): Int = when (ch) {
+    '優' -> 0
+    '同' -> 1
+    '準' -> 2
+    '殊' -> 3
+    '敢' -> 4
+    '技' -> 5
+    else -> 6
+}
+
+/** Canonicalizes single-char award marks into standard JSA order: 優/同/準 → 殊 → 敢 → 技. */
+fun canonicalizeAwardMarks(awardMarks: String?): List<Char> {
+    if (awardMarks.isNullOrBlank()) return emptyList()
+    return awardMarks
+        .filter { !it.isWhitespace() }
+        .toList()
+        .distinct()
+        .sortedBy { canonicalAwardOrder(it) }
+}
+
+@Composable
+fun AwardMarkBadge(
+    mark: Char,
+    size: Dp = 16.dp,
+    fontSize: TextUnit = 9.sp,
+    modifier: Modifier = Modifier
+) {
+    val st = styleForAwardMark(mark)
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(AWARD_MARK_SHAPE)
+            .background(st.bg)
+            .border(0.6.dp, st.border, AWARD_MARK_SHAPE),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = mark.toString(),
+            style = SumoTightTextStyle,
+            fontSize = fontSize,
+            lineHeight = fontSize,
+            fontWeight = FontWeight.ExtraBold,
+            color = st.text,
+            maxLines = 1,
+            softWrap = false
+        )
+    }
+}
+
+@Composable
+fun AwardMarksRow(
+    awardMarks: String?,
+    compact: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val marks = remember(awardMarks) { canonicalizeAwardMarks(awardMarks) }
+    if (marks.isEmpty()) return
+    val badgeSize = when {
+        compact && marks.size >= 4 -> 12.5.dp
+        compact && marks.size == 3 -> 13.5.dp
+        compact -> 15.dp
+        else -> 16.dp
+    }
+    val fontSize = when {
+        compact && marks.size >= 4 -> 7.5.sp
+        compact && marks.size == 3 -> 8.sp
+        compact -> 8.5.sp
+        else -> 9.sp
+    }
+    val gap = when {
+        compact && marks.size >= 3 -> 1.dp
+        else -> 2.dp
+    }
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(gap),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        marks.forEach { ch ->
+            AwardMarkBadge(mark = ch, size = badgeSize, fontSize = fontSize)
+        }
     }
 }

@@ -974,8 +974,8 @@ fun TorikumiBoutRow(
     val isFusenBout = bout.isFusensho || bout.kimariteName?.trim() == "不戦"
     val isKinboshi = remember(bout) {
         when {
-            eastWon -> isKinboshiBout(bout.divisionCode, bout.isPlayoff, isFusenBout, bout.eastRank, bout.westRank)
-            westWon -> isKinboshiBout(bout.divisionCode, bout.isPlayoff, isFusenBout, bout.westRank, bout.eastRank)
+            eastWon -> isKinboshiBout(bout.divisionCode, bout.isPlayoff, isFusenBout, bout.eastRank, bout.westRank, bout.kimariteName)
+            westWon -> isKinboshiBout(bout.divisionCode, bout.isPlayoff, isFusenBout, bout.westRank, bout.eastRank, bout.kimariteName)
             else -> false
         }
     }
@@ -1128,12 +1128,14 @@ fun TorikumiBoutRow(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.let { m ->
                                 if (onOpenRikishiBasho != null && bout.eastRikishiId > 0) {
-                                    m.clickable { onOpenRikishiBasho(bout.eastRikishiId) }
+                                    m.clip(TORIKUMI_SHAPE_7)
+                                        .clickable { onOpenRikishiBasho(bout.eastRikishiId) }
+                                        .padding(horizontal = 4.dp, vertical = 2.dp)
                                 } else m
                             }
                         )
                     } else {
-                        Spacer(Modifier.height(12.5.dp))
+                        Spacer(Modifier.height(16.5.dp))
                     }
                 }
             }
@@ -1289,12 +1291,14 @@ fun TorikumiBoutRow(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.let { m ->
                                 if (onOpenRikishiBasho != null && bout.westRikishiId > 0) {
-                                    m.clickable { onOpenRikishiBasho(bout.westRikishiId) }
+                                    m.clip(TORIKUMI_SHAPE_7)
+                                        .clickable { onOpenRikishiBasho(bout.westRikishiId) }
+                                        .padding(horizontal = 4.dp, vertical = 2.dp)
                                 } else m
                             }
                         )
                     } else {
-                        Spacer(Modifier.height(12.5.dp))
+                        Spacer(Modifier.height(16.5.dp))
                     }
                 }
             }

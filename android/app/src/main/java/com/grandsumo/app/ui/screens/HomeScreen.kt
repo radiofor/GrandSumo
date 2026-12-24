@@ -52,8 +52,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grandsumo.app.GrandSumoApp
 import com.grandsumo.app.data.SumoDatabase
+import com.grandsumo.app.ui.components.AwardMarkBadge
 import com.grandsumo.app.ui.components.BindTabReselectScrollToTop
+import com.grandsumo.app.ui.components.ChevronGlyph
 import com.grandsumo.app.ui.components.SumoTightTextStyle
+import com.grandsumo.app.ui.components.cleanRecordRaw
 import com.grandsumo.app.ui.components.sumoOpaqueCrossfade
 import com.grandsumo.app.ui.theme.LocalDataRevision
 import com.grandsumo.app.ui.theme.LocalSumoImage
@@ -72,7 +75,6 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 private val HOME_HERO_BRUSH = Brush.verticalGradient(listOf(SumoColors.Indigo, Color(0xFF1F335C)))
-private val AWARD_STRIP_REGEX = Regex("[優同準技殊敢\\s]+")
 private val HOME_SYNC_TIME_FMT: DateTimeFormatter =
     DateTimeFormatter.ofPattern("yyyy/MM/dd HH:mm", Locale.JAPAN)
 private val HOME_SYNC_TIME_SHORT_FMT: DateTimeFormatter =
@@ -238,7 +240,7 @@ fun HomeScreen(
                             lineHeight = 13.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.widthIn(max = 148.dp)
+                            modifier = Modifier.widthIn(max = if (layout.contentWidthDp < 380.dp) 112.dp else 148.dp)
                         )
                     }
                 }
@@ -382,15 +384,16 @@ fun HomeScreen(
                                 )
                             }
                         }
-                        Box(
+                        Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(7.dp))
                                 .background(SumoColors.Gold)
                                 .padding(horizontal = 9.dp, vertical = 6.dp),
-                            contentAlignment = Alignment.Center
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
                             Text(
-                                text = "番付表 ›",
+                                text = "番付表",
                                 style = SumoTightTextStyle,
                                 fontSize = 11.sp,
                                 lineHeight = 12.sp,
@@ -399,6 +402,7 @@ fun HomeScreen(
                                 maxLines = 1,
                                 softWrap = false
                             )
+                            ChevronGlyph(isLeft = false, color = SumoColors.Indigo, size = 9.dp)
                         }
                     }
                 }
@@ -410,29 +414,22 @@ fun HomeScreen(
                         verticalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         d.sanshoWinners.forEach { s ->
-                            val tag = when {
-                                s.awardName.contains("殊勲") -> "殊"
-                                s.awardName.contains("敢闘") -> "敢"
-                                s.awardName.contains("技能") -> "技"
-                                else -> "賞"
+                            val tagChar = when {
+                                s.awardName.contains("殊勲") -> '殊'
+                                s.awardName.contains("敢闘") -> '敢'
+                                s.awardName.contains("技能") -> '技'
+                                else -> '賞'
                             }
                             Row(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(7.dp))
                                     .background(Color.White.copy(alpha = 0.14f))
                                     .let { m -> if (s.rikishiId != null) m.clickable { onOpenRikishi(s.rikishiId) } else m }
-                                    .padding(horizontal = 7.dp, vertical = 4.dp),
+                                    .padding(horizontal = 6.dp, vertical = 3.5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Text(
-                                    tag,
-                                    style = SumoTightTextStyle,
-                                    fontSize = 10.sp,
-                                    lineHeight = 11.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = SumoColors.Gold
-                                )
+                                AwardMarkBadge(mark = tagChar, size = 15.dp, fontSize = 8.5.sp)
                                 Text(
                                     s.shikona,
                                     style = SumoTightTextStyle,
@@ -543,8 +540,8 @@ fun HomeScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                         if (anySanyakuRecord) {
-                            if (!r.recordRaw.isNullOrBlank()) {
-                                val cleanRec = remember(r.recordRaw) { r.recordRaw.replace(AWARD_STRIP_REGEX, "") }
+                            val cleanRec = remember(r.recordRaw) { cleanRecordRaw(r.recordRaw) }
+                            if (!cleanRec.isNullOrBlank()) {
                                 Box(
                                     modifier = Modifier
                                         .heightIn(min = 18.dp)

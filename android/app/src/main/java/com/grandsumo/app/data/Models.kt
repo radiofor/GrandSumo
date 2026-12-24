@@ -353,8 +353,25 @@ data class RikishiRankTierEntry(
     val careerBashoCount: Int?,
     val makuuchiBashoCount: Int?,
     val sanshoTotal: Int?,
+    val shukunCount: Int = 0,
+    val kantoCount: Int = 0,
+    val ginoCount: Int = 0,
     val kinboshiCount: Int?,
-    val junYushoMakuuchi: Int?
+    val junYushoMakuuchi: Int?,
+    val junYushoDoCount: Int = 0,
+    val junYushoJunCount: Int = 0
+)
+
+@Immutable
+data class MakuuchiRunnerUp(
+    val bashoId: String,
+    val rikishiId: Int,
+    val rankShortJp: String,
+    val shikona: String,
+    val wins: Int?,
+    val losses: Int?,
+    val recordRaw: String?,
+    val isPlayoffTie: Boolean
 )
 
 @Immutable
@@ -541,6 +558,7 @@ data class DbOverviewStats(
     val totalBanzuke: Int,
     val totalTorikumi: Int,
     val lastPatchId: String?,
+    val lastPatchUpdatedAt: String? = null,
     val lastLiveSyncAt: String?
 )
 

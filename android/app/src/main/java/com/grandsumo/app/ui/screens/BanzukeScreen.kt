@@ -67,6 +67,8 @@ import com.grandsumo.app.data.BashoEvents
 import com.grandsumo.app.data.BashoItem
 import com.grandsumo.app.data.DivisionNames
 import com.grandsumo.app.data.SumoDatabase
+import com.grandsumo.app.ui.components.AwardMarkBadge
+import com.grandsumo.app.ui.components.AwardMarksRow
 import com.grandsumo.app.ui.components.BindTabReselectScrollToTop
 import com.grandsumo.app.ui.components.CheckIconGlyph
 import com.grandsumo.app.ui.components.ChevronGlyph
@@ -82,6 +84,7 @@ import com.grandsumo.app.ui.components.SumoSearchField
 import com.grandsumo.app.ui.components.SumoTightTextStyle
 import com.grandsumo.app.ui.components.SumoTopBar
 import com.grandsumo.app.ui.components.TopBarActionButton
+import com.grandsumo.app.ui.components.cleanRecordRaw
 import com.grandsumo.app.ui.components.cleanShikonaDisplay
 import com.grandsumo.app.ui.components.extractBirthplaceFilterKey
 import com.grandsumo.app.ui.components.sumoOpaqueCrossfade
@@ -105,7 +108,6 @@ import com.grandsumo.app.ui.theme.styleForRankTier
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private val BZ_AWARD_STRIP_REGEX = Regex("[優同準技殊敢\\s]+")
 private val BZ_VERTICAL_RANK_REGEX = Regex("^([^0-9]+)([0-9]+)$")
 private val BZ_VENUE_CITY_REGEX = Regex("""[（(]([^）)]+)[）)]""")
 private val BZ_SHAPE_13 = RoundedCornerShape(13.dp)
@@ -560,27 +562,9 @@ fun BanzukeScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    listOf("優" to "優勝", "同" to "同点", "準" to "準優勝", "殊" to "殊勲賞", "敢" to "敢闘賞", "技" to "技能賞").forEach { (badge, desc) ->
+                    listOf('優' to "優勝", '同' to "優勝同点", '準' to "準優勝", '殊' to "殊勲賞", '敢' to "敢闘賞", '技' to "技能賞").forEach { (badge, desc) ->
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Box(
-                                modifier = Modifier
-                                    .size(16.dp)
-                                    .clip(RoundedCornerShape(3.dp))
-                                    .background(SumoColors.GoldSoft)
-                                    .border(0.6.dp, SumoColors.Gold, RoundedCornerShape(3.dp)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    badge,
-                                    style = SumoTightTextStyle,
-                                    fontSize = 9.5.sp,
-                                    lineHeight = 9.5.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = SumoColors.AwardGold,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
+                            AwardMarkBadge(mark = badge, size = 16.dp, fontSize = 9.5.sp)
                             Text(desc, style = SumoTightTextStyle, fontSize = 11.sp, lineHeight = 13.sp, color = SumoColors.MutedText)
                         }
                     }
@@ -788,9 +772,10 @@ fun BanzukeScreen(
                                 extraParts = emptyList()
                             )
                         }
-                        if (!r.recordRaw.isNullOrBlank()) {
+                        val cleanDivRec = remember(r.recordRaw) { cleanRecordRaw(r.recordRaw) }
+                        if (!cleanDivRec.isNullOrBlank()) {
                             Text(
-                                r.recordRaw,
+                                cleanDivRec,
                                 style = SumoTightTextStyle,
                                 fontSize = 13.sp,
                                 lineHeight = 16.sp,
@@ -1076,8 +1061,8 @@ private fun ClickableMetaLine(
     extraParts: List<String>
 ) {
     val nav = LocalSumoNavigator.current
-    val heyaDisplay = formatHeyaName(heyaName, withSuffix = false)
-    val bpDisplay = formatBirthplace(shusshin)
+    val heyaDisplay = formatHeyaName(heyaName, withSuffix = false, compact = true)
+    val bpDisplay = formatBirthplace(shusshin, compact = true)
     val bpKey = extractBirthplaceFilterKey(bpDisplay)
     val entries = buildList<Pair<String, (() -> Unit)?>> {
         if (!heyaDisplay.isNullOrBlank() && !heyaName.isNullOrBlank()) {
@@ -1108,7 +1093,9 @@ private fun ClickableMetaLine(
                     fontSize = 11.sp,
                     lineHeight = 13.sp,
                     color = if (onClick != null) SumoColors.Link else SumoColors.MutedText,
-                    fontWeight = if (onClick != null) FontWeight.Medium else FontWeight.Normal
+                    fontWeight = if (onClick != null) FontWeight.Medium else FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -1185,15 +1172,20 @@ private fun EventCardRow(
                     }
                 }
                 if (cleanOld != null) {
-                    Text(
-                        cleanOld,
-                        style = SumoTightTextStyle,
-                        fontSize = 13.5.sp,
-                        lineHeight = 16.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = SumoColors.MutedText
-                    )
-                    HorizontalArrowGlyph(color = SumoColors.MutedText, size = 12.dp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            cleanOld,
+                            style = SumoTightTextStyle,
+                            fontSize = 13.5.sp,
+                            lineHeight = 16.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = SumoColors.MutedText
+                        )
+                        HorizontalArrowGlyph(color = SumoColors.MutedText, size = 12.dp)
+                    }
                 }
                 Text(
                     cleanPrimary,
@@ -1567,31 +1559,35 @@ private fun ModernBanzukeSideSlot(
                 }
 
                 if (hasAnyRecord) {
-                    val baseRec = remember(r.recordRaw) {
-                        r.recordRaw?.replace(BZ_AWARD_STRIP_REGEX, "") ?: ""
+                    val baseRec = remember(r.recordRaw) { cleanRecordRaw(r.recordRaw) ?: "" }
+                    val awardLen = remember(r.awardMarks) { r.awardMarks?.count { !it.isWhitespace() } ?: 0 }
+                    val displayRec = remember(baseRec, awardLen, r.wins, r.losses, r.absences) {
+                        if (awardLen >= 3 && r.wins != null && r.losses != null && (r.absences ?: 0) == 0) {
+                            "${r.wins}-${r.losses}"
+                        } else baseRec
                     }
                     Row(
                         modifier = Modifier
                             .height(19.dp)
                             .let { m ->
-                                if (baseRec.isNotBlank() || !r.awardMarks.isNullOrBlank()) {
+                                if (displayRec.isNotBlank() || awardLen > 0) {
                                     m.clip(BZ_SHAPE_5).clickable { onOpenRikishiBasho(r.rikishiId) }
                                 } else m
                             },
-                        horizontalArrangement = Arrangement.spacedBy(2.5.dp, Alignment.CenterHorizontally),
+                        horizontalArrangement = Arrangement.spacedBy(if (awardLen >= 3) 2.dp else 2.5.dp, Alignment.CenterHorizontally),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (baseRec.isNotBlank()) {
+                        if (displayRec.isNotBlank()) {
                             val isKachikoshi = (r.wins ?: 0) > (r.losses ?: 0)
-                            val awardLen = r.awardMarks?.length ?: 0
                             val recFontSize = when {
-                                baseRec.length >= 9 || awardLen >= 3 -> 9.5.sp
-                                baseRec.length >= 6 || awardLen >= 2 -> 10.5.sp
-                                awardLen == 1 -> 11.5.sp
+                                displayRec.length >= 7 && awardLen >= 1 -> 8.5.sp
+                                displayRec.length >= 9 || awardLen >= 3 -> 9.5.sp
+                                displayRec.length >= 6 || awardLen >= 2 -> 10.sp
+                                awardLen == 1 -> 11.sp
                                 else -> 12.5.sp
                             }
                             Text(
-                                baseRec,
+                                displayRec,
                                 style = SumoTightTextStyle,
                                 fontSize = recFontSize,
                                 lineHeight = recFontSize,
@@ -1603,29 +1599,8 @@ private fun ModernBanzukeSideSlot(
                                 modifier = Modifier.weight(1f, fill = false)
                             )
                         }
-                        if (!r.awardMarks.isNullOrBlank()) {
-                            val awardFontSize = if (r.awardMarks.length >= 3) 8.sp else 9.sp
-                            Box(
-                                modifier = Modifier
-                                    .height(16.dp)
-                                    .clip(BZ_SHAPE_4)
-                                    .background(SumoColors.GoldSoft)
-                                    .border(0.6.dp, SumoColors.Gold, BZ_SHAPE_4)
-                                    .padding(horizontal = if (r.awardMarks.length >= 3) 2.dp else 3.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    r.awardMarks,
-                                    style = SumoTightTextStyle,
-                                    fontSize = awardFontSize,
-                                    lineHeight = awardFontSize,
-                                    letterSpacing = (-0.2).sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = SumoColors.AwardGold,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
+                        if (awardLen > 0) {
+                            AwardMarksRow(awardMarks = r.awardMarks, compact = true)
                         }
                     }
                 }

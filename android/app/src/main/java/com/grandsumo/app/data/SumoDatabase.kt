@@ -125,6 +125,9 @@ class SumoDatabase(private val context: Context) {
     @Volatile
     private var allTimeSanshoCache: List<AllTimeSanshoRow>? = null
 
+    @Volatile
+    private var makuuchiRunnerUpsCache: Pair<Map<String, List<MakuuchiRunnerUp>>, Map<Int, Pair<Int, Int>>>? = null
+
     fun peekAllBashos(): List<BashoItem> = allBashosCache ?: emptyList()
     fun peekBashosSince1958(): List<BashoItem> = allBashosSince1958Cache ?: emptyList()
     /** O(1) memory check whether [bashoId] exists in the loaded basho table; returns null if not yet cached. */
@@ -144,6 +147,8 @@ class SumoDatabase(private val context: Context) {
     fun peekAllTimeYushoAllDivisionsGrouped(): List<Map.Entry<String, List<AllTimeYushoRow>>>? = allTimeYushoGroupedCache
     fun peekAllTimeSansho(): List<AllTimeSanshoRow>? = allTimeSanshoCache
     fun peekAllTimeSanshoGrouped(): List<Map.Entry<String, List<AllTimeSanshoRow>>>? = allTimeSanshoGroupedCache
+    fun peekMakuuchiRunnerUpsByBasho(): Map<String, List<MakuuchiRunnerUp>>? = makuuchiRunnerUpsCache?.first
+    fun peekMakuuchiDoJunCounts(): Map<Int, Pair<Int, Int>>? = makuuchiRunnerUpsCache?.second
     fun peekHasPlayoffs(bashoId: String): Boolean? = hasPlayoffsCache[bashoId]
     fun peekAvailableTorikumiDays(bashoId: String, divisionCode: Int): Set<Int>? =
         availableDaysCache["$bashoId:$divisionCode"]
@@ -226,6 +231,7 @@ class SumoDatabase(private val context: Context) {
         allTimeSanshoCache = null
         allTimeYushoGroupedCache = null
         allTimeSanshoGroupedCache = null
+        makuuchiRunnerUpsCache = null
         lastSearchFilterCache = null
     }
 
@@ -251,6 +257,7 @@ class SumoDatabase(private val context: Context) {
         allTimeSanshoCache = null
         allTimeYushoGroupedCache = null
         allTimeSanshoGroupedCache = null
+        makuuchiRunnerUpsCache = null
         rikishiSearchIndexCache = null
         lastSearchFilterCache = null
         recordsCache.clear()
@@ -280,6 +287,7 @@ class SumoDatabase(private val context: Context) {
         kimariteListCache = null
         allTimeSanshoCache = null
         allTimeSanshoGroupedCache = null
+        makuuchiRunnerUpsCache = null
         searchFilterCache = null
         rikishiSearchIndexCache = null
         lastSearchFilterCache = null
@@ -756,6 +764,7 @@ class SumoDatabase(private val context: Context) {
         }
         repairKnownMismergedRikishiIfNeeded(opened)
         repairKaimeiAndDerivedFieldsV7IfNeeded(opened)
+        repairDirtyAwardMarksV8IfNeeded(opened)
         db = opened
         return opened
     }
@@ -1470,6 +1479,44 @@ class SumoDatabase(private val context: Context) {
     }
 
     /**
+     * One-time idempotent repair (client_db_repair_v8): strips 2 verified upstream bogus '優' marks
+     * on rikishi_id=1770 (竜電) in 201209 div=2 (7勝8敗) and 200911 div=3 (5勝2敗) that contradicted all_time_yusho.
+     */
+    private fun repairDirtyAwardMarksV8IfNeeded(d: SQLiteDatabase) {
+        val alreadyRepairedV8 = try {
+            d.rawQuery("SELECT value FROM scrape_meta WHERE key = 'client_db_repair_v8' LIMIT 1", null).use { c ->
+                c.moveToFirst() && c.getString(0) == "1"
+            }
+        } catch (_: Exception) {
+            false
+        }
+        if (alreadyRepairedV8) return
+        try {
+            d.beginTransaction()
+            try {
+                d.execSQL(
+                    """
+                    UPDATE banzuke
+                    SET award_marks = NULLIF(REPLACE(award_marks, '優', ''), '')
+                    WHERE rikishi_id = 1770
+                      AND ((basho_id = '201209' AND division_code = 2) OR (basho_id = '200911' AND division_code = 3))
+                      AND award_marks LIKE '%優%'
+                    """.trimIndent()
+                )
+                d.execSQL(
+                    "INSERT OR REPLACE INTO scrape_meta (key, value, updated_at) VALUES ('client_db_repair_v8', '1', ?)",
+                    arrayOf<Any>(java.time.Instant.now().toString())
+                )
+                d.setTransactionSuccessful()
+            } finally {
+                d.endTransaction()
+            }
+        } catch (e: Exception) {
+            android.util.Log.w("SumoDatabase", "Offline DB repair v8 skipped: ${e.message}", e)
+        }
+    }
+
+    /**
      * One-time idempotent offline repair stamped via scrape_meta['client_db_repair_v7']:
      *  1) Reconciles all post-base incremental bashos (> '202611') so kaimei updates rikishi.shikona_history
      *     & shikona_history_sumodb (including name reversions like 井上 → 肥後ノ海 → 井上), upgrades stale
@@ -1722,7 +1769,12 @@ class SumoDatabase(private val context: Context) {
             SELECT basho_id, basho_label, award_name, rikishi_id, rank_jp, shikona, award_count_note
             FROM all_time_sansho
             WHERE basho_id = ?
-            ORDER BY award_name ASC, sort_order ASC
+            ORDER BY CASE
+                WHEN award_name LIKE '%殊勲%' THEN 0
+                WHEN award_name LIKE '%敢闘%' THEN 1
+                WHEN award_name LIKE '%技能%' THEN 2
+                ELSE 3
+            END ASC, sort_order ASC
             """,
             arrayOf(bashoId)
         ).use { c ->
@@ -1850,11 +1902,16 @@ class SumoDatabase(private val context: Context) {
         val latest = d.rawQuery("SELECT MAX(basho_id) FROM basho", null).use {
             if (it.moveToFirst()) it.getString(0) else null
         }
-        val lastPatch = d.rawQuery(
-            "SELECT key FROM scrape_meta WHERE key LIKE 'patch_applied:%' ORDER BY updated_at DESC LIMIT 1",
+        var lastPatch: String? = null
+        var lastPatchUpdatedAt: String? = null
+        d.rawQuery(
+            "SELECT key, updated_at FROM scrape_meta WHERE key LIKE 'patch_applied:%' ORDER BY updated_at DESC, key DESC LIMIT 1",
             null
         ).use {
-            if (it.moveToFirst()) it.getString(0)?.removePrefix("patch_applied:") else null
+            if (it.moveToFirst()) {
+                lastPatch = it.getString(0)?.removePrefix("patch_applied:")
+                lastPatchUpdatedAt = if (it.isNull(1)) null else it.getString(1)
+            }
         }
         val lastLive = d.rawQuery(
             "SELECT value FROM scrape_meta WHERE key = 'last_live_sync_at'",
@@ -1873,6 +1930,7 @@ class SumoDatabase(private val context: Context) {
             totalBanzuke = countOf("banzuke"),
             totalTorikumi = countOf("torikumi"),
             lastPatchId = lastPatch,
+            lastPatchUpdatedAt = lastPatchUpdatedAt,
             lastLiveSyncAt = lastLive
         ).also { if (cacheGeneration.get() == gen) overviewStatsCache = it }
     }
@@ -2216,7 +2274,8 @@ class SumoDatabase(private val context: Context) {
                         (divisionCode in 3..6 && maxHoshiLen == 15))
                 row.hoshiStr.isNullOrBlank() || row.wins == null || hasInterimAllKyujo || hasShortActiveKyujo
             }
-            val needYushoAward = out.none { it.awardMarks?.contains('優') == true }
+            val needYushoAward = out.none { it.awardMarks?.contains('優') == true } ||
+                (divisionCode == 1 && out.none { it.awardMarks?.any { c -> c in "同準" } == true })
             if (needHoshiOrWl || needYushoAward) {
                 val synthesized = computeDivisionStatsFromTorikumi(d, bashoId, divisionCode, out)
                 if (synthesized != null) {
@@ -2285,6 +2344,7 @@ class SumoDatabase(private val context: Context) {
                     SELECT day, east_rikishi_id, west_rikishi_id, winner_rikishi_id
                     FROM torikumi
                     WHERE basho_id = ? AND division_code = 1 AND is_playoff = 0 AND is_fusensho = 0
+                      AND COALESCE(kimarite_name, '') != '反則'
                       AND winner_rikishi_id IS NOT NULL
                     """,
                     arrayOf(bashoId)
@@ -2477,15 +2537,20 @@ class SumoDatabase(private val context: Context) {
                 sb.append(" AND t.division_code = ?")
                 args.add(divisionCode.toString())
             }
-            sb.append(
-                """
-                 ORDER BY t.division_code ASC,
-                          t.is_playoff DESC,
-                          MIN(COALESCE(be.rank_value, 99999), COALESCE(bw.rank_value, 99999)) ASC,
-                          MAX(COALESCE(be.rank_value, 99999), COALESCE(bw.rank_value, 99999)) ASC,
-                          t.bout_order DESC
-                """
-            )
+            if (playoffsOnly) {
+                // Playoffs (巴戦 / トーナメント) must stay in strict chronological bout_order ASC, never scrambled by rank
+                sb.append(" ORDER BY t.division_code ASC, t.bout_order ASC")
+            } else {
+                sb.append(
+                    """
+                     ORDER BY t.division_code ASC,
+                              t.is_playoff DESC,
+                              MIN(COALESCE(be.rank_value, 99999), COALESCE(bw.rank_value, 99999)) ASC,
+                              MAX(COALESCE(be.rank_value, 99999), COALESCE(bw.rank_value, 99999)) ASC,
+                              t.bout_order DESC
+                    """
+                )
+            }
             val out = ArrayList<TorikumiBout>()
             val rawRows = ArrayList<Triple<TorikumiBout, Pair<Int, String>, Pair<Int, String>>>()
             val extSql = sb.toString().replace(
@@ -2513,7 +2578,7 @@ class SumoDatabase(private val context: Context) {
                         (b.divisionCode == 5 && (e.first >= 1000 || w.first >= 1000))
                 )
             }
-            if (hasHaridashi || needsLowerNormSort) {
+            if (!playoffsOnly && (hasHaridashi || needsLowerNormSort)) {
                 val cutoffs = if (hasHaridashi) loadHaridashiCutoffsForBashos(d, listOf(bashoId))[bashoId] else null
                 fun sortKey(div: Int, rv: Int, rn: String): Int =
                     if (div == 1) effectiveTorikumiRankSortKey(1, rv, rn, cutoffs)
@@ -2988,9 +3053,10 @@ class SumoDatabase(private val context: Context) {
             for (rid in wrestlers.keys) {
                 marks[rid] = CharArray(safeDay) { '-' }
             }
+            var anyBoutRecorded = false
             d.rawQuery(
                 """
-                SELECT day, east_rikishi_id, west_rikishi_id, winner_rikishi_id, is_fusensho, winner_side
+                SELECT day, east_rikishi_id, west_rikishi_id, winner_rikishi_id, is_fusensho, winner_side, kimarite_name
                 FROM torikumi
                 WHERE basho_id = ? AND is_playoff = 0 AND day <= ?
                 """,
@@ -3002,13 +3068,16 @@ class SumoDatabase(private val context: Context) {
                     val eId = c.getInt(1)
                     val wId = c.getInt(2)
                     val winId = if (c.isNull(3)) null else c.getInt(3)
-                    val fusen = c.getInt(4) == 1
                     val wSide = c.getString(5)
+                    val kim = if (c.isNull(6)) null else c.getString(6)?.trim()
+                    val fusen = c.getInt(4) == 1 || kim == "不戦"
 
                     fun record(rid: Int, oppId: Int) {
                         val arr = marks[rid] ?: return
                         if (winId == rid) {
-                            val isKinboshi = divisionCode == 1 && !fusen && rid in maegashiraIds && oppId in yokozunaIds
+                            anyBoutRecorded = true
+                            val isKinboshi = divisionCode == 1 && !fusen && kim != "反則" &&
+                                rid in maegashiraIds && oppId in yokozunaIds
                             arr[bDay - 1] = when {
                                 isKinboshi -> '★'
                                 fusen -> '□'
@@ -3016,17 +3085,25 @@ class SumoDatabase(private val context: Context) {
                             }
                             winsMap[rid] = (winsMap[rid] ?: 0) + 1
                         } else if (winId != null) {
+                            anyBoutRecorded = true
                             arr[bDay - 1] = if (fusen) '■' else '●'
                             lossesMap[rid] = (lossesMap[rid] ?: 0) + 1
                         } else if (fusen) {
+                            anyBoutRecorded = true
                             arr[bDay - 1] = '■'
                             lossesMap[rid] = (lossesMap[rid] ?: 0) + 1
                         } else if (wSide == "draw") {
+                            anyBoutRecorded = true
                             arr[bDay - 1] = '△'
                         }
                     }
                     record(eId, wId)
                     record(wId, eId)
+                }
+            }
+            if (!anyBoutRecorded) {
+                return@withContext emptyList<YushoRaceEntry>().also {
+                    if (cacheGeneration.get() == gen) synchronized(lruLock) { yushoRaceCache[cacheKey] = it }
                 }
             }
 
@@ -3456,11 +3533,13 @@ class SumoDatabase(private val context: Context) {
                     FROM torikumi
                     WHERE east_rikishi_id = ? AND winner_rikishi_id = ? AND basho_id IN ($ph)
                       AND division_code = 1 AND is_playoff = 0 AND is_fusensho = 0
+                      AND COALESCE(kimarite_name, '') != '反則'
                     UNION ALL
                     SELECT basho_id, day, east_rank
                     FROM torikumi
                     WHERE west_rikishi_id = ? AND winner_rikishi_id = ? AND basho_id IN ($ph)
                       AND division_code = 1 AND is_playoff = 0 AND is_fusensho = 0
+                      AND COALESCE(kimarite_name, '') != '反則'
                     """,
                     args
                 ).use { c ->
@@ -3708,10 +3787,10 @@ class SumoDatabase(private val context: Context) {
             }
             val wins = winAgg.entries
                 .map { KimariteCountStat(it.key, it.value.first, it.value.second) }
-                .sortedByDescending { it.count }
+                .sortedWith(compareByDescending<KimariteCountStat> { it.count }.thenBy { it.kimariteName })
             val losses = lossAgg.entries
                 .map { KimariteCountStat(it.key, it.value.first, it.value.second) }
-                .sortedByDescending { it.count }
+                .sortedWith(compareByDescending<KimariteCountStat> { it.count }.thenBy { it.kimariteName })
             Pair(wins, losses).also {
                 if (cacheGeneration.get() == gen) synchronized(lruLock) { rikishiKimaritePairCache[rikishiId] = it }
             }
@@ -3743,6 +3822,9 @@ class SumoDatabase(private val context: Context) {
         val careerBashoCount: Int?,
         val makuuchiBashoCount: Int?,
         val sanshoTotal: Int,
+        val shukunCount: Int,
+        val kantoCount: Int,
+        val ginoCount: Int,
         val kinboshiCount: Int?,
         val junYushoMakuuchi: Int?
     ) {
@@ -3754,6 +3836,9 @@ class SumoDatabase(private val context: Context) {
             careerBashoCount = careerBashoCount,
             makuuchiBashoCount = makuuchiBashoCount,
             sanshoTotal = sanshoTotal,
+            shukunCount = shukunCount,
+            kantoCount = kantoCount,
+            ginoCount = ginoCount,
             kinboshiCount = kinboshiCount,
             junYushoMakuuchi = junYushoMakuuchi
         )
@@ -3915,6 +4000,7 @@ class SumoDatabase(private val context: Context) {
             var divUndecidedReg = 0
             var divPoDecided = 0
             var divPoUndecided = 0
+            var divPoPrevWinner: Int? = null
             var divPoFinalWinner: Int? = null
 
             d.rawQuery(
@@ -3942,7 +4028,10 @@ class SumoDatabase(private val context: Context) {
                         if (bDiv == divisionCode) {
                             if (isDecided) {
                                 divPoDecided++
-                                if (winId != null) divPoFinalWinner = winId
+                                if (winId != null) {
+                                    divPoPrevWinner = divPoFinalWinner
+                                    divPoFinalWinner = winId
+                                }
                             } else {
                                 divPoUndecided++
                             }
@@ -3988,6 +4077,13 @@ class SumoDatabase(private val context: Context) {
             val bashoFinished = hasContiguousDays && maxDecidedDay == 15 && makuuchiDay15Decided > 0 && makuuchiDay15Undecided == 0 && divUndecidedReg == 0
             val awardPrefixByRid = HashMap<Int, String>()
             if (bashoFinished) {
+                var authChamp: Int? = null
+                d.rawQuery(
+                    "SELECT rikishi_id FROM all_time_yusho WHERE basho_id = ? AND division_code = ? AND rikishi_id IS NOT NULL LIMIT 1",
+                    arrayOf(bashoId, divisionCode.toString())
+                ).use { c ->
+                    if (c.moveToFirst() && !c.isNull(0)) authChamp = c.getInt(0)
+                }
                 val maxW = rids.maxOfOrNull { winsMap[it] ?: 0 } ?: 0
                 if (maxW > 0) {
                     val leaders = rids.filter { (winsMap[it] ?: 0) == maxW }
@@ -4001,9 +4097,20 @@ class SumoDatabase(private val context: Context) {
                                 }
                             }
                         }
-                    } else if (leaders.size > 1 && divPoDecided > 0 && divPoUndecided == 0 && divPoFinalWinner != null) {
-                        for (rid in leaders) {
-                            awardPrefixByRid[rid] = if (rid == divPoFinalWinner) "優" else "同"
+                    } else if (leaders.size > 1) {
+                        val needsConsecutive = leaders.size == 3 || leaders.size == 5 || leaders.size == 6
+                        val verifiedPoWinner = if (
+                            divPoUndecided == 0 &&
+                            divPoFinalWinner != null &&
+                            divPoFinalWinner in leaders &&
+                            divPoDecided >= leaders.size - 1 &&
+                            (!needsConsecutive || divPoFinalWinner == divPoPrevWinner)
+                        ) divPoFinalWinner else null
+                        val champ = authChamp?.takeIf { it in leaders } ?: verifiedPoWinner
+                        if (champ != null) {
+                            for (rid in leaders) {
+                                awardPrefixByRid[rid] = if (rid == champ) "優" else "同"
+                            }
                         }
                     }
                 }
@@ -4120,6 +4227,7 @@ class SumoDatabase(private val context: Context) {
             val divUndecidedReg = IntArray(7)
             val divPoDecided = IntArray(7)
             val divPoUndecided = IntArray(7)
+            val divPoPrevWinner = arrayOfNulls<Int>(7)
             val divPoFinalWinner = arrayOfNulls<Int>(7)
 
             d.rawQuery(
@@ -4147,7 +4255,10 @@ class SumoDatabase(private val context: Context) {
                         if (bDiv in 1..6) {
                             if (isDecided) {
                                 divPoDecided[bDiv]++
-                                if (winId != null) divPoFinalWinner[bDiv] = winId
+                                if (winId != null) {
+                                    divPoPrevWinner[bDiv] = divPoFinalWinner[bDiv]
+                                    divPoFinalWinner[bDiv] = winId
+                                }
                             } else {
                                 divPoUndecided[bDiv]++
                             }
@@ -4195,6 +4306,18 @@ class SumoDatabase(private val context: Context) {
             val makuuchiFinished = makuuchiContiguous && divMaxDecidedDay[1] == 15 && makuuchiDay15Decided > 0 && makuuchiDay15Undecided == 0
             val awardPrefixByRid = HashMap<Int, String>()
             if (makuuchiFinished) {
+                val authChampByDiv = HashMap<Int, Int>(6)
+                d.rawQuery(
+                    "SELECT division_code, rikishi_id FROM all_time_yusho WHERE basho_id = ? AND rikishi_id IS NOT NULL",
+                    arrayOf(bashoId)
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        val dv = c.getInt(0)
+                        if (dv in 1..6 && !authChampByDiv.containsKey(dv)) {
+                            authChampByDiv[dv] = c.getInt(1)
+                        }
+                    }
+                }
                 for (div in 1..6) {
                     if (divUndecidedReg[div] > 0) continue
                     val divRids = ridsByDiv[div]
@@ -4212,10 +4335,21 @@ class SumoDatabase(private val context: Context) {
                                 }
                             }
                         }
-                    } else if (leaders.size > 1 && divPoDecided[div] > 0 && divPoUndecided[div] == 0 && divPoFinalWinner[div] != null) {
-                        val champ = divPoFinalWinner[div]
-                        for (rid in leaders) {
-                            awardPrefixByRid[rid] = if (rid == champ) "優" else "同"
+                    } else if (leaders.size > 1) {
+                        val fw = divPoFinalWinner[div]
+                        val needsConsecutive = leaders.size == 3 || leaders.size == 5 || leaders.size == 6
+                        val verifiedPoWinner = if (
+                            divPoUndecided[div] == 0 &&
+                            fw != null &&
+                            fw in leaders &&
+                            divPoDecided[div] >= leaders.size - 1 &&
+                            (!needsConsecutive || fw == divPoPrevWinner[div])
+                        ) fw else null
+                        val champ = authChampByDiv[div]?.takeIf { it in leaders } ?: verifiedPoWinner
+                        if (champ != null) {
+                            for (rid in leaders) {
+                                awardPrefixByRid[rid] = if (rid == champ) "優" else "同"
+                            }
                         }
                     }
                 }
@@ -4387,7 +4521,7 @@ class SumoDatabase(private val context: Context) {
                     makuuchi_absences = CASE WHEN ? > 0 THEN ? ELSE makuuchi_absences END,
                     makuuchi_basho_count = CASE WHEN ? > 0 THEN ? ELSE makuuchi_basho_count END,
                     makuuchi_record_raw = CASE WHEN ? > 0 THEN ? ELSE makuuchi_record_raw END,
-                    jun_yusho_makuuchi = MAX(COALESCE(jun_yusho_makuuchi, 0), ?)
+                    jun_yusho_makuuchi = ?
                 WHERE id = ? AND (debut_basho IS NULL OR debut_basho >= '195801')
                 """.trimIndent()
             )
@@ -4490,6 +4624,7 @@ class SumoDatabase(private val context: Context) {
                     SELECT DISTINCT t.winner_rikishi_id
                     FROM torikumi t
                     WHERE t.basho_id = ? AND t.division_code = 1 AND t.is_playoff = 0 AND t.is_fusensho = 0
+                      AND COALESCE(t.kimarite_name, '') != '反則'
                       AND t.winner_rikishi_id IS NOT NULL
                       AND ((t.winner_rikishi_id = t.east_rikishi_id AND t.west_rank LIKE '%横%' AND t.east_rank NOT LIKE '%横%' AND t.east_rank NOT LIKE '%大関%' AND t.east_rank NOT LIKE '%関脇%' AND t.east_rank NOT LIKE '%小結%')
                         OR (t.winner_rikishi_id = t.west_rikishi_id AND t.east_rank LIKE '%横%' AND t.west_rank NOT LIKE '%横%' AND t.west_rank NOT LIKE '%大関%' AND t.west_rank NOT LIKE '%関脇%' AND t.west_rank NOT LIKE '%小結%'))
@@ -4503,6 +4638,7 @@ class SumoDatabase(private val context: Context) {
                             UPDATE rikishi SET kinboshi_count = MAX(COALESCE(kinboshi_count, 0), (
                                 SELECT COUNT(*) FROM torikumi t
                                 WHERE t.division_code = 1 AND t.is_playoff = 0 AND t.is_fusensho = 0
+                                  AND COALESCE(t.kimarite_name, '') != '反則'
                                   AND t.winner_rikishi_id = ?
                                   AND ((t.east_rikishi_id = ? AND t.west_rank LIKE '%横%' AND t.east_rank NOT LIKE '%横%' AND t.east_rank NOT LIKE '%大関%' AND t.east_rank NOT LIKE '%関脇%' AND t.east_rank NOT LIKE '%小結%')
                                     OR (t.west_rikishi_id = ? AND t.east_rank LIKE '%横%' AND t.west_rank NOT LIKE '%横%' AND t.west_rank NOT LIKE '%大関%' AND t.west_rank NOT LIKE '%関脇%' AND t.west_rank NOT LIKE '%小結%'))
@@ -5631,6 +5767,9 @@ class SumoDatabase(private val context: Context) {
                             careerBashoCount = careerBashoCount,
                             makuuchiBashoCount = makuuchiBashoCount,
                             sanshoTotal = shukun + kanto + gino,
+                            shukunCount = shukun,
+                            kantoCount = kanto,
+                            ginoCount = gino,
                             kinboshiCount = kinboshiCount,
                             junYushoMakuuchi = junYushoMakuuchi
                         )
@@ -6203,6 +6342,103 @@ class SumoDatabase(private val context: Context) {
         }
     }
 
+    private suspend fun getMakuuchiRunnerUpsPair(): Pair<Map<String, List<MakuuchiRunnerUp>>, Map<Int, Pair<Int, Int>>> =
+        withContext(Dispatchers.IO) {
+            makuuchiRunnerUpsCache?.let { return@withContext it }
+            val gen = cacheGeneration.get()
+            val d = open()
+            data class RawRunnerUp(
+                val bid: String,
+                val rid: Int,
+                val rsRaw: String,
+                val side: String,
+                val rankValue: Int?,
+                val shikona: String,
+                val wins: Int?,
+                val losses: Int?,
+                val recRaw: String?,
+                val isDo: Boolean
+            )
+            val rawRows = ArrayList<RawRunnerUp>(900)
+            val haridashiBashos = LinkedHashSet<String>()
+            val doCounts = HashMap<Int, Int>(256)
+            val junCounts = HashMap<Int, Int>(256)
+            d.rawQuery(
+                """
+                SELECT basho_id, rikishi_id, COALESCE(NULLIF(rank_short_jp, ''), rank_name, '') AS rs,
+                       side, shikona, wins, losses, record_raw, award_marks, rank_value
+                FROM banzuke
+                WHERE division_code = 1 AND (award_marks LIKE '%同%' OR award_marks LIKE '%準%')
+                ORDER BY basho_id DESC, rank_order ASC, CASE side WHEN 'east' THEN 0 ELSE 1 END
+                """,
+                null
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val bid = c.getString(0) ?: continue
+                    val rid = c.getInt(1)
+                    val rsRaw = c.getString(2)?.trim().orEmpty()
+                    val side = c.getString(3)?.trim().orEmpty()
+                    val shikona = (c.getString(4) ?: "").substringBefore(' ').substringBefore('　').trim()
+                    val wins = if (c.isNull(5)) null else c.getInt(5)
+                    val losses = if (c.isNull(6)) null else c.getInt(6)
+                    val recRaw = if (c.isNull(7)) null else c.getString(7)
+                    val marks = c.getString(8).orEmpty()
+                    val rankValue = if (c.isNull(9)) null else c.getInt(9)
+                    val isDo = marks.contains('同')
+                    if (isDo) doCounts[rid] = (doCounts[rid] ?: 0) + 1
+                    else junCounts[rid] = (junCounts[rid] ?: 0) + 1
+                    if (rsRaw == "張出") haridashiBashos.add(bid)
+                    rawRows.add(RawRunnerUp(bid, rid, rsRaw, side, rankValue, shikona, wins, losses, recRaw, isDo))
+                }
+            }
+            val haridashiCutoffs = if (haridashiBashos.isNotEmpty()) {
+                loadHaridashiCutoffsForBashos(d, haridashiBashos.toList())
+            } else emptyMap()
+            val byBasho = LinkedHashMap<String, ArrayList<MakuuchiRunnerUp>>(520)
+            for (r in rawRows) {
+                val sidePrefix = when {
+                    r.rsRaw.startsWith("東") || r.rsRaw.startsWith("西") -> ""
+                    r.side == "east" -> "東"
+                    r.side == "west" -> "西"
+                    else -> ""
+                }
+                val rankShort = if (r.rsRaw == "張出") {
+                    val tier = resolveEffectiveRankTier(1, r.rankValue ?: 9999, "張出", haridashiCutoffs[r.bid])
+                    "$sidePrefix${formatHaridashiRankName(1, tier)}"
+                } else {
+                    "$sidePrefix${r.rsRaw}"
+                }
+                byBasho.getOrPut(r.bid) { ArrayList(2) }.add(
+                    MakuuchiRunnerUp(
+                        bashoId = r.bid,
+                        rikishiId = r.rid,
+                        rankShortJp = rankShort,
+                        shikona = r.shikona,
+                        wins = r.wins,
+                        losses = r.losses,
+                        recordRaw = r.recRaw,
+                        isPlayoffTie = r.isDo
+                    )
+                )
+            }
+            val allRids = HashSet<Int>(doCounts.size + junCounts.size)
+            allRids.addAll(doCounts.keys)
+            allRids.addAll(junCounts.keys)
+            val byRikishi = HashMap<Int, Pair<Int, Int>>(allRids.size)
+            for (rid in allRids) {
+                byRikishi[rid] = (doCounts[rid] ?: 0) to (junCounts[rid] ?: 0)
+            }
+            val result = Pair<Map<String, List<MakuuchiRunnerUp>>, Map<Int, Pair<Int, Int>>>(byBasho, byRikishi)
+            if (cacheGeneration.get() == gen) makuuchiRunnerUpsCache = result
+            result
+        }
+
+    suspend fun getMakuuchiRunnerUpsByBasho(): Map<String, List<MakuuchiRunnerUp>> =
+        getMakuuchiRunnerUpsPair().first
+
+    suspend fun getMakuuchiDoJunCounts(): Map<Int, Pair<Int, Int>> =
+        getMakuuchiRunnerUpsPair().second
+
     suspend fun getAllTimeSansho(): List<AllTimeSanshoRow> = withContext(Dispatchers.IO) {
         allTimeSanshoCache?.let { return@withContext it }
         val gen = cacheGeneration.get()
@@ -6418,7 +6654,11 @@ class SumoDatabase(private val context: Context) {
         }
     }
 
-    private fun computeRecordsFromIndex(index: RikishiSearchIndex, mode: String): List<RikishiRankTierEntry> {
+    private fun computeRecordsFromIndex(
+        index: RikishiSearchIndex,
+        mode: String,
+        doJunMap: Map<Int, Pair<Int, Int>> = emptyMap()
+    ): List<RikishiRankTierEntry> {
         // Filter positive entries BEFORE sorting so Top-100 leaderboards never trigger unnecessary full 12,794-item sorts
         return when (mode) {
             "makuuchi" -> index.defaultSorted
@@ -6449,15 +6689,23 @@ class SumoDatabase(private val context: Context) {
                 .filter { (it.junYushoMakuuchi ?: 0) > 0 }
                 .sortedWith(
                     compareByDescending<IndexedRikishi> { it.junYushoMakuuchi ?: 0 }
+                        .thenByDescending { doJunMap[it.summary.id]?.first ?: 0 }
                         .thenByDescending { it.summary.yushoMakuuchi ?: 0 }
+                        .thenByDescending { it.summary.makuuchiWins ?: 0 }
+                        .thenBy { it.summary.id }
                 )
                 .take(100)
-                .map { it.toRankTierEntry() }
+                .map { idxItem ->
+                    val pair = doJunMap[idxItem.summary.id]
+                    val base = idxItem.toRankTierEntry()
+                    if (pair != null) base.copy(junYushoDoCount = pair.first, junYushoJunCount = pair.second) else base
+                }
             "sansho" -> index.defaultSorted
                 .filter { it.sanshoTotal > 0 }
                 .sortedWith(
                     compareByDescending<IndexedRikishi> { it.sanshoTotal }
                         .thenByDescending { it.summary.makuuchiWins ?: 0 }
+                        .thenBy { it.summary.id }
                 )
                 .take(100)
                 .map { it.toRankTierEntry() }
@@ -6466,6 +6714,7 @@ class SumoDatabase(private val context: Context) {
                 .sortedWith(
                     compareByDescending<IndexedRikishi> { it.kinboshiCount ?: 0 }
                         .thenByDescending { it.summary.makuuchiWins ?: 0 }
+                        .thenBy { it.summary.id }
                 )
                 .take(100)
                 .map { it.toRankTierEntry() }
@@ -6474,6 +6723,7 @@ class SumoDatabase(private val context: Context) {
                 .sortedWith(
                     compareByDescending<IndexedRikishi> { it.makuuchiBashoCount ?: 0 }
                         .thenByDescending { it.summary.makuuchiWins ?: 0 }
+                        .thenBy { it.summary.id }
                 )
                 .take(100)
                 .map { it.toRankTierEntry() }
@@ -6482,6 +6732,7 @@ class SumoDatabase(private val context: Context) {
                 .sortedWith(
                     compareByDescending<IndexedRikishi> { it.careerBashoCount ?: 0 }
                         .thenByDescending { it.summary.careerWins ?: 0 }
+                        .thenBy { it.summary.id }
                 )
                 .take(100)
                 .map { it.toRankTierEntry() }
@@ -6499,6 +6750,8 @@ class SumoDatabase(private val context: Context) {
         recordsCache[mode]?.let { return@withContext it }
         val gen = cacheGeneration.get()
         val idx = ensureSearchIndex()
-        computeRecordsFromIndex(idx, mode).also { if (cacheGeneration.get() == gen) recordsCache[mode] = it }
+        val doJunMap = if (mode == "jun_yusho") getMakuuchiDoJunCounts() else emptyMap()
+        computeRecordsFromIndex(idx, mode, doJunMap)
+            .also { if (cacheGeneration.get() == gen) recordsCache[mode] = it }
     }
 }

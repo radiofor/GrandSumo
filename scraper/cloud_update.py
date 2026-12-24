@@ -1905,14 +1905,15 @@ def _recompute_banzuke_and_rikishi_aggregates(conn: sqlite3.Connection, basho_id
                 int(tr[4] or 0), str(tr[5] or ""), str(tr[6] or ""), int(tr[7] or 1), str(tr[8] or "")
             )
             is_f = fusen == 1 or kim.strip() == "不戦"
+            is_hansoku = kim.strip() == "反則"
             if ws == "east":
-                is_kb = (div_c == 1 and not is_f and "横" in w_rk and "前" in e_rk and not any(x in e_rk for x in ("横", "大", "関", "小", "相撲")))
+                is_kb = (div_c == 1 and not is_f and not is_hansoku and "横" in w_rk and "前" in e_rk and not any(x in e_rk for x in ("横", "大", "関", "小", "相撲")))
                 e_ch = "★" if is_kb else ("□" if is_f else "○")
                 w_ch = "■" if is_f else "●"
                 wl_counts.setdefault(e_rid, [0, 0, 0])[0] += 1
                 wl_counts.setdefault(w_rid, [0, 0, 0])[1] += 1
             elif ws == "west":
-                is_kb = (div_c == 1 and not is_f and "横" in e_rk and "前" in w_rk and not any(x in w_rk for x in ("横", "大", "関", "小", "相撲")))
+                is_kb = (div_c == 1 and not is_f and not is_hansoku and "横" in e_rk and "前" in w_rk and not any(x in w_rk for x in ("横", "大", "関", "小", "相撲")))
                 w_ch = "★" if is_kb else ("□" if is_f else "○")
                 e_ch = "■" if is_f else "●"
                 wl_counts.setdefault(w_rid, [0, 0, 0])[0] += 1
@@ -1981,6 +1982,107 @@ def _recompute_banzuke_and_rikishi_aggregates(conn: sqlite3.Connection, basho_id
                     (w_cnt, l_cnt, abs_cnt, hoshi, rec_raw, basho_id, rid),
                 )
 
+        # 1b. Self-compute post-Senshuraku 優 / 同 / 準 award_marks when Makuuchi Day 15 is finished
+        makuuchi_days = decided_days_by_div.get(1, set())
+        makuuchi_finished = (
+            15 in makuuchi_days
+            and 1 not in undecided_day15_divs
+            and all(d in makuuchi_days for d in range(1, 16))
+        )
+        if makuuchi_finished:
+            auth_champ_by_div: Dict[int, int] = {}
+            for dc_row in conn.execute(
+                "SELECT division_code, rikishi_id FROM all_time_yusho WHERE basho_id = ? AND rikishi_id IS NOT NULL",
+                (basho_id,),
+            ).fetchall():
+                dc_val = int(dc_row[0])
+                if 1 <= dc_val <= 6 and dc_val not in auth_champ_by_div:
+                    auth_champ_by_div[dc_val] = int(dc_row[1])
+
+            po_dec: Dict[int, int] = {}
+            po_undec: Dict[int, int] = {}
+            po_prev_winner: Dict[int, int] = {}
+            po_final_winner: Dict[int, int] = {}
+            for po in conn.execute(
+                """
+                SELECT division_code, winner_rikishi_id, winner_side, is_fusensho
+                FROM torikumi
+                WHERE basho_id = ? AND is_playoff = 1
+                ORDER BY day ASC, bout_order ASC
+                """,
+                (basho_id,),
+            ).fetchall():
+                p_div = int(po[0] or 1)
+                p_win = int(po[1]) if po[1] is not None else None
+                p_ws = str(po[2] or "").strip()
+                p_f = int(po[3] or 0) == 1
+                if p_win is not None or p_ws == "draw" or p_f:
+                    po_dec[p_div] = po_dec.get(p_div, 0) + 1
+                    if p_win is not None:
+                        if p_div in po_final_winner:
+                            po_prev_winner[p_div] = po_final_winner[p_div]
+                        po_final_winner[p_div] = p_win
+                else:
+                    po_undec[p_div] = po_undec.get(p_div, 0) + 1
+
+            bz_by_div: Dict[int, List[Tuple[int, int, str]]] = {}
+            for bz_r in conn.execute(
+                "SELECT division_code, rikishi_id, COALESCE(wins, 0), COALESCE(award_marks, '') FROM banzuke WHERE basho_id = ? AND division_code BETWEEN 1 AND 6",
+                (basho_id,),
+            ).fetchall():
+                dc_v, r_id, w_v, aw_v = int(bz_r[0]), int(bz_r[1]), int(bz_r[2]), str(bz_r[3] or "")
+                eff_w = wl_counts.get(r_id, [w_v, 0, 0])[0] if r_id in wl_counts else w_v
+                bz_by_div.setdefault(dc_v, []).append((r_id, eff_w, aw_v))
+
+            for div_c in range(1, 7):
+                if div_c in undecided_day15_divs:
+                    continue
+                entries = bz_by_div.get(div_c, [])
+                if not entries:
+                    continue
+                max_w = max(w_v for _, w_v, _ in entries)
+                if max_w <= 0:
+                    continue
+                leaders = [(r_id, aw_v) for r_id, w_v, aw_v in entries if w_v == max_w]
+                leader_ids = {r_id for r_id, _ in leaders}
+                updates: Dict[int, Tuple[str, str]] = {}  # rid -> (prefix, existing_aw)
+                if len(leaders) == 1:
+                    r_id, aw_v = leaders[0]
+                    updates[r_id] = ("優", aw_v)
+                    if div_c == 1:
+                        lower_wins = [w_v for _, w_v, _ in entries if w_v < max_w]
+                        sec_w = max(lower_wins) if lower_wins else 0
+                        if sec_w > 0:
+                            for r2, w2, aw2 in entries:
+                                if w2 == sec_w:
+                                    updates[r2] = ("準", aw2)
+                elif len(leaders) > 1:
+                    fw = po_final_winner.get(div_c)
+                    verified_po = (
+                        fw
+                        if (
+                            po_undec.get(div_c, 0) == 0
+                            and fw in leader_ids
+                            and po_dec.get(div_c, 0) >= len(leaders) - 1
+                            and (len(leaders) not in (3, 5, 6) or fw == po_prev_winner.get(div_c))
+                        )
+                        else None
+                    )
+                    auth_c = auth_champ_by_div.get(div_c)
+                    champ = auth_c if auth_c in leader_ids else verified_po
+                    if champ is not None:
+                        for r_id, aw_v in leaders:
+                            updates[r_id] = ("優" if r_id == champ else "同", aw_v)
+
+                for r_id, (prefix, existing_aw) in updates.items():
+                    sansho_part = "".join(ch for ch in existing_aw if ch not in "優同準")
+                    merged_aw = f"{prefix}{sansho_part}"
+                    if merged_aw != existing_aw:
+                        conn.execute(
+                            "UPDATE banzuke SET award_marks = ? WHERE basho_id = ? AND rikishi_id = ?",
+                            (merged_aw, basho_id, r_id),
+                        )
+
     # 2. Recompute rikishi career/makuuchi/yusho/sansho/kinboshi counters for everyone touched in basho_id
     rids: Set[int] = set()
     for sql in (
@@ -2031,7 +2133,7 @@ def _recompute_banzuke_and_rikishi_aggregates(conn: sqlite3.Connection, basho_id
                     makuuchi_absences = CASE WHEN ? > 0 THEN ? ELSE makuuchi_absences END,
                     makuuchi_basho_count = CASE WHEN ? > 0 THEN ? ELSE makuuchi_basho_count END,
                     makuuchi_record_raw = CASE WHEN ? > 0 THEN ? ELSE makuuchi_record_raw END,
-                    jun_yusho_makuuchi = MAX(COALESCE(jun_yusho_makuuchi, 0), ?)
+                    jun_yusho_makuuchi = ?
                 WHERE id = ? AND (debut_basho IS NULL OR debut_basho >= '195801')
                 """,
                 (cw, cl, ca, cb, c_raw, mb, mw, mb, ml, mb, ma, mb, mb, mb, m_raw, jun_y, rid),
@@ -2058,6 +2160,7 @@ def _recompute_banzuke_and_rikishi_aggregates(conn: sqlite3.Connection, basho_id
         SELECT DISTINCT t.winner_rikishi_id
         FROM torikumi t
         WHERE t.basho_id = ? AND t.division_code = 1 AND t.is_playoff = 0 AND t.is_fusensho = 0
+          AND COALESCE(t.kimarite_name, '') != '反則'
           AND t.winner_rikishi_id IS NOT NULL
           AND ((t.winner_rikishi_id = t.east_rikishi_id AND t.west_rank LIKE '%横%' AND t.east_rank NOT LIKE '%横%' AND t.east_rank NOT LIKE '%大関%' AND t.east_rank NOT LIKE '%関脇%' AND t.east_rank NOT LIKE '%小結%')
             OR (t.winner_rikishi_id = t.west_rikishi_id AND t.east_rank LIKE '%横%' AND t.west_rank NOT LIKE '%横%' AND t.west_rank NOT LIKE '%大関%' AND t.west_rank NOT LIKE '%関脇%' AND t.west_rank NOT LIKE '%小結%'))
@@ -2069,6 +2172,7 @@ def _recompute_banzuke_and_rikishi_aggregates(conn: sqlite3.Connection, basho_id
             UPDATE rikishi SET kinboshi_count = MAX(COALESCE(kinboshi_count, 0), (
                 SELECT COUNT(*) FROM torikumi t
                 WHERE t.division_code = 1 AND t.is_playoff = 0 AND t.is_fusensho = 0
+                  AND COALESCE(t.kimarite_name, '') != '反則'
                   AND t.winner_rikishi_id = ?
                   AND ((t.east_rikishi_id = ? AND t.west_rank LIKE '%横%' AND t.east_rank NOT LIKE '%横%' AND t.east_rank NOT LIKE '%大関%' AND t.east_rank NOT LIKE '%関脇%' AND t.east_rank NOT LIKE '%小結%')
                     OR (t.west_rikishi_id = ? AND t.east_rank LIKE '%横%' AND t.west_rank NOT LIKE '%横%' AND t.west_rank NOT LIKE '%大関%' AND t.west_rank NOT LIKE '%関脇%' AND t.west_rank NOT LIKE '%小結%'))

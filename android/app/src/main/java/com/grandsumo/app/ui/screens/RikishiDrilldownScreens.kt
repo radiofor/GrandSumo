@@ -61,6 +61,7 @@ import com.grandsumo.app.data.RikishiKimariteBoutRow
 import com.grandsumo.app.data.RikishiProfile
 import com.grandsumo.app.data.SumoDatabase
 import com.grandsumo.app.data.TorikumiBout
+import com.grandsumo.app.ui.components.AwardMarksRow
 import com.grandsumo.app.ui.components.ChevronGlyph
 import com.grandsumo.app.ui.components.DropdownArrowGlyph
 import com.grandsumo.app.ui.components.LocalSumoNavigator
@@ -278,7 +279,7 @@ fun RikishiBashoScreen(
             // Summary Hero Card for this Basho
             item {
                 val computedWins = remember(pageBouts) { pageBouts.count { !it.isPlayoff && it.didWin == true } }
-                val computedLosses = remember(pageBouts) { pageBouts.count { !it.isPlayoff && it.didWin == false } }
+                val computedLosses = remember(pageBouts) { pageBouts.count { !it.isPlayoff && (it.didWin == false || it.myResultMark == '■') } }
                 val computedDecided = remember(pageBouts) {
                     pageBouts.count { !it.isPlayoff && (it.didWin != null || it.myResultMark in "○●□■★☆△") }
                 }
@@ -293,7 +294,8 @@ fun RikishiBashoScreen(
                         val isFusen = b.isFusensho || b.kimariteName?.trim() == "不戦"
                         b.didWin == true && isKinboshiBout(
                             b.divisionCode, b.isPlayoff, isFusen,
-                            b.myRank ?: pageBanzuke?.fullRankName, b.opponentRank
+                            b.myRank ?: pageBanzuke?.fullRankName, b.opponentRank,
+                            b.kimariteName
                         )
                     }.map { it.day }.toSet()
                 }
@@ -357,7 +359,10 @@ fun RikishiBashoScreen(
                                     fontSize = 12.5.sp,
                                     lineHeight = 14.sp,
                                     color = SumoColors.Gold,
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
                                 )
                                 RankDeltaBadge(
                                     movement = pageBanzuke?.rankMovement,
@@ -422,24 +427,7 @@ fun RikishiBashoScreen(
                                 softWrap = false
                             )
                             pageBanzuke?.awardMarks?.ifBlank { null }?.let { marks ->
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(SumoColors.Gold.copy(alpha = 0.2f))
-                                        .padding(horizontal = 7.dp, vertical = 3.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        marks,
-                                        style = SumoTightTextStyle,
-                                        fontSize = 10.5.sp,
-                                        lineHeight = 12.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = SumoColors.Gold,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                }
+                                AwardMarksRow(awardMarks = marks, compact = true)
                             }
                         }
                     }
@@ -498,7 +486,8 @@ fun RikishiBashoScreen(
                     val isFusen = b.isFusensho || b.kimariteName?.trim() == "不戦"
                     won && isKinboshiBout(
                         b.divisionCode, b.isPlayoff, isFusen,
-                        b.myRank ?: pageBanzuke?.fullRankName, b.opponentRank
+                        b.myRank ?: pageBanzuke?.fullRankName, b.opponentRank,
+                        b.kimariteName
                     )
                 }
                 val displayMark = if (isKinboshi) '★' else b.myResultMark
@@ -673,6 +662,25 @@ fun RikishiBashoScreen(
                                             softWrap = false
                                         )
                                     }
+                                } else if (b.myResultMark == '△') {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(Color(0xFFEDF1F7))
+                                            .padding(horizontal = 7.dp, vertical = 3.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            "引分",
+                                            style = SumoTightTextStyle,
+                                            fontSize = 11.sp,
+                                            lineHeight = 13.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = SumoColors.IndigoMid,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
                                 }
                                 if (!cleanOppRec.isNullOrBlank()) {
                                     Text(
@@ -814,6 +822,9 @@ fun RikishiBashoScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
+                            if (!row.awardMarks.isNullOrBlank()) {
+                                AwardMarksRow(awardMarks = row.awardMarks, compact = true)
+                            }
                             if (!rec.isNullOrBlank()) {
                                 Box(
                                     modifier = Modifier
@@ -895,28 +906,33 @@ fun RikishiOpponentScreen(
 
     val winsA = remember(bouts, rikishiId) { bouts.count { it.winnerRikishiId == rikishiId } }
     val winsB = remember(bouts, opponentId) { bouts.count { it.winnerRikishiId == opponentId } }
+    val decidedBouts = remember(bouts) {
+        bouts.filter { it.winnerRikishiId != null || it.winnerSide == "draw" || it.isFusensho || it.kimariteName?.trim() == "不戦" }
+    }
+    val decidedCount = decidedBouts.size
     val playoffBouts = remember(bouts) { bouts.filter { it.isPlayoff } }
-    val fusenBouts = remember(bouts) { bouts.filter { it.isFusensho || it.kimariteName?.trim() == "不戦" } }
     val distinctDivs = remember(bouts) { bouts.map { it.divisionCode }.distinct().sorted() }
-    val summaryNotes = remember(bouts, distinctDivs, playoffBouts, fusenBouts, rikishiId, opponentId) {
+    val summaryNotes = remember(decidedBouts, rikishiId, opponentId) {
+        val decidedDivs = decidedBouts.map { it.divisionCode }.distinct().sorted()
+        val decidedPlayoffs = decidedBouts.filter { it.isPlayoff }
+        val decidedFusen = decidedBouts.filter { it.isFusensho || it.kimariteName?.trim() == "不戦" }
         buildList {
-            distinctDivs.forEach { dc ->
-                val sub = bouts.filter { it.divisionCode == dc }
+            decidedDivs.forEach { dc ->
+                val sub = decidedBouts.filter { it.divisionCode == dc }
                 val w1 = sub.count { it.winnerRikishiId == rikishiId }
                 val w2 = sub.count { it.winnerRikishiId == opponentId }
                 add("${DivisionNames.nameOf(dc)} $w1-$w2")
             }
-            if (playoffBouts.isNotEmpty()) {
-                val pw1 = playoffBouts.count { it.winnerRikishiId == rikishiId }
-                val pw2 = playoffBouts.count { it.winnerRikishiId == opponentId }
+            if (decidedPlayoffs.isNotEmpty()) {
+                val pw1 = decidedPlayoffs.count { it.winnerRikishiId == rikishiId }
+                val pw2 = decidedPlayoffs.count { it.winnerRikishiId == opponentId }
                 add("決定戦 $pw1-$pw2")
             }
-            if (fusenBouts.isNotEmpty()) {
-                add("不戦 ${fusenBouts.size}")
+            if (decidedFusen.isNotEmpty()) {
+                add("不戦 ${decidedFusen.size}")
             }
         }
     }
-
     val displayed = remember(bouts, filterDiv, oldestFirst) {
         val base = when (filterDiv) {
             null -> bouts
@@ -929,7 +945,7 @@ fun RikishiOpponentScreen(
     Column(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
         SumoTopBar(
             title = "対戦成績（$nameA 対 $nameB）",
-            subtitle = if (boutsLoaded) "通算 ${winsA}勝 ${winsB}敗（全${bouts.size}番）" else null,
+            subtitle = if (boutsLoaded) "通算 ${winsA}勝 ${winsB}敗（全${decidedCount}番）" else null,
             onBack = onBack
         )
 
@@ -1006,7 +1022,7 @@ fun RikishiOpponentScreen(
                             )
                             val subA = listOfNotNull(
                                 profileA?.highestRankSumodb?.ifBlank { null } ?: profileA?.highestRank?.ifBlank { null },
-                                formatHeyaName(profileA?.heyaName, withSuffix = false)
+                                formatHeyaName(profileA?.heyaName, withSuffix = false, compact = true)
                             ).joinToString("・")
                             if (subA.isNotBlank()) {
                                 Text(
@@ -1064,7 +1080,7 @@ fun RikishiOpponentScreen(
                                 )
                             }
                             Text(
-                                "全${bouts.size}番",
+                                "全${decidedCount}番",
                                 style = SumoTightTextStyle,
                                 fontSize = 11.5.sp,
                                 lineHeight = 13.5.sp,
@@ -1122,7 +1138,7 @@ fun RikishiOpponentScreen(
                             )
                             val subB = listOfNotNull(
                                 profileB?.highestRankSumodb?.ifBlank { null } ?: profileB?.highestRank?.ifBlank { null },
-                                formatHeyaName(profileB?.heyaName, withSuffix = false)
+                                formatHeyaName(profileB?.heyaName, withSuffix = false, compact = true)
                             ).joinToString("・")
                             if (subB.isNotBlank()) {
                                 Text(
@@ -1237,8 +1253,8 @@ fun RikishiOpponentScreen(
                 val bWon = b.winnerRikishiId == opponentId
                 val isFusenBout = b.isFusensho || b.kimariteName?.trim() == "不戦"
                 val isKinboshi = when {
-                    aWon -> isKinboshiBout(b.divisionCode, b.isPlayoff, isFusenBout, aRank, bRank)
-                    bWon -> isKinboshiBout(b.divisionCode, b.isPlayoff, isFusenBout, bRank, aRank)
+                    aWon -> isKinboshiBout(b.divisionCode, b.isPlayoff, isFusenBout, aRank, bRank, b.kimariteName)
+                    bWon -> isKinboshiBout(b.divisionCode, b.isPlayoff, isFusenBout, bRank, aRank, b.kimariteName)
                     else -> false
                 }
                 val markA = when {
@@ -1531,7 +1547,7 @@ fun RikishiKimariteBoutsScreen(
             onBack = onBack,
             actions = {
                 if (hasKimEncyclopedia) {
-                    TopBarActionButton("技図鑑") { nav.openKimariteByName(kimariteName) }
+                    TopBarActionButton("図鑑") { nav.openKimariteByName(kimariteName) }
                 }
                 TopBarActionButton("力士") { onOpenRikishi(rikishiId) }
             }
@@ -1596,7 +1612,8 @@ fun RikishiKimariteBoutsScreen(
                 val md = formatIsoDateShortMd(b.boutDate)
                 val isKinboshi = activeAsWinner && isKinboshiBout(
                     b.divisionCode, b.isPlayoff, b.myResultMark == '□',
-                    b.myRank, b.opponentRank
+                    b.myRank, b.opponentRank,
+                    kimariteName
                 )
                 val displayMark = if (isKinboshi) '★' else b.myResultMark
                 Column(

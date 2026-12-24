@@ -3188,6 +3188,7 @@ class SyncEngine(
                             put("is_retired", 0)
                             put("shikona", item.shikona)
                             put("shikona_search", normalizeSearchText(item.shikona))
+                            put("shikona_history", item.shikona)
                             if (item.kana != null) put("shikona_kana", item.kana)
                             put("current_rank", item.fullRankName)
                             if (heyaId != null) put("heya_id", heyaId)
@@ -3995,6 +3996,10 @@ class SyncEngine(
                 }
                 d.insertWithOnConflict("scrape_meta", null, mcv, SQLiteDatabase.CONFLICT_REPLACE)
             }
+
+            // Recompute runner-up marks (同/準) from torikumi + newly synced all_time_yusho and refresh rikishi aggregates
+            SumoDatabase.recomputeBanzukeFromTorikumi(d, finishedBashoId)
+            SumoDatabase.recomputeRikishiAggregatesForBasho(d, finishedBashoId)
 
             d.setTransactionSuccessful()
         } finally {
