@@ -7,6 +7,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.sp
 
 /**
@@ -38,7 +39,7 @@ object SumoColors {
     val RankUp = Color(0xFF1E7E57)
     val RankUpSoft = Color(0xFFE5F6ED)
     val RankDown = Color(0xFFC93838)
-    val AwardGold = Color(0xFFB7791F)
+    val AwardGold = Color(0xFF8E5B12)
 }
 
 private val LightColors = lightColorScheme(
@@ -66,9 +67,10 @@ private val LightColors = lightColorScheme(
 
 private val SumoTypography = Typography(
     titleLarge = TextStyle(fontWeight = FontWeight.Bold, fontSize = 20.sp, color = SumoColors.Heading, letterSpacing = (-0.2).sp),
-    titleMedium = TextStyle(fontWeight = FontWeight.Bold, fontSize = 16.sp, color = SumoColors.Heading),
-    bodyMedium = TextStyle(fontSize = 14.sp, color = SumoColors.Text),
-    bodySmall = TextStyle(fontSize = 12.sp, color = SumoColors.MutedText)
+    titleMedium = TextStyle(fontWeight = FontWeight.Bold, fontSize = 16.sp, color = SumoColors.Heading, letterSpacing = 0.sp),
+    bodyLarge = TextStyle(fontSize = 16.sp, lineHeight = TextUnit.Unspecified, letterSpacing = 0.sp, color = SumoColors.Text),
+    bodyMedium = TextStyle(fontSize = 14.sp, lineHeight = TextUnit.Unspecified, letterSpacing = 0.sp, color = SumoColors.Text),
+    bodySmall = TextStyle(fontSize = 12.sp, lineHeight = TextUnit.Unspecified, letterSpacing = 0.sp, color = SumoColors.MutedText)
 )
 
 @Composable

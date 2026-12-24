@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
@@ -50,6 +51,7 @@ import androidx.compose.ui.unit.sp
 import com.grandsumo.app.GrandSumoApp
 import com.grandsumo.app.data.BootstrapStage
 import com.grandsumo.app.ui.components.CheckIconGlyph
+import com.grandsumo.app.ui.components.SumoTightTextStyle
 import com.grandsumo.app.ui.theme.SumoColors
 import java.util.Locale
 
@@ -169,7 +171,16 @@ fun LaunchSplashScreen(
                             center = Offset(size.width / 2f, size.height / 2f)
                         )
                     }
-                    Text("相撲", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        "相撲",
+                        style = SumoTightTextStyle,
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        lineHeight = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
 
                 Text(
@@ -216,22 +227,27 @@ fun LaunchSplashScreen(
                 // Current status title + percentage
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
                         text = if (errorMsg != null) "通信エラーにより中断しました" else progress.message,
                         color = if (errorMsg != null) Color(0xFFFFB4A8) else Color.White,
                         fontSize = 13.sp,
+                        lineHeight = 18.sp,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.weight(1f)
                     )
                     if (targetFraction != null) {
                         Text(
                             text = "${(animatedFraction * 100f).toInt().coerceIn(0, 100)}%",
+                            style = SumoTightTextStyle,
                             color = SumoColors.Gold,
                             fontSize = 14.sp,
-                            fontWeight = FontWeight.ExtraBold
+                            lineHeight = 16.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
@@ -319,6 +335,7 @@ fun LaunchSplashScreen(
                             text = "レジューム対応：前回の続き（${formatMb(progress.resumedFromBytes)} 済）から再開中",
                             color = SumoColors.Gold,
                             fontSize = 11.sp,
+                            lineHeight = 16.sp,
                             fontWeight = FontWeight.Medium
                         )
                     }
@@ -361,12 +378,14 @@ fun LaunchSplashScreen(
                         shape = BUTTON_SHAPE,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(44.dp)
+                            .heightIn(min = 44.dp)
                     ) {
                         Text(
                             text = if (progress.downloadedBytes > 0L) "続きから再試行" else "再試行",
+                            style = SumoTightTextStyle,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp
+                            fontSize = 14.sp,
+                            lineHeight = 17.sp
                         )
                     }
                 } else if (isPaused) {
@@ -379,12 +398,14 @@ fun LaunchSplashScreen(
                         shape = BUTTON_SHAPE,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(44.dp)
+                            .heightIn(min = 44.dp)
                     ) {
                         Text(
                             text = if (progress.downloadedBytes > 0L) "続きからダウンロードを再開" else "ダウンロードを開始",
+                            style = SumoTightTextStyle,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp
+                            fontSize = 14.sp,
+                            lineHeight = 17.sp
                         )
                     }
                 } else if (isDownloadingStage) {
@@ -395,9 +416,15 @@ fun LaunchSplashScreen(
                         shape = BUTTON_SHAPE,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(40.dp)
+                            .heightIn(min = 42.dp)
                     ) {
-                        Text("一時停止（途中保存）", fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                        Text(
+                            "一時停止（途中保存）",
+                            style = SumoTightTextStyle,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 13.sp,
+                            lineHeight = 16.sp
+                        )
                     }
                 }
             }
@@ -450,21 +477,29 @@ private fun StepBadge(index: Int, label: String, state: StepState) {
             } else {
                 Text(
                     text = index.toString(),
+                    style = SumoTightTextStyle,
                     color = if (state == StepState.Active) SumoColors.Gold else Color.White.copy(alpha = 0.55f),
                     fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold
+                    lineHeight = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
         }
         Text(
             text = label,
+            style = SumoTightTextStyle,
             color = when (state) {
                 StepState.Done -> SumoColors.Gold
                 StepState.Active -> Color.White
                 StepState.Pending -> Color.White.copy(alpha = 0.50f)
             },
             fontSize = 10.5.sp,
-            fontWeight = if (state == StepState.Active) FontWeight.Bold else FontWeight.Medium
+            lineHeight = 12.sp,
+            fontWeight = if (state == StepState.Active) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+            softWrap = false
         )
     }
 }

@@ -12,6 +12,8 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -26,6 +28,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
@@ -38,7 +41,9 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -62,6 +67,9 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -440,15 +448,25 @@ fun SumoTopBar(
             if (onBack != null) {
                 Row(
                     modifier = Modifier
+                        .heightIn(min = 32.dp)
                         .clip(CircleShape)
                         .background(Color.White.copy(alpha = 0.14f))
                         .clickable(onClick = onBack)
-                        .padding(start = 8.dp, end = 11.dp, top = 6.dp, bottom = 6.dp),
+                        .padding(start = 8.dp, end = 11.dp, top = 5.dp, bottom = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     ChevronGlyph(isLeft = true, color = Color.White, size = 11.dp)
-                    Text("戻る", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "戻る",
+                        style = SumoTightTextStyle,
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        lineHeight = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
                 if (navigateHome != null) {
                     Spacer(Modifier.width(6.dp))
@@ -482,8 +500,10 @@ fun SumoTopBar(
             Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
                 Text(
                     text = title,
+                    style = SumoTightTextStyle,
                     color = Color.White,
                     fontSize = titleFontSp,
+                    lineHeight = (titleFontSp.value + 3f).sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     softWrap = false,
@@ -520,15 +540,19 @@ fun TopBarActionButton(
 ) {
     Box(
         modifier = Modifier
+            .heightIn(min = 32.dp)
             .clip(RoundedCornerShape(20.dp))
             .background(bgColor)
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        contentAlignment = Alignment.Center
     ) {
         Text(
             label,
+            style = SumoTightTextStyle,
             color = Color.White,
             fontSize = 12.sp,
+            lineHeight = 14.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             softWrap = false
@@ -537,15 +561,24 @@ fun TopBarActionButton(
 }
 
 @Composable
-fun SectionBanner(title: String, trailing: String? = null) {
+fun SectionBanner(
+    title: String,
+    trailing: String? = null,
+    horizontalPadding: Dp = 14.dp,
+    topPadding: Dp = 14.dp
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 6.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
+            .padding(start = horizontalPadding, end = horizontalPadding, top = topPadding, bottom = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
             Box(
                 modifier = Modifier
                     .width(3.5.dp)
@@ -553,10 +586,27 @@ fun SectionBanner(title: String, trailing: String? = null) {
                     .clip(RoundedCornerShape(2.dp))
                     .background(SumoColors.Gold)
             )
-            Text(title, color = SumoColors.Heading, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            Text(
+                title,
+                style = SumoTightTextStyle,
+                color = SumoColors.Heading,
+                fontSize = 14.sp,
+                lineHeight = 17.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
         if (!trailing.isNullOrBlank()) {
-            Text(trailing, color = SumoColors.MutedText, fontSize = 11.sp)
+            Text(
+                trailing,
+                style = SumoTightTextStyle,
+                color = SumoColors.MutedText,
+                fontSize = 11.sp,
+                lineHeight = 14.sp,
+                maxLines = 1,
+                softWrap = false
+            )
         }
     }
 }
@@ -574,9 +624,25 @@ fun SumoSearchField(
         onValueChange = onValueChange,
         singleLine = true,
         shape = RoundedCornerShape(12.dp),
-        placeholder = { Text(placeholder, fontSize = 13.sp, color = SumoColors.MutedText, maxLines = 1) },
-        trailingIcon = {
-            if (value.isNotEmpty()) {
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedContainerColor = SumoColors.CardBg,
+            unfocusedContainerColor = SumoColors.CardBg,
+            focusedBorderColor = SumoColors.Indigo,
+            unfocusedBorderColor = SumoColors.TableBorder
+        ),
+        placeholder = {
+            Text(
+                placeholder,
+                style = SumoTightTextStyle,
+                fontSize = 13.sp,
+                lineHeight = 16.sp,
+                color = SumoColors.MutedText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        },
+        trailingIcon = if (value.isNotEmpty()) {
+            {
                 Box(
                     modifier = Modifier
                         .size(28.dp)
@@ -588,7 +654,7 @@ fun SumoSearchField(
                     CloseIconGlyph(color = SumoColors.MutedText, size = 12.dp)
                 }
             }
-        },
+        } else null,
         modifier = modifier
     )
 }
@@ -646,21 +712,24 @@ fun <T> SegmentedTabGrid(
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .height(32.dp)
+                            .heightIn(min = 32.dp)
                             .clip(RoundedCornerShape(7.dp))
                             .background(bg)
                             .border(if (isSel) 1.dp else 0.5.dp, borderCol, RoundedCornerShape(7.dp))
                             .clickable { onSelect(key) }
-                            .padding(horizontal = 2.dp),
+                            .padding(horizontal = 2.dp, vertical = 4.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = label,
+                            style = SumoTightTextStyle,
                             fontSize = fontSp,
+                            lineHeight = (fontSp.value + 1.5f).sp,
                             fontWeight = if (isSel) FontWeight.ExtraBold else FontWeight.SemiBold,
                             color = fg,
                             maxLines = 1,
-                            softWrap = false
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -670,35 +739,57 @@ fun <T> SegmentedTabGrid(
 }
 
 @Composable
-fun InfoKeyValueRow(key: String, value: String?, onClick: (() -> Unit)? = null) {
+fun InfoKeyValueRow(
+    key: String,
+    value: String?,
+    onClick: (() -> Unit)? = null,
+    outerHorizontalPadding: Dp = 12.dp,
+    keyWidth: Dp = 96.dp
+) {
     if (value.isNullOrBlank()) return
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 2.dp)
+            .padding(horizontal = outerHorizontalPadding, vertical = 2.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(SumoColors.CardBg)
             .border(0.5.dp, SumoColors.TableBorder, RoundedCornerShape(10.dp))
             .let { if (onClick != null) it.clickable(onClick = onClick) else it }
-            .padding(horizontal = 12.dp, vertical = 9.dp),
+            .padding(horizontal = 11.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.Top
     ) {
         Text(
             text = key,
             color = SumoColors.MutedText,
             fontSize = 12.sp,
+            lineHeight = 18.sp,
             fontWeight = FontWeight.Medium,
-            modifier = Modifier.width(96.dp)
+            modifier = Modifier.width(keyWidth)
         )
         Text(
             text = value,
             color = if (onClick != null) SumoColors.Link else SumoColors.Heading,
             fontSize = 13.sp,
+            lineHeight = 18.sp,
             fontWeight = if (onClick != null) FontWeight.SemiBold else FontWeight.Normal,
             modifier = Modifier.weight(1f)
         )
     }
 }
+
+/**
+ * Optical-center single-line text style without Android CJK top/bottom font padding or
+ * Material 3's default 24sp top-heavy leading / +0.5sp tracking, so text aligns dead-center beside badges/icons.
+ */
+val SumoTightTextStyle = TextStyle(
+    letterSpacing = 0.sp,
+    platformStyle = PlatformTextStyle(includeFontPadding = false),
+    lineHeightStyle = LineHeightStyle(
+        alignment = LineHeightStyle.Alignment.Center,
+        trim = LineHeightStyle.Trim.Both
+    )
+)
 
 @Composable
 fun RankDeltaBadge(
@@ -706,20 +797,21 @@ fun RankDeltaBadge(
     isDivisionDebut: Boolean = false,
     isRePromotion: Boolean = false
 ) {
-    // Crisp proportional 18dp badge: 新 (新昇段) / 再 (再昇段) only on genuine major-tier jumps
+    // Crisp proportional 17dp badge: matches 15.5sp kanji cap-height and centers optically in rows
     when {
         isDivisionDebut -> Box(
             modifier = Modifier
-                .size(18.dp)
-                .clip(RoundedCornerShape(5.dp))
+                .size(17.dp)
+                .clip(RoundedCornerShape(4.5.dp))
                 .background(SumoColors.Crimson),
             contentAlignment = Alignment.Center
         ) {
             Text(
                 "新",
+                style = SumoTightTextStyle,
                 color = Color.White,
-                fontSize = 10.5.sp,
-                lineHeight = 11.sp,
+                fontSize = 10.sp,
+                lineHeight = 10.sp,
                 fontWeight = FontWeight.ExtraBold,
                 maxLines = 1,
                 softWrap = false
@@ -727,16 +819,17 @@ fun RankDeltaBadge(
         }
         isRePromotion -> Box(
             modifier = Modifier
-                .size(18.dp)
-                .clip(RoundedCornerShape(5.dp))
+                .size(17.dp)
+                .clip(RoundedCornerShape(4.5.dp))
                 .background(SumoColors.IndigoMid),
             contentAlignment = Alignment.Center
         ) {
             Text(
                 "再",
+                style = SumoTightTextStyle,
                 color = Color.White,
-                fontSize = 10.5.sp,
-                lineHeight = 11.sp,
+                fontSize = 10.sp,
+                lineHeight = 10.sp,
                 fontWeight = FontWeight.ExtraBold,
                 maxLines = 1,
                 softWrap = false
@@ -744,21 +837,21 @@ fun RankDeltaBadge(
         }
         movement == "up" -> Box(
             modifier = Modifier
-                .size(18.dp)
-                .clip(RoundedCornerShape(5.dp))
+                .size(17.dp)
+                .clip(RoundedCornerShape(4.5.dp))
                 .background(SumoColors.RankUpSoft),
             contentAlignment = Alignment.Center
         ) {
-            ArrowIconGlyph(up = true, color = SumoColors.RankUp, size = 12.dp)
+            ArrowIconGlyph(up = true, color = SumoColors.RankUp, size = 11.5.dp)
         }
         movement == "down" -> Box(
             modifier = Modifier
-                .size(18.dp)
-                .clip(RoundedCornerShape(5.dp))
+                .size(17.dp)
+                .clip(RoundedCornerShape(4.5.dp))
                 .background(SumoColors.CrimsonSoft),
             contentAlignment = Alignment.Center
         ) {
-            ArrowIconGlyph(up = false, color = SumoColors.RankDown, size = 12.dp)
+            ArrowIconGlyph(up = false, color = SumoColors.RankDown, size = 11.5.dp)
         }
     }
 }
@@ -779,20 +872,20 @@ fun GrandSumoBottomBar(
     onSelectTab: (Int) -> Unit,
     onCapture: () -> Unit = {}
 ) {
-    Box(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .background(SumoColors.CardBg)
-            .border(0.5.dp, SumoColors.TableBorder)
             .navigationBarsPadding()
             .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
-        contentAlignment = Alignment.Center
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
+        HorizontalDivider(thickness = 0.6.dp, color = SumoColors.TableBorder)
         Row(
             modifier = Modifier
                 .widthIn(max = 680.dp)
                 .fillMaxWidth()
-                .padding(vertical = 6.dp, horizontal = 6.dp),
+                .padding(vertical = 5.dp, horizontal = 6.dp),
             horizontalArrangement = Arrangement.SpaceAround,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -807,34 +900,44 @@ fun GrandSumoBottomBar(
                         .clickable { onSelectTab(idx) }
                         .padding(vertical = 5.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     Box(
                         modifier = Modifier
+                            .height(24.dp)
+                            .widthIn(min = 34.dp)
                             .clip(CircleShape)
                             .background(if (selected) SumoColors.Indigo else Color.Transparent)
-                            .padding(horizontal = 9.dp, vertical = 3.dp),
+                            .padding(horizontal = 8.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         if (idx == 0) {
                             HomeIconGlyph(
                                 color = if (selected) SumoColors.Gold else SumoColors.MutedText,
-                                modifier = Modifier.size(17.dp)
+                                modifier = Modifier.size(16.dp)
                             )
                         } else {
                             Text(
                                 text = glyph,
+                                style = SumoTightTextStyle,
                                 fontSize = 12.sp,
+                                lineHeight = 12.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = if (selected) SumoColors.Gold else SumoColors.MutedText
+                                color = if (selected) SumoColors.Gold else SumoColors.MutedText,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
                     Text(
                         text = label,
+                        style = SumoTightTextStyle,
                         fontSize = 10.sp,
+                        lineHeight = 11.sp,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                        color = if (selected) SumoColors.Indigo else SumoColors.MutedText
+                        color = if (selected) SumoColors.Indigo else SumoColors.MutedText,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
@@ -855,22 +958,26 @@ fun GrandSumoBottomBar(
                     .clickable(enabled = !isCapturing, onClick = onCapture)
                     .padding(vertical = 5.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+                verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 Box(
                     modifier = Modifier
+                        .height(24.dp)
+                        .widthIn(min = 34.dp)
                         .clip(CircleShape)
-                        .padding(horizontal = 9.dp, vertical = 3.dp),
+                        .padding(horizontal = 8.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     CaptureIconGlyph(
                         color = SumoColors.Indigo,
-                        modifier = Modifier.size(17.dp)
+                        modifier = Modifier.size(16.dp)
                     )
                 }
                 Text(
                     text = "スクショ",
+                    style = SumoTightTextStyle,
                     fontSize = 9.5.sp,
+                    lineHeight = 11.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = SumoColors.Indigo,
                     maxLines = 1,
@@ -894,6 +1001,8 @@ fun GrandSumoNavigationRail(
 ) {
     val layout = LocalSumoWindowLayout.current
     val compactRail = layout.isShortHeight
+    val railScrollState = rememberScrollState()
+    val pillH = if (compactRail) 22.dp else 24.dp
     Row(
         modifier = Modifier
             .fillMaxHeight()
@@ -908,9 +1017,10 @@ fun GrandSumoNavigationRail(
                 .width(if (compactRail) 68.dp else 76.dp)
                 .fillMaxHeight()
                 .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))
+                .let { if (compactRail) it.verticalScroll(railScrollState) else it }
                 .padding(horizontal = 6.dp, vertical = if (compactRail) 6.dp else 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = if (compactRail) Arrangement.SpaceEvenly else Arrangement.spacedBy(8.dp)
+            verticalArrangement = if (compactRail) Arrangement.spacedBy(3.dp, Alignment.CenterVertically) else Arrangement.spacedBy(8.dp)
         ) {
             if (!compactRail) {
                 Box(
@@ -922,7 +1032,16 @@ fun GrandSumoNavigationRail(
                         .border(1.dp, SumoColors.Gold.copy(alpha = 0.7f), RoundedCornerShape(10.dp)),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("大", color = SumoColors.Gold, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
+                    Text(
+                        "大",
+                        style = SumoTightTextStyle,
+                        color = SumoColors.Gold,
+                        fontSize = 16.sp,
+                        lineHeight = 16.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
             }
             BottomBarTabs.forEach { (idx, pair) ->
@@ -934,15 +1053,17 @@ fun GrandSumoNavigationRail(
                         .clip(RoundedCornerShape(12.dp))
                         .background(if (selected) SumoColors.IndigoSoft else Color.Transparent)
                         .clickable { onSelectTab(idx) }
-                        .padding(vertical = if (compactRail) 5.dp else 8.dp),
+                        .padding(vertical = if (compactRail) 4.dp else 7.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Box(
                         modifier = Modifier
+                            .height(pillH)
+                            .widthIn(min = 34.dp)
                             .clip(CircleShape)
                             .background(if (selected) SumoColors.Indigo else Color.Transparent)
-                            .padding(horizontal = 10.dp, vertical = 3.dp),
+                            .padding(horizontal = 9.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         if (idx == 0) {
@@ -953,17 +1074,25 @@ fun GrandSumoNavigationRail(
                         } else {
                             Text(
                                 text = glyph,
+                                style = SumoTightTextStyle,
                                 fontSize = 12.sp,
+                                lineHeight = 12.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = if (selected) SumoColors.Gold else SumoColors.MutedText
+                                color = if (selected) SumoColors.Gold else SumoColors.MutedText,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
                     Text(
                         text = label,
+                        style = SumoTightTextStyle,
                         fontSize = 10.sp,
+                        lineHeight = 11.sp,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                        color = if (selected) SumoColors.Indigo else SumoColors.MutedText
+                        color = if (selected) SumoColors.Indigo else SumoColors.MutedText,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
@@ -983,14 +1112,16 @@ fun GrandSumoNavigationRail(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
                     .clickable(enabled = !isCapturing, onClick = onCapture)
-                    .padding(vertical = if (compactRail) 4.dp else 8.dp),
+                    .padding(vertical = if (compactRail) 4.dp else 7.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Box(
                     modifier = Modifier
+                        .height(pillH)
+                        .widthIn(min = 34.dp)
                         .clip(CircleShape)
-                        .padding(horizontal = 10.dp, vertical = 3.dp),
+                        .padding(horizontal = 9.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     CaptureIconGlyph(
@@ -1000,7 +1131,9 @@ fun GrandSumoNavigationRail(
                 }
                 Text(
                     text = "スクショ",
+                    style = SumoTightTextStyle,
                     fontSize = 9.5.sp,
+                    lineHeight = 11.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = SumoColors.Indigo,
                     maxLines = 1,
@@ -1417,9 +1550,13 @@ fun FullscreenLocalImageDialog(
             ) {
                 Text(
                     text = title.orEmpty(),
+                    style = SumoTightTextStyle,
                     color = Color.White,
                     fontSize = 15.sp,
+                    lineHeight = 18.sp,
                     fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
                 Box(
@@ -1427,9 +1564,19 @@ fun FullscreenLocalImageDialog(
                         .clip(CircleShape)
                         .background(Color.White.copy(alpha = 0.18f))
                         .clickable(onClick = onDismiss)
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Text("閉じる", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        "閉じる",
+                        style = SumoTightTextStyle,
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        lineHeight = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
             }
         }

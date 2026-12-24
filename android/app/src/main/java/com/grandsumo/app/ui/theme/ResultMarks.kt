@@ -174,7 +174,7 @@ fun HoshiStrip(
         }
     }
     if (marks.isEmpty()) return
-    val cellSize = glyphSize + 2.dp
+    val cellSize = glyphSize * 1.15f
     val totalWidth = cellSize * marks.length + gap * (marks.length - 1).coerceAtLeast(0)
     Spacer(
         modifier = Modifier

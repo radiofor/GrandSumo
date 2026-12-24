@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -11,11 +12,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -28,11 +31,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grandsumo.app.data.SumoDatabase
+import com.grandsumo.app.ui.components.ChevronGlyph
 import com.grandsumo.app.ui.components.LocalSumoNavigator
 import com.grandsumo.app.ui.components.SectionBanner
+import com.grandsumo.app.ui.components.SumoTightTextStyle
 import com.grandsumo.app.ui.components.SumoTopBar
 import com.grandsumo.app.ui.components.formatBashoIdJp
 import com.grandsumo.app.ui.theme.LocalDataRevision
@@ -120,11 +126,23 @@ fun DataSyncScreen(
             modifier = Modifier
                 .widthIn(max = 760.dp)
                 .fillMaxWidth()
-                .padding(12.dp),
+                .padding(horizontal = layout.horizontalPadding, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            stats?.let { st ->
-                SectionBanner("収録件数")
+            val st = stats
+            if (st == null) {
+                Box(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(
+                        color = SumoColors.Indigo,
+                        strokeWidth = 2.5.dp,
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
+            } else {
+                SectionBanner("収録件数", horizontalPadding = 2.dp, topPadding = 4.dp)
                 if (layout.contentWidthDp >= 600.dp) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -154,7 +172,7 @@ fun DataSyncScreen(
                     }
                 }
 
-                SectionBanner("更新・容量情報")
+                SectionBanner("更新・容量情報", horizontalPadding = 2.dp, topPadding = 6.dp)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -195,22 +213,28 @@ private fun AlignedDataRow(
             .fillMaxWidth()
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(horizontal = 14.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
             text = label,
             fontSize = 12.sp,
+            lineHeight = 17.sp,
             fontWeight = FontWeight.Medium,
             color = SumoColors.MutedText,
-            modifier = Modifier.width(104.dp)
+            modifier = Modifier.width(100.dp)
         )
         Text(
             text = value,
             fontSize = 13.sp,
+            lineHeight = 18.sp,
             fontWeight = if (onClick != null) FontWeight.Bold else FontWeight.Medium,
             color = if (onClick != null) SumoColors.Link else SumoColors.Heading,
             modifier = Modifier.weight(1f)
         )
+        if (onClick != null) {
+            ChevronGlyph(isLeft = false, color = SumoColors.Link, size = 10.dp)
+        }
     }
 }
 
@@ -221,10 +245,29 @@ private fun SyncStatTile(label: String, value: String, modifier: Modifier = Modi
             .clip(RoundedCornerShape(10.dp))
             .background(SumoColors.CardBg)
             .border(0.8.dp, SumoColors.TableBorder, RoundedCornerShape(10.dp))
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp)
+            .padding(horizontal = 11.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        Text(label, fontSize = 11.sp, color = SumoColors.MutedText)
-        Text(value, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold, color = SumoColors.Indigo)
+        Text(
+            label,
+            style = SumoTightTextStyle,
+            fontSize = 11.sp,
+            lineHeight = 13.sp,
+            color = SumoColors.MutedText,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            value,
+            style = SumoTightTextStyle,
+            fontSize = 14.5.sp,
+            lineHeight = 17.sp,
+            fontWeight = FontWeight.ExtraBold,
+            color = SumoColors.Indigo,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }

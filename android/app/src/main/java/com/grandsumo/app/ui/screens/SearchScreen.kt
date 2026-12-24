@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -58,6 +59,7 @@ import com.grandsumo.app.ui.components.LocalSumoNavigator
 import com.grandsumo.app.ui.components.ScrollToTopFab
 import com.grandsumo.app.ui.components.StatusDotGlyph
 import com.grandsumo.app.ui.components.SumoSearchField
+import com.grandsumo.app.ui.components.SumoTightTextStyle
 import com.grandsumo.app.ui.components.SumoTopBar
 import com.grandsumo.app.ui.components.cleanShikonaDisplay
 import com.grandsumo.app.ui.components.extractBirthplaceFilterKey
@@ -352,7 +354,7 @@ fun SearchScreen(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(32.dp)
+                                .defaultMinSize(minHeight = 32.dp)
                                 .clip(RoundedCornerShape(7.dp))
                                 .background(if (sel) SumoColors.Indigo else SumoColors.CardBg.copy(alpha = 0.88f))
                                 .border(
@@ -360,15 +362,20 @@ fun SearchScreen(
                                     color = if (sel) SumoColors.Gold.copy(alpha = 0.75f) else Color.Transparent,
                                     shape = RoundedCornerShape(7.dp)
                                 )
-                                .clickable { retiredFilter = code },
+                                .clickable { retiredFilter = code }
+                                .padding(horizontal = 2.dp, vertical = 4.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 lbl,
+                                style = SumoTightTextStyle,
                                 fontSize = 11.5.sp,
+                                lineHeight = 13.sp,
                                 fontWeight = if (sel) FontWeight.ExtraBold else FontWeight.SemiBold,
                                 color = if (sel) Color.White else SumoColors.Text,
-                                softWrap = false
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -395,7 +402,9 @@ fun SearchScreen(
                                             if (sel) CheckIconGlyph(color = SumoColors.AwardGold, size = 12.dp)
                                             Text(
                                                 text = lbl,
+                                                style = SumoTightTextStyle,
                                                 fontSize = 13.sp,
+                                                lineHeight = 16.sp,
                                                 fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
                                                 color = if (sel) SumoColors.AwardGold else SumoColors.Heading
                                             )
@@ -504,9 +513,14 @@ fun SearchScreen(
                         ) {
                             Text(
                                 txt,
+                                style = SumoTightTextStyle,
                                 fontSize = 11.sp,
+                                lineHeight = 13.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = if (isGold) SumoColors.AwardGold else SumoColors.Indigo
+                                color = if (isGold) SumoColors.AwardGold else SumoColors.Indigo,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
                             )
                             CloseIconGlyph(
                                 color = if (isGold) SumoColors.AwardGold else SumoColors.Indigo,
@@ -520,7 +534,7 @@ fun SearchScreen(
             // Compact count + 1-tap reset bar
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
@@ -529,16 +543,25 @@ fun SearchScreen(
                         results.size < totalCount -> "該当 ${numberFmt.format(totalCount)}名（${numberFmt.format(results.size)}名表示中）"
                         else -> "該当 ${numberFmt.format(totalCount)}名"
                     },
+                    style = SumoTightTextStyle,
                     fontSize = 11.5.sp,
+                    lineHeight = 14.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = SumoColors.MutedText
+                    color = SumoColors.MutedText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
                 if (hasAnyFilter) {
                     Text(
                         "条件をリセット",
+                        style = SumoTightTextStyle,
                         fontSize = 11.5.sp,
+                        lineHeight = 13.sp,
                         fontWeight = FontWeight.Bold,
                         color = SumoColors.Crimson,
+                        maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
                             .background(SumoColors.CrimsonSoft)
@@ -620,7 +643,7 @@ fun SearchScreen(
                         rowItems = rowItems,
                         columns = gridCols,
                         horizontalSpacing = 8.dp,
-                        modifier = Modifier.padding(horizontal = 12.dp)
+                        modifier = Modifier.padding(horizontal = 10.dp)
                     ) { r, itemMod ->
                         val stat = when (sortMode) {
                             "makuuchi_wins" -> r.makuuchiWins?.takeIf { it > 0 }?.let { "幕内${it}勝" }
@@ -718,7 +741,7 @@ private fun SearchDropdownTrigger(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(32.dp)
+            .defaultMinSize(minHeight = 32.dp)
             .clip(RoundedCornerShape(7.dp))
             .background(if (active) activeBg else SumoColors.CardBg.copy(alpha = 0.88f))
             .border(
@@ -727,7 +750,7 @@ private fun SearchDropdownTrigger(
                 shape = RoundedCornerShape(7.dp)
             )
             .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp),
+            .padding(horizontal = 4.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterHorizontally)
     ) {
@@ -736,11 +759,15 @@ private fun SearchDropdownTrigger(
         }
         Text(
             text = label,
+            style = SumoTightTextStyle,
             fontSize = 11.5.sp,
+            lineHeight = 13.sp,
             fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
             color = fg,
             maxLines = 1,
-            softWrap = false
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false)
         )
         DropdownArrowGlyph(expanded = expanded, color = fg, size = 8.5.dp)
     }
@@ -757,7 +784,7 @@ private fun SearchFilterPickerDialog(
     onDismiss: () -> Unit
 ) {
     val layout = LocalSumoWindowLayout.current
-    val dialogHeight = (layout.heightDp * 0.52f).coerceIn(200.dp, if (searchable) 400.dp else 340.dp)
+    val dialogMaxHeight = (layout.heightDp * 0.50f).coerceIn(140.dp, if (searchable) 380.dp else 340.dp)
     var filter by remember { mutableStateOf("") }
     val filtered = remember(items, filter) {
         val f = filter.trim()
@@ -769,7 +796,7 @@ private fun SearchFilterPickerDialog(
         title = { Text(title, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = SumoColors.Heading) },
         text = {
             Column(
-                modifier = Modifier.height(dialogHeight),
+                modifier = Modifier.heightIn(max = dialogMaxHeight),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (searchable) {
@@ -781,7 +808,7 @@ private fun SearchFilterPickerDialog(
                     )
                 }
                 LazyColumn(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f, fill = false),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     if (filter.isBlank()) {
@@ -801,7 +828,9 @@ private fun SearchFilterPickerDialog(
                                 if (isAll) CheckIconGlyph(color = SumoColors.Indigo, size = 12.dp)
                                 Text(
                                     allLabel,
+                                    style = SumoTightTextStyle,
                                     fontSize = 13.sp,
+                                    lineHeight = 16.sp,
                                     fontWeight = if (isAll) FontWeight.Bold else FontWeight.Medium,
                                     color = if (isAll) SumoColors.Indigo else SumoColors.Heading
                                 )
@@ -824,7 +853,9 @@ private fun SearchFilterPickerDialog(
                             if (isSel) CheckIconGlyph(color = SumoColors.Indigo, size = 12.dp)
                             Text(
                                 opt,
+                                style = SumoTightTextStyle,
                                 fontSize = 13.sp,
+                                lineHeight = 16.sp,
                                 fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal,
                                 color = if (isSel) SumoColors.Indigo else SumoColors.Heading
                             )
@@ -921,8 +952,9 @@ fun RikishiSummaryRow(
                 }
                 Text(
                     text = identityText,
+                    style = SumoTightTextStyle,
                     modifier = Modifier.weight(1f).padding(end = 6.dp),
-                    lineHeight = 19.sp
+                    lineHeight = 18.sp
                 )
                 if (!statText.isNullOrBlank()) {
                     Box(
@@ -934,13 +966,17 @@ fun RikishiSummaryRow(
                                 if (!trailingStat.isNullOrBlank()) SumoColors.Gold.copy(alpha = 0.6f) else SumoColors.TableBorder,
                                 SUMMARY_SHAPE_5
                             )
-                            .padding(horizontal = 6.dp, vertical = 1.5.dp)
+                            .padding(horizontal = 6.dp, vertical = 2.5.dp),
+                        contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = statText,
+                            style = SumoTightTextStyle,
                             fontSize = 11.sp,
+                            lineHeight = 13.sp,
                             fontWeight = FontWeight.Bold,
                             color = if (!trailingStat.isNullOrBlank()) SumoColors.AwardGold else SumoColors.Indigo,
+                            maxLines = 1,
                             softWrap = false
                         )
                     }
@@ -957,11 +993,14 @@ fun RikishiSummaryRow(
                         modifier = Modifier
                             .clip(SUMMARY_SHAPE_4)
                             .background(if (isActive) SumoColors.ChipBg else Color(0xFFF2F4F7))
-                            .padding(horizontal = 5.dp, vertical = 1.5.dp)
+                            .padding(horizontal = 5.dp, vertical = 2.5.dp),
+                        contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = rankLabel,
+                            style = SumoTightTextStyle,
                             fontSize = 10.5.sp,
+                            lineHeight = 12.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = if (isActive) SumoColors.Indigo else SumoColors.MutedText,
                             maxLines = 1,
@@ -976,11 +1015,14 @@ fun RikishiSummaryRow(
                             .clip(SUMMARY_SHAPE_4)
                             .background(Color(0xFFF0F5FD))
                             .clickable { nav.openHeyaByName(r.heyaName) }
-                            .padding(horizontal = 5.dp, vertical = 1.5.dp)
+                            .padding(horizontal = 5.dp, vertical = 2.5.dp),
+                        contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = heyaDisplay,
+                            style = SumoTightTextStyle,
                             fontSize = 10.5.sp,
+                            lineHeight = 12.5.sp,
                             fontWeight = FontWeight.Medium,
                             color = SumoColors.Link,
                             maxLines = 1,
@@ -995,11 +1037,14 @@ fun RikishiSummaryRow(
                             .clip(SUMMARY_SHAPE_4)
                             .background(Color(0xFFF8F5EE))
                             .clickable { nav.openSearchFiltered(null, null, null, uniDisplay) }
-                            .padding(horizontal = 5.dp, vertical = 1.5.dp)
+                            .padding(horizontal = 5.dp, vertical = 2.5.dp),
+                        contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = uniDisplay,
+                            style = SumoTightTextStyle,
                             fontSize = 10.5.sp,
+                            lineHeight = 12.5.sp,
                             fontWeight = FontWeight.Medium,
                             color = SumoColors.Link,
                             maxLines = 1,
@@ -1014,7 +1059,9 @@ fun RikishiSummaryRow(
             if (!bpDisplay.isNullOrBlank()) {
                 Text(
                     text = bpDisplay,
+                    style = SumoTightTextStyle,
                     fontSize = 11.sp,
+                    lineHeight = 14.sp,
                     color = if (bpKey != null) SumoColors.Link else SumoColors.MutedText,
                     fontWeight = if (bpKey != null) FontWeight.Medium else FontWeight.Normal,
                     modifier = if (bpKey != null) {

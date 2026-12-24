@@ -77,7 +77,9 @@ import com.grandsumo.app.ui.components.ScrollToTopFab
 import com.grandsumo.app.ui.components.SectionBanner
 import com.grandsumo.app.ui.components.SegmentedTabGrid
 import com.grandsumo.app.ui.components.SumoSearchField
+import com.grandsumo.app.ui.components.SumoTightTextStyle
 import com.grandsumo.app.ui.components.SumoTopBar
+import com.grandsumo.app.ui.components.cleanRecordRaw
 import com.grandsumo.app.ui.components.cleanShikonaDisplay
 import com.grandsumo.app.ui.components.extractBirthplaceFilterKey
 import com.grandsumo.app.ui.components.formatBashoIdJp
@@ -404,11 +406,14 @@ fun RikishiDetailScreen(
                                 else SumoColors.Gold.copy(alpha = 0.65f),
                                 RoundedCornerShape(8.dp)
                             )
-                            .padding(horizontal = 9.dp, vertical = 4.dp)
+                            .padding(horizontal = 9.dp, vertical = 5.dp),
+                        contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = label,
+                            style = SumoTightTextStyle,
                             fontSize = 11.5.sp,
+                            lineHeight = 13.sp,
                             fontWeight = FontWeight.Bold,
                             color = if (isDeceased) Color.White.copy(alpha = 0.88f) else SumoColors.Gold,
                             softWrap = false,
@@ -462,9 +467,17 @@ fun RikishiDetailScreen(
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
                             .background(SumoColors.Gold)
-                            .padding(horizontal = 9.dp, vertical = 3.5.dp)
+                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Text(rankLine, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = SumoColors.Indigo)
+                        Text(
+                            rankLine,
+                            style = SumoTightTextStyle,
+                            fontSize = 11.5.sp,
+                            lineHeight = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = SumoColors.Indigo
+                        )
                     }
                     if (!loadedProfile.tegataLocalPath.isNullOrBlank()) {
                         val isYoko = (loadedProfile.highestRank ?: loadedProfile.highestRankSumodb ?: "").contains("横綱")
@@ -476,13 +489,18 @@ fun RikishiDetailScreen(
                                 .clickable {
                                     fullscreenPhoto = loadedProfile.tegataLocalPath to "${cleanShikonaDisplay(loadedProfile.shikona)} 手形"
                                 }
-                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = if (isYoko) "横綱手形" else "手形",
+                                style = SumoTightTextStyle,
                                 fontSize = 11.sp,
+                                lineHeight = 14.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = SumoColors.Gold
+                                color = SumoColors.Gold,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
@@ -505,13 +523,15 @@ fun RikishiDetailScreen(
                                     if (loadedProfile.heyaId != null) onOpenHeya(loadedProfile.heyaId)
                                     else nav.openHeyaByName(loadedProfile.heyaName)
                                 }
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                                .padding(horizontal = 8.dp, vertical = 4.5.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
                             Text(
                                 heroHeya,
+                                style = SumoTightTextStyle,
                                 fontSize = 11.5.sp,
+                                lineHeight = 13.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = SumoColors.Gold,
                                 maxLines = 1,
@@ -530,11 +550,14 @@ fun RikishiDetailScreen(
                                 .let { m ->
                                     if (heroBpKey != null) m.clickable { nav.openSearchFiltered(null, heroBpKey, null, null) } else m
                                 }
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                .padding(horizontal = 8.dp, vertical = 4.5.dp),
+                            contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 heroShusshin,
+                                style = SumoTightTextStyle,
                                 fontSize = 11.5.sp,
+                                lineHeight = 13.5.sp,
                                 color = Color.White.copy(alpha = 0.94f),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -548,11 +571,14 @@ fun RikishiDetailScreen(
                                 .background(Color.White.copy(alpha = 0.09f))
                                 .border(0.6.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(7.dp))
                                 .clickable { nav.openSearchFiltered(null, null, null, loadedProfile.university) }
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                .padding(horizontal = 8.dp, vertical = 4.5.dp),
+                            contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 loadedProfile.university,
+                                style = SumoTightTextStyle,
                                 fontSize = 11.5.sp,
+                                lineHeight = 13.5.sp,
                                 color = Color.White.copy(alpha = 0.94f),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -779,19 +805,27 @@ private fun HeroStatsBar(
                     Column(
                         modifier = Modifier.weight(1f),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(1.dp)
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
                         Text(
                             text = label,
+                            style = SumoTightTextStyle,
                             fontSize = 10.sp,
+                            lineHeight = 12.sp,
                             color = Color.White.copy(alpha = 0.66f),
-                            fontWeight = FontWeight.Medium
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false
                         )
                         Text(
                             text = value,
+                            style = SumoTightTextStyle,
                             fontSize = 14.sp,
+                            lineHeight = 16.sp,
                             color = if (highlightGold) SumoColors.Gold else Color.White,
-                            fontWeight = FontWeight.ExtraBold
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
@@ -994,14 +1028,18 @@ private fun ProfileBasicTab(
                         ) {
                             Text(
                                 text = "${st.stageNumber}",
+                                style = SumoTightTextStyle,
                                 fontSize = 11.sp,
+                                lineHeight = 12.sp,
                                 fontWeight = FontWeight.ExtraBold,
-                                color = SumoColors.Indigo
+                                color = SumoColors.Indigo,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                         Column(
                             modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1010,7 +1048,9 @@ private fun ProfileBasicTab(
                             ) {
                                 Text(
                                     text = st.shikona,
+                                    style = SumoTightTextStyle,
                                     fontSize = 13.5.sp,
+                                    lineHeight = 16.sp,
                                     fontWeight = FontWeight.ExtraBold,
                                     color = SumoColors.Heading,
                                     maxLines = 1,
@@ -1019,7 +1059,9 @@ private fun ProfileBasicTab(
                                 if (st.highestRankLabel.isNotBlank()) {
                                     Text(
                                         text = "最高 ${st.highestRankLabel}",
+                                        style = SumoTightTextStyle,
                                         fontSize = 10.sp,
+                                        lineHeight = 12.sp,
                                         fontWeight = FontWeight.Medium,
                                         color = SumoColors.IndigoMid,
                                         maxLines = 1,
@@ -1029,9 +1071,11 @@ private fun ProfileBasicTab(
                             }
                             Text(
                                 text = st.periodLabel,
+                                style = SumoTightTextStyle,
                                 fontSize = 10.5.sp,
+                                lineHeight = 13.5.sp,
                                 color = SumoColors.MutedText,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
@@ -1043,22 +1087,29 @@ private fun ProfileBasicTab(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(5.dp))
                                     .background(if (isKachi) SumoColors.GoldSoft else SumoColors.ChipBg)
-                                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                                    .padding(horizontal = 7.dp, vertical = 2.5.dp),
+                                contentAlignment = Alignment.Center
                             ) {
                                 Text(
                                     text = st.recordSummary,
+                                    style = SumoTightTextStyle,
                                     fontSize = 11.5.sp,
+                                    lineHeight = 13.5.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = if (isKachi) SumoColors.AwardGold else SumoColors.Indigo,
+                                    maxLines = 1,
                                     softWrap = false
                                 )
                             }
                             if (st.yushoCount > 0) {
                                 Text(
                                     text = "優勝${st.yushoCount}回",
+                                    style = SumoTightTextStyle,
                                     fontSize = 9.5.sp,
+                                    lineHeight = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = SumoColors.AwardGold,
+                                    maxLines = 1,
                                     softWrap = false
                                 )
                             }
@@ -1128,13 +1179,26 @@ private fun ProfileBasicTab(
                     ) {
                         Text(
                             text = "${rel.sectionTitle}：${rel.targetRank ?: ""} ${rel.targetShikona}".trim(),
+                            style = SumoTightTextStyle,
                             fontSize = 13.sp,
+                            lineHeight = 16.sp,
                             color = if (rel.targetRikishiId != null) SumoColors.Link else SumoColors.Heading,
                             fontWeight = FontWeight.Medium,
                             modifier = Modifier.weight(1f)
                         )
                         if (!rel.targetInfo.isNullOrBlank()) {
-                            Text(rel.targetInfo, fontSize = 11.sp, color = SumoColors.MutedText)
+                            Text(
+                                rel.targetInfo,
+                                style = SumoTightTextStyle,
+                                fontSize = 11.sp,
+                                lineHeight = 14.sp,
+                                color = SumoColors.MutedText,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                        if (rel.targetRikishiId != null) {
+                            ChevronGlyph(isLeft = false, color = SumoColors.MutedText, size = 11.dp)
                         }
                     }
                 }
@@ -1246,7 +1310,7 @@ private fun ProfileBanzukeTab(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 10.dp)
+                                .padding(horizontal = 12.dp)
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(SumoColors.CardBg)
                                 .border(0.8.dp, SumoColors.TableBorder, RoundedCornerShape(12.dp))
@@ -1255,14 +1319,29 @@ private fun ProfileBanzukeTab(
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("番付推移グラフ", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = SumoColors.Heading)
+                                Text(
+                                    "番付推移グラフ",
+                                    style = SumoTightTextStyle,
+                                    fontSize = 12.sp,
+                                    lineHeight = 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = SumoColors.Heading,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
                                 Text(
                                     "${formatBashoIdJp(chronoRows.first().bashoId)} 〜 ${formatBashoIdJp(chronoRows.last().bashoId)}",
+                                    style = SumoTightTextStyle,
                                     fontSize = 10.5.sp,
-                                    color = SumoColors.MutedText
+                                    lineHeight = 13.sp,
+                                    color = SumoColors.MutedText,
+                                    textAlign = TextAlign.End,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
                                 )
                             }
                             Row(
@@ -1275,7 +1354,9 @@ private fun ProfileBanzukeTab(
                                         BANZUKE_GUIDE_LABELS.forEachIndexed { idx, label ->
                                             Text(
                                                 text = label,
+                                                style = SumoTightTextStyle,
                                                 fontSize = 8.5.sp,
+                                                lineHeight = 10.sp,
                                                 fontWeight = if (idx == 0) FontWeight.Bold else FontWeight.Normal,
                                                 color = when (idx) {
                                                     0 -> SumoColors.AwardGold
@@ -1294,16 +1375,18 @@ private fun ProfileBanzukeTab(
                                     val plotH = (h - padY * 2f).coerceAtLeast(1f)
                                     val childConstraints = constraints.copy(minWidth = 0, maxWidth = Constraints.Infinity, minHeight = 0)
                                     val placeables = measurables.map { it.measure(childConstraints) }
+                                    val gapPx = 5.dp.roundToPx()
                                     val w = maxOf(
                                         constraints.minWidth,
-                                        (placeables.maxOfOrNull { it.width } ?: 0) + 4.dp.roundToPx()
+                                        (placeables.maxOfOrNull { it.width } ?: 0) + gapPx
                                     ).coerceAtMost(constraints.maxWidth)
                                     layout(w, h) {
                                         placeables.forEachIndexed { idx, p ->
                                             val frac = BANZUKE_GUIDE_FRACS.getOrElse(idx) { 1f }
                                             val centerY = padY + frac * plotH
                                             val y = (centerY - p.height / 2f).roundToInt().coerceIn(0, (h - p.height).coerceAtLeast(0))
-                                            p.placeRelative(0, y)
+                                            val x = (w - gapPx - p.width).coerceAtLeast(0)
+                                            p.placeRelative(x, y)
                                         }
                                     }
                                 }
@@ -1359,45 +1442,58 @@ private fun ProfileBanzukeTab(
                     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     if (stageHeader != null) {
                         val stageKachi = stageHeader.wins > stageHeader.losses
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = 10.dp, end = 10.dp, top = if (idx == 0) 2.dp else 8.dp)
+                                .padding(start = 12.dp, end = 12.dp, top = if (idx == 0) 2.dp else 8.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(SumoColors.IndigoSoft)
                                 .border(0.7.dp, SumoColors.Indigo.copy(alpha = 0.22f), RoundedCornerShape(8.dp))
                                 .padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            Text(
-                                text = "「${stageHeader.shikona}」期",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = SumoColors.Indigo,
-                                softWrap = false
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "「${stageHeader.shikona}」期",
+                                    style = SumoTightTextStyle,
+                                    fontSize = 12.sp,
+                                    lineHeight = 15.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = SumoColors.Indigo,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = stageHeader.recordSummary,
+                                    style = SumoTightTextStyle,
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (stageKachi) SumoColors.AwardGold else SumoColors.Indigo,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
                             Text(
                                 text = stageHeader.periodLabel,
+                                style = SumoTightTextStyle,
                                 fontSize = 10.5.sp,
+                                lineHeight = 13.sp,
                                 color = SumoColors.MutedText,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Text(
-                                text = stageHeader.recordSummary,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (stageKachi) SumoColors.AwardGold else SumoColors.Indigo,
-                                softWrap = false
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 10.dp)
+                            .padding(horizontal = 12.dp)
                             .heightIn(min = 56.dp)
                             .clip(RoundedCornerShape(10.dp))
                             .background(
@@ -1423,39 +1519,56 @@ private fun ProfileBanzukeTab(
                         ) {
                             Column(
                                 modifier = Modifier
-                                    .width(74.dp)
-                                    .clickable { onOpenBanzuke(r.bashoId) }
+                                    .widthIn(min = 76.dp)
+                                    .clickable { onOpenBanzuke(r.bashoId) },
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
-                                Text(formatBashoIdJp(r.bashoId), fontSize = 11.5.sp, color = SumoColors.Link, fontWeight = FontWeight.Bold)
+                                Text(
+                                    formatBashoIdJp(r.bashoId),
+                                    style = SumoTightTextStyle,
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 14.sp,
+                                    color = SumoColors.Link,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
                                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                                     RankDeltaBadge(
                                         movement = r.rankMovement,
                                         isDivisionDebut = r.isDivisionDebut,
                                         isRePromotion = r.isRePromotion
                                     )
-                                    Text("番付", fontSize = 9.5.sp, color = SumoColors.MutedText)
+                                    Text("番付", style = SumoTightTextStyle, fontSize = 9.5.sp, lineHeight = 11.sp, color = SumoColors.MutedText)
                                 }
                             }
                             Text(
                                 text = r.fullRankName,
+                                style = SumoTightTextStyle,
                                 fontSize = 13.sp,
+                                lineHeight = 16.sp,
                                 fontWeight = if (r.isNewHighestRank) FontWeight.ExtraBold else FontWeight.SemiBold,
                                 color = if (r.isNewHighestRank) SumoColors.Crimson else SumoColors.Heading,
                                 modifier = Modifier.weight(1f)
                             )
-                            if (!r.recordRaw.isNullOrBlank()) {
+                            val cleanRec = remember(r.recordRaw) { cleanRecordRaw(r.recordRaw) }
+                            if (!cleanRec.isNullOrBlank()) {
                                 val isKachi = (r.wins ?: 0) > (r.losses ?: 0)
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(5.dp))
                                         .background(if (isKachi) SumoColors.GoldSoft else SumoColors.ChipBg)
-                                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                                    contentAlignment = Alignment.Center
                                 ) {
                                     Text(
-                                        text = r.recordRaw,
+                                        text = cleanRec,
+                                        style = SumoTightTextStyle,
                                         fontSize = 11.5.sp,
+                                        lineHeight = 13.5.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = if (isKachi) SumoColors.AwardGold else SumoColors.Indigo,
+                                        maxLines = 1,
                                         softWrap = false
                                     )
                                 }
@@ -1548,55 +1661,112 @@ private fun ProfileMeasurementsTab(
                         ) {
                             Text(
                                 String.format(Locale.US, "体重推移グラフ（最小 %.1fkg 〜 最大 %.1fkg）", minW, maxW),
+                                style = SumoTightTextStyle,
                                 fontSize = 12.sp,
+                                lineHeight = 15.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = SumoColors.Heading
+                                color = SumoColors.Heading,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Spacer(Modifier.height(8.dp))
-                            Spacer(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(136.dp)
-                                    .drawWithCache {
-                                        val padX = 4.dp.toPx()
-                                        val padY = 10.dp.toPx()
-                                        val plotW = (size.width - padX * 2f).coerceAtLeast(1f)
-                                        val plotH = (size.height - padY * 2f).coerceAtLeast(1f)
-                                        val span = maxW - minW
-                                        val stepX = plotW / (weights.size - 1).coerceAtLeast(1)
-                                        val path = Path()
-                                        var peakPos = Offset.Zero
-                                        var peakVal = Double.NEGATIVE_INFINITY
-                                        weights.forEachIndexed { idx, (_, w) ->
-                                            val x = padX + idx * stepX
-                                            val y = if (span <= 0.01) {
-                                                size.height / 2f
-                                            } else {
-                                                padY + (1f - ((w - minW) / span).toFloat()) * plotH
-                                            }
-                                            if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
-                                            if (w > peakVal) {
-                                                peakVal = w
-                                                peakPos = Offset(x, y)
-                                            }
-                                        }
-                                        val gridW = 0.8.dp.toPx()
-                                        val lineStroke = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                                        val dotR = 3.8.dp.toPx()
-                                        onDrawBehind {
-                                            for (frac in WEIGHT_GUIDE_FRACS) {
-                                                val gy = padY + frac * plotH
-                                                drawLine(SumoColors.TableBorder, Offset(0f, gy), Offset(size.width, gy), gridW)
-                                            }
-                                            drawPath(path = path, color = SumoColors.Indigo, style = lineStroke)
-                                            drawCircle(color = SumoColors.Gold, radius = dotR, center = peakPos)
+                            val weightTicks = remember(minW, maxW) {
+                                listOf(
+                                    String.format(Locale.US, "%.0fkg", maxW),
+                                    String.format(Locale.US, "%.0fkg", (minW + maxW) / 2.0),
+                                    String.format(Locale.US, "%.0fkg", minW)
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                Layout(
+                                    modifier = Modifier.widthIn(min = 34.dp).height(136.dp),
+                                    content = {
+                                        weightTicks.forEach { tick ->
+                                            Text(
+                                                text = tick,
+                                                style = SumoTightTextStyle,
+                                                fontSize = 8.5.sp,
+                                                lineHeight = 10.sp,
+                                                color = SumoColors.MutedText,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
                                         }
                                     }
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text(formatBashoIdJp(weights.first().first), fontSize = 10.sp, color = SumoColors.MutedText)
-                                Text(formatBashoIdJp(weights.last().first), fontSize = 10.sp, color = SumoColors.MutedText)
+                                ) { measurables, constraints ->
+                                    val h = constraints.maxHeight
+                                    val padY = 10.dp.toPx()
+                                    val plotH = (h - padY * 2f).coerceAtLeast(1f)
+                                    val childConstraints = constraints.copy(minWidth = 0, maxWidth = Constraints.Infinity, minHeight = 0)
+                                    val placeables = measurables.map { it.measure(childConstraints) }
+                                    val gapPx = 5.dp.roundToPx()
+                                    val w = maxOf(
+                                        constraints.minWidth,
+                                        (placeables.maxOfOrNull { it.width } ?: 0) + gapPx
+                                    ).coerceAtMost(constraints.maxWidth)
+                                    layout(w, h) {
+                                        placeables.forEachIndexed { idx, p ->
+                                            val frac = WEIGHT_GUIDE_FRACS.getOrElse(idx) { 1f }
+                                            val centerY = padY + frac * plotH
+                                            val y = (centerY - p.height / 2f).roundToInt().coerceIn(0, (h - p.height).coerceAtLeast(0))
+                                            val x = (w - gapPx - p.width).coerceAtLeast(0)
+                                            p.placeRelative(x, y)
+                                        }
+                                    }
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Spacer(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(136.dp)
+                                            .drawWithCache {
+                                                val padX = 4.dp.toPx()
+                                                val padY = 10.dp.toPx()
+                                                val plotW = (size.width - padX * 2f).coerceAtLeast(1f)
+                                                val plotH = (size.height - padY * 2f).coerceAtLeast(1f)
+                                                val span = maxW - minW
+                                                val stepX = plotW / (weights.size - 1).coerceAtLeast(1)
+                                                val path = Path()
+                                                var peakPos = Offset.Zero
+                                                var peakVal = Double.NEGATIVE_INFINITY
+                                                weights.forEachIndexed { idx, (_, w) ->
+                                                    val x = padX + idx * stepX
+                                                    val y = if (span <= 0.01) {
+                                                        size.height / 2f
+                                                    } else {
+                                                        padY + (1f - ((w - minW) / span).toFloat()) * plotH
+                                                    }
+                                                    if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                                                    if (w > peakVal) {
+                                                        peakVal = w
+                                                        peakPos = Offset(x, y)
+                                                    }
+                                                }
+                                                val gridW = 0.8.dp.toPx()
+                                                val lineStroke = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                                                val dotR = 3.8.dp.toPx()
+                                                onDrawBehind {
+                                                    for (frac in WEIGHT_GUIDE_FRACS) {
+                                                        val gy = padY + frac * plotH
+                                                        drawLine(SumoColors.TableBorder, Offset(0f, gy), Offset(size.width, gy), gridW)
+                                                    }
+                                                    drawPath(path = path, color = SumoColors.Indigo, style = lineStroke)
+                                                    drawCircle(color = SumoColors.Gold, radius = dotR, center = peakPos)
+                                                }
+                                            }
+                                    )
+                                    Spacer(Modifier.height(4.dp))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(formatBashoIdJp(weights.first().first), style = SumoTightTextStyle, fontSize = 10.sp, lineHeight = 12.sp, color = SumoColors.MutedText)
+                                        Text(formatBashoIdJp(weights.last().first), style = SumoTightTextStyle, fontSize = 10.sp, lineHeight = 12.sp, color = SumoColors.MutedText)
+                                    }
+                                }
                             }
                         }
                     }
@@ -1617,12 +1787,22 @@ private fun ProfileMeasurementsTab(
                             .background(SumoColors.CardBg)
                             .border(0.5.dp, SumoColors.TableBorder, RoundedCornerShape(10.dp))
                             .clickable { onOpenBanzuke(pt.bashoId) }
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(formatBashoIdJp(pt.bashoId), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = SumoColors.Link)
-                        Text(measureText, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = SumoColors.Text)
+                        Text(formatBashoIdJp(pt.bashoId), style = SumoTightTextStyle, fontSize = 12.sp, lineHeight = 15.sp, fontWeight = FontWeight.SemiBold, color = SumoColors.Link)
+                        Text(
+                            measureText,
+                            style = SumoTightTextStyle,
+                            fontSize = 13.sp,
+                            lineHeight = 16.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = SumoColors.Text,
+                            textAlign = TextAlign.End,
+                            modifier = Modifier.weight(1f)
+                        )
+                        ChevronGlyph(isLeft = false, color = SumoColors.MutedText, size = 11.dp)
                     }
                 }
             }
@@ -1803,9 +1983,13 @@ private fun ProfileH2HTab(
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
                             cleanShikonaDisplay(item.opponentShikona),
+                            style = SumoTightTextStyle,
                             fontSize = 15.5.sp,
+                            lineHeight = 18.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = SumoColors.Heading,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.clickable { onOpenRikishi(item.opponentId) }
                         )
                         FlowRow(
@@ -1817,9 +2001,20 @@ private fun ProfileH2HTab(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(4.dp))
                                         .background(Color(0xFFF2F4F7))
-                                        .padding(horizontal = 5.dp, vertical = 1.5.dp)
+                                        .padding(horizontal = 5.dp, vertical = 2.5.dp),
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    Text("最高位 $hr", fontSize = 10.5.sp, color = SumoColors.MutedText, fontWeight = FontWeight.Medium, softWrap = false)
+                                    Text(
+                                        "最高位 $hr",
+                                        style = SumoTightTextStyle,
+                                        fontSize = 10.5.sp,
+                                        lineHeight = 12.5.sp,
+                                        color = SumoColors.MutedText,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                             }
                             formatHeyaName(item.opponentHeyaName, withSuffix = false)?.let { heyaLabel ->
@@ -1828,16 +2023,29 @@ private fun ProfileH2HTab(
                                         .clip(RoundedCornerShape(4.dp))
                                         .background(Color(0xFFF0F5FD))
                                         .clickable { nav.openHeyaByName(item.opponentHeyaName!!) }
-                                        .padding(horizontal = 5.dp, vertical = 1.5.dp)
+                                        .padding(horizontal = 5.dp, vertical = 2.5.dp),
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    Text(heyaLabel, fontSize = 10.5.sp, color = SumoColors.Link, fontWeight = FontWeight.Medium, softWrap = false)
+                                    Text(
+                                        heyaLabel,
+                                        style = SumoTightTextStyle,
+                                        fontSize = 10.5.sp,
+                                        lineHeight = 12.5.sp,
+                                        color = SumoColors.Link,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                             }
                         }
                         if (item.lastBashoId.isNotBlank()) {
                             Text(
                                 text = "最終対戦 ${formatBashoIdJp(item.lastBashoId)}",
+                                style = SumoTightTextStyle,
                                 fontSize = 11.sp,
+                                lineHeight = 14.sp,
                                 color = SumoColors.Link,
                                 modifier = Modifier.clickable { onOpenBanzuke(item.lastBashoId) }
                             )
@@ -1855,9 +2063,12 @@ private fun ProfileH2HTab(
                     ) {
                         Text(
                             "${item.wins}勝${item.losses}敗",
+                            style = SumoTightTextStyle,
                             fontSize = 13.sp,
+                            lineHeight = 15.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = leadCol,
+                            maxLines = 1,
                             softWrap = false
                         )
                         // Visual win-ratio comparison bar
@@ -1876,7 +2087,16 @@ private fun ProfileH2HTab(
                             )
                         }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text("全${item.totalBouts}番", fontSize = 9.5.sp, color = SumoColors.MutedText, fontWeight = FontWeight.Medium)
+                            Text(
+                                "全${item.totalBouts}番",
+                                style = SumoTightTextStyle,
+                                fontSize = 9.5.sp,
+                                lineHeight = 11.sp,
+                                color = SumoColors.MutedText,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false
+                            )
                             ChevronGlyph(isLeft = false, color = SumoColors.MutedText, size = 9.dp)
                         }
                     }
@@ -1991,13 +2211,18 @@ private fun KimariteStatBarRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        val kimNameSp = if (name.length >= 7) 11.5.sp else 13.sp
         Text(
             name,
-            fontSize = 13.sp,
+            style = SumoTightTextStyle,
+            fontSize = kimNameSp,
+            lineHeight = (kimNameSp.value + 2.5f).sp,
             fontWeight = FontWeight.Bold,
             color = if (hasEncyclopedia) SumoColors.Link else SumoColors.Heading,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier
-                .width(92.dp)
+                .width(96.dp)
                 .let { m -> if (hasEncyclopedia) m.clickable { nav.openKimariteByName(name) } else m }
         )
         Box(modifier = Modifier.weight(1f).height(10.dp).clip(RoundedCornerShape(5.dp)).background(SumoColors.Page)) {
@@ -2006,21 +2231,28 @@ private fun KimariteStatBarRow(
         }
         Column(
             modifier = Modifier.widthIn(min = 52.dp),
-            horizontalAlignment = Alignment.End
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Text(
                 "${count}回",
+                style = SumoTightTextStyle,
                 fontSize = 12.sp,
+                lineHeight = 14.sp,
                 fontWeight = FontWeight.Bold,
                 color = SumoColors.Heading,
                 textAlign = TextAlign.End,
+                maxLines = 1,
                 softWrap = false
             )
             Text(
                 String.format(Locale.US, "%.1f%%", pct),
+                style = SumoTightTextStyle,
                 fontSize = 9.5.sp,
+                lineHeight = 11.sp,
                 color = SumoColors.MutedText,
                 textAlign = TextAlign.End,
+                maxLines = 1,
                 softWrap = false
             )
         }
@@ -2038,15 +2270,18 @@ private fun ProfileActionChipRow(label: String, chips: List<Triple<String, Boole
             .clip(RoundedCornerShape(10.dp))
             .background(SumoColors.CardBg)
             .border(0.5.dp, SumoColors.TableBorder, RoundedCornerShape(10.dp))
-            .padding(horizontal = 12.dp, vertical = 9.dp),
+            .padding(horizontal = 11.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.Top
     ) {
         Text(
             text = label,
+            style = SumoTightTextStyle,
             fontSize = 12.sp,
+            lineHeight = 14.sp,
             fontWeight = FontWeight.Medium,
             color = SumoColors.MutedText,
-            modifier = Modifier.width(96.dp).padding(top = 2.dp)
+            modifier = Modifier.width(96.dp).padding(top = 3.dp)
         )
         FlowRow(
             modifier = Modifier.weight(1f),
@@ -2064,13 +2299,17 @@ private fun ProfileActionChipRow(label: String, chips: List<Triple<String, Boole
                             RoundedCornerShape(5.dp)
                         )
                         .let { m -> if (onClick != null) m.clickable(onClick = onClick) else m }
-                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                    contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = txt,
+                        style = SumoTightTextStyle,
                         fontSize = 11.5.sp,
+                        lineHeight = 13.5.sp,
                         fontWeight = FontWeight.Bold,
                         color = if (isGold) SumoColors.AwardGold else if (onClick != null) SumoColors.Link else SumoColors.Indigo,
+                        maxLines = 1,
                         softWrap = false
                     )
                 }

@@ -34,6 +34,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.grandsumo.app.ui.components.SumoTightTextStyle
 
 enum class SumoRankTier {
     YOKOZUNA,
@@ -353,9 +354,9 @@ fun RankOrnamentOverlay(
                     val cr = if (compact) 8.dp.toPx() else 9.dp.toPx()
                     val innerCol = col2.copy(alpha = 0.70f)
                     val innerStroke = Stroke(width = 0.9.dp.toPx())
-                    val arm = if (compact) 11.dp.toPx() else 16.dp.toPx()
-                    val step = if (compact) 3.5.dp.toPx() else 4.8.dp.toPx()
-                    val cInset = inset + 2.dp.toPx()
+                    val arm = if (compact) 11.dp.toPx() else 14.dp.toPx()
+                    val step = if (compact) 3.dp.toPx() else 3.2.dp.toPx()
+                    val cInset = inset + 1.dp.toPx()
                     val mainW = 1.5.dp.toPx()
                     val dR = if (compact) 2.2.dp.toPx() else 2.8.dp.toPx()
                     val wing = if (compact) 10.dp.toPx() else 22.dp.toPx()
@@ -378,10 +379,10 @@ fun RankOrnamentOverlay(
                 }
 
                 SumoRankTier.OZEKI -> {
-                    val inset = if (compact) 3.5.dp.toPx() else 4.5.dp.toPx()
-                    val arm = if (compact) 9.dp.toPx() else 13.dp.toPx()
+                    val inset = if (compact) 3.5.dp.toPx() else 4.dp.toPx()
+                    val arm = if (compact) 9.dp.toPx() else 11.5.dp.toPx()
                     val mainW = 1.35.dp.toPx()
-                    val dotOff = inset + 4.dp.toPx()
+                    val dotOff = inset + 2.5.dp.toPx()
                     val r = 1.5.dp.toPx()
                     val dTL = buildDiamondPath(dotOff, dotOff, r)
                     val dTR = buildDiamondPath(w - dotOff, dotOff, r)
@@ -702,12 +703,14 @@ fun RankSpineBadge(
         if (subLabel.isNullOrBlank()) {
             Text(
                 text = verticalRank,
+                style = SumoTightTextStyle,
                 fontSize = badgeFontSize,
                 lineHeight = badgeLineHeight,
                 fontWeight = FontWeight.ExtraBold,
                 color = style.spineTextColor,
                 textAlign = TextAlign.Center,
                 maxLines = 3,
+                softWrap = false,
                 modifier = Modifier.padding(horizontal = 1.dp)
             )
         } else {
@@ -718,22 +721,25 @@ fun RankSpineBadge(
             ) {
                 Text(
                     text = verticalRank,
+                    style = SumoTightTextStyle,
                     fontSize = badgeFontSize,
                     lineHeight = badgeLineHeight,
                     fontWeight = FontWeight.ExtraBold,
                     color = style.spineTextColor,
                     textAlign = TextAlign.Center,
-                    maxLines = 2
+                    maxLines = 2,
+                    softWrap = false
                 )
                 Box(
                     modifier = Modifier
                         .clip(SpineSubLabelShape)
                         .background(style.spineAccentColor.copy(alpha = 0.20f))
-                        .padding(horizontal = 2.5.dp, vertical = 0.5.dp),
+                        .padding(horizontal = 2.5.dp, vertical = 1.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = subLabel,
+                        style = SumoTightTextStyle,
                         fontSize = 7.5.sp,
                         lineHeight = 8.5.sp,
                         fontWeight = FontWeight.Bold,

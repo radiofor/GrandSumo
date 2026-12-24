@@ -41,6 +41,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grandsumo.app.data.HeyaItem
@@ -52,6 +53,8 @@ import com.grandsumo.app.ui.components.InfoKeyValueRow
 import com.grandsumo.app.ui.components.LocalSumoNavigator
 import com.grandsumo.app.ui.components.ScrollToTopFab
 import com.grandsumo.app.ui.components.SectionBanner
+import com.grandsumo.app.ui.components.SegmentedTabGrid
+import com.grandsumo.app.ui.components.SumoTightTextStyle
 import com.grandsumo.app.ui.components.SumoTopBar
 import com.grandsumo.app.ui.components.TopBarActionButton
 import com.grandsumo.app.ui.components.extractBirthplaceFilterKey
@@ -106,44 +109,14 @@ fun HeyaListScreen(
         Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
             Column(modifier = Modifier.widthIn(max = 1160.dp).fillMaxSize()) {
                 // Compact 4-way sort bar (五十音順 / 力士数順 / 関取数順 / 協会員順)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 10.dp, end = 10.dp, top = 7.dp, bottom = 5.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(SumoColors.TrayBg)
-                        .padding(3.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    HEYA_SORT_MODES.forEach { (mode, label) ->
-                        val active = sortMode == mode
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(30.dp)
-                                .clip(RoundedCornerShape(7.dp))
-                                .background(if (active) SumoColors.GoldSoft else SumoColors.CardBg.copy(alpha = 0.85f))
-                                .border(
-                                    width = if (active) 1.dp else 0.5.dp,
-                                    color = if (active) SumoColors.Gold else Color.Transparent,
-                                    shape = RoundedCornerShape(7.dp)
-                                )
-                                .clickable { sortMode = mode }
-                                .padding(horizontal = 4.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = label,
-                                fontSize = 11.sp,
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                color = if (active) SumoColors.AwardGold else SumoColors.Heading,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                    }
-                }
+                SegmentedTabGrid(
+                    items = HEYA_SORT_MODES,
+                    selected = sortMode,
+                    columnsPerRow = 4,
+                    useGoldActive = true,
+                    modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 7.dp, bottom = 5.dp),
+                    onSelect = { sortMode = it }
+                )
 
                 AnimatedContent(
                     targetState = sortMode,
@@ -218,44 +191,83 @@ fun HeyaListScreen(
                                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                             Row(
                                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                Text(h.name, fontSize = 15.5.sp, fontWeight = FontWeight.ExtraBold, color = SumoColors.Heading)
+                                                Text(
+                                                    h.name,
+                                                    style = SumoTightTextStyle,
+                                                    fontSize = 15.5.sp,
+                                                    lineHeight = 18.sp,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    color = SumoColors.Heading,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false)
+                                                )
                                                 if (h.sekitoriCount > 0) {
                                                     Box(
                                                         modifier = Modifier
                                                             .clip(RoundedCornerShape(5.dp))
                                                             .background(SumoColors.GoldSoft)
                                                             .border(0.6.dp, SumoColors.Gold.copy(alpha = 0.7f), RoundedCornerShape(5.dp))
-                                                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                                                            .padding(horizontal = 5.dp, vertical = 2.dp),
+                                                        contentAlignment = Alignment.Center
                                                     ) {
                                                         Text(
                                                             "関取${h.sekitoriCount}",
+                                                            style = SumoTightTextStyle,
                                                             fontSize = 10.sp,
+                                                            lineHeight = 12.sp,
                                                             fontWeight = FontWeight.Bold,
                                                             color = SumoColors.AwardGold,
+                                                            maxLines = 1,
                                                             softWrap = false
                                                         )
                                                     }
                                                 }
                                             }
                                             if (location != null) {
-                                                Text(location, fontSize = 11.sp, color = SumoColors.MutedText)
+                                                Text(
+                                                    location,
+                                                    fontSize = 11.sp,
+                                                    lineHeight = 14.5.sp,
+                                                    color = SumoColors.MutedText,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
                                             }
                                         }
                                         Column(
                                             modifier = Modifier
+                                                .widthIn(min = 78.dp)
                                                 .clip(RoundedCornerShape(7.dp))
                                                 .background(SumoColors.IndigoSoft)
-                                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                                                .padding(horizontal = 8.dp, vertical = 5.dp),
                                             horizontalAlignment = Alignment.End,
-                                            verticalArrangement = Arrangement.spacedBy(1.dp)
+                                            verticalArrangement = Arrangement.spacedBy(2.dp)
                                         ) {
-                                            Text("力士 ${h.activeRikishiCount}名", fontSize = 11.sp, color = SumoColors.Indigo, fontWeight = FontWeight.Bold, softWrap = false)
-                                            Text("協会員 ${h.staffCount}名", fontSize = 10.sp, color = SumoColors.MutedText, softWrap = false)
+                                            Text(
+                                                "力士 ${h.activeRikishiCount}名",
+                                                style = SumoTightTextStyle,
+                                                fontSize = 11.sp,
+                                                lineHeight = 13.sp,
+                                                color = SumoColors.Indigo,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                            Text(
+                                                "協会員 ${h.staffCount}名",
+                                                style = SumoTightTextStyle,
+                                                fontSize = 10.sp,
+                                                lineHeight = 12.sp,
+                                                color = SumoColors.MutedText,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
                                         }
                                     }
                                 }
@@ -382,19 +394,23 @@ fun HeyaDetailScreen(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(4.dp))
                                             .background(if (isOyakata) SumoColors.Indigo else SumoColors.ChipBg)
-                                            .padding(horizontal = 5.dp, vertical = 1.5.dp)
+                                            .padding(horizontal = 5.dp, vertical = 2.5.dp),
+                                        contentAlignment = Alignment.Center
                                     ) {
                                         Text(
                                             text = s.roleJp,
+                                            style = SumoTightTextStyle,
                                             fontSize = 10.sp,
+                                            lineHeight = 12.sp,
                                             fontWeight = FontWeight.Bold,
                                             color = if (isOyakata) SumoColors.Gold else SumoColors.Indigo,
+                                            maxLines = 1,
                                             softWrap = false
                                         )
                                     }
-                                    Text(s.name, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = SumoColors.Heading)
+                                    Text(s.name, style = SumoTightTextStyle, fontSize = 15.sp, lineHeight = 17.sp, fontWeight = FontWeight.Bold, color = SumoColors.Heading)
                                     if (!s.nameKana.isNullOrBlank()) {
-                                        Text(s.nameKana, fontSize = 10.5.sp, color = SumoColors.MutedText)
+                                        Text(s.nameKana, style = SumoTightTextStyle, fontSize = 10.5.sp, lineHeight = 13.sp, color = SumoColors.MutedText)
                                     }
                                 }
                                 if (!s.titleGrade.isNullOrBlank() || !s.formerShikona.isNullOrBlank()) {
@@ -407,9 +423,10 @@ fun HeyaDetailScreen(
                                                 modifier = Modifier
                                                     .clip(RoundedCornerShape(4.dp))
                                                     .background(Color(0xFFF2F4F7))
-                                                    .padding(horizontal = 5.dp, vertical = 1.5.dp)
+                                                    .padding(horizontal = 5.dp, vertical = 2.5.dp),
+                                                contentAlignment = Alignment.Center
                                             ) {
-                                                Text(g, fontSize = 10.5.sp, color = SumoColors.MutedText, softWrap = false)
+                                                Text(g, style = SumoTightTextStyle, fontSize = 10.5.sp, lineHeight = 12.5.sp, color = SumoColors.MutedText, maxLines = 1, softWrap = false)
                                             }
                                         }
                                         s.formerShikona?.ifBlank { null }?.let { fs ->
@@ -417,15 +434,16 @@ fun HeyaDetailScreen(
                                                 modifier = Modifier
                                                     .clip(RoundedCornerShape(4.dp))
                                                     .background(SumoColors.GoldSoft)
-                                                    .padding(horizontal = 5.dp, vertical = 1.5.dp)
+                                                    .padding(horizontal = 5.dp, vertical = 2.5.dp),
+                                                contentAlignment = Alignment.Center
                                             ) {
-                                                Text("元$fs", fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, color = SumoColors.AwardGold, softWrap = false)
+                                                Text("元$fs", style = SumoTightTextStyle, fontSize = 10.5.sp, lineHeight = 12.5.sp, fontWeight = FontWeight.SemiBold, color = SumoColors.AwardGold, maxLines = 1, softWrap = false)
                                             }
                                         }
                                     }
                                 }
                                 formatBirthplace(s.shusshin)?.let { bp ->
-                                    Text(bp, fontSize = 11.sp, color = SumoColors.MutedText)
+                                    Text(bp, style = SumoTightTextStyle, fontSize = 11.sp, lineHeight = 14.sp, color = SumoColors.MutedText)
                                 }
                             }
                             ChevronGlyph(isLeft = false, color = SumoColors.MutedText, size = 11.dp)
@@ -467,9 +485,9 @@ fun HeyaDetailScreen(
                                     verticalArrangement = Arrangement.spacedBy(1.dp),
                                     itemVerticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(r.shikona, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold, color = SumoColors.Heading)
+                                    Text(r.shikona, style = SumoTightTextStyle, fontSize = 15.sp, lineHeight = 17.sp, fontWeight = FontWeight.ExtraBold, color = SumoColors.Heading)
                                     if (!r.shikonaKana.isNullOrBlank()) {
-                                        Text(r.shikonaKana, fontSize = 10.5.sp, color = SumoColors.MutedText)
+                                        Text(r.shikonaKana, style = SumoTightTextStyle, fontSize = 10.5.sp, lineHeight = 13.sp, color = SumoColors.MutedText)
                                     }
                                 }
                                 Row(
@@ -481,12 +499,13 @@ fun HeyaDetailScreen(
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(4.dp))
                                                 .background(SumoColors.ChipBg)
-                                                .padding(horizontal = 5.dp, vertical = 1.5.dp)
+                                                .padding(horizontal = 5.dp, vertical = 2.5.dp),
+                                            contentAlignment = Alignment.Center
                                         ) {
-                                            Text(r.division, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, color = SumoColors.Indigo, softWrap = false)
+                                            Text(r.division, style = SumoTightTextStyle, fontSize = 10.5.sp, lineHeight = 12.5.sp, fontWeight = FontWeight.SemiBold, color = SumoColors.Indigo, maxLines = 1, softWrap = false)
                                         }
                                     }
-                                    Text(r.rankName, fontSize = 11.5.sp, color = SumoColors.MutedText, fontWeight = FontWeight.Medium)
+                                    Text(r.rankName, style = SumoTightTextStyle, fontSize = 11.5.sp, lineHeight = 14.sp, color = SumoColors.MutedText, fontWeight = FontWeight.Medium)
                                 }
                             }
                             if (r.rikishiId != null) {
@@ -519,19 +538,21 @@ fun HeyaDetailScreen(
                             localPath = st.photoLocalPath,
                             contentDescription = st.name,
                             modifier = Modifier
+                                .align(Alignment.CenterHorizontally)
                                 .width(120.dp)
                                 .height(150.dp)
                                 .clip(RoundedCornerShape(8.dp))
+                                .border(0.8.dp, SumoColors.TableBorder, RoundedCornerShape(8.dp))
                                 .clickable { fullscreenPhoto = st.photoLocalPath to "${st.roleJp} ${st.name}" },
                             contentScale = ContentScale.Crop,
                             alignment = Alignment.TopCenter
                         )
                         Spacer(Modifier.height(6.dp))
                     }
-                    InfoKeyValueRow("かな", st.nameKana)
-                    InfoKeyValueRow("階級・職務", st.titleGrade)
-                    InfoKeyValueRow("本名", st.realName)
-                    InfoKeyValueRow("生年月日", formatBirthDateJp(st.birthDateRaw, null))
+                    InfoKeyValueRow("かな", st.nameKana, outerHorizontalPadding = 0.dp, keyWidth = 76.dp)
+                    InfoKeyValueRow("階級・職務", st.titleGrade, outerHorizontalPadding = 0.dp, keyWidth = 76.dp)
+                    InfoKeyValueRow("本名", st.realName, outerHorizontalPadding = 0.dp, keyWidth = 76.dp)
+                    InfoKeyValueRow("生年月日", formatBirthDateJp(st.birthDateRaw, null), outerHorizontalPadding = 0.dp, keyWidth = 76.dp)
                     val stBp = formatBirthplace(st.shusshin)
                     val stBpKey = extractBirthplaceFilterKey(stBp)
                     InfoKeyValueRow(
@@ -542,7 +563,9 @@ fun HeyaDetailScreen(
                                 selectedStaff = null
                                 nav.openSearchFiltered(null, key, null, null)
                             }
-                        }
+                        },
+                        outerHorizontalPadding = 0.dp,
+                        keyWidth = 76.dp
                     )
                     val cleanDebut = st.debutRaw?.trim()?.ifBlank { null }
                     val cleanHired = st.hiredDateRaw?.trim()?.ifBlank { null }
@@ -557,7 +580,9 @@ fun HeyaDetailScreen(
                                 selectedStaff = null
                                 nav.openBanzuke(bid)
                             }
-                        }
+                        },
+                        outerHorizontalPadding = 0.dp,
+                        keyWidth = 76.dp
                     )
                     InfoKeyValueRow(
                         "元四股名",
@@ -567,11 +592,13 @@ fun HeyaDetailScreen(
                                 selectedStaff = null
                                 onOpenRikishi(rid)
                             }
-                        }
+                        },
+                        outerHorizontalPadding = 0.dp,
+                        keyWidth = 76.dp
                     )
-                    InfoKeyValueRow("元最高位", st.formerHighestRank)
-                    InfoKeyValueRow("生涯戦歴", st.careerRecordRaw)
-                    InfoKeyValueRow("名跡履歴", st.nameHistory)
+                    InfoKeyValueRow("元最高位", st.formerHighestRank, outerHorizontalPadding = 0.dp, keyWidth = 76.dp)
+                    InfoKeyValueRow("生涯戦歴", st.careerRecordRaw, outerHorizontalPadding = 0.dp, keyWidth = 76.dp)
+                    InfoKeyValueRow("名跡履歴", st.nameHistory, outerHorizontalPadding = 0.dp, keyWidth = 76.dp)
                 }
             },
             confirmButton = {
@@ -581,9 +608,9 @@ fun HeyaDetailScreen(
                             val rid = st.linkedRikishiId
                             selectedStaff = null
                             onOpenRikishi(rid)
-                        }) { Text("力士情報へ") }
+                        }) { Text("力士情報へ", fontWeight = FontWeight.Bold, color = SumoColors.Link) }
                     }
-                    TextButton(onClick = { selectedStaff = null }) { Text("閉じる") }
+                    TextButton(onClick = { selectedStaff = null }) { Text("閉じる", fontWeight = FontWeight.Bold, color = SumoColors.Indigo) }
                 }
             }
         )

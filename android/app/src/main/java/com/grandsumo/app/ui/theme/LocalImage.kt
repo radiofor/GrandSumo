@@ -34,6 +34,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.grandsumo.app.data.SumoDatabase
+import com.grandsumo.app.ui.components.SumoTightTextStyle
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
@@ -209,9 +210,13 @@ fun LocalSumoImage(
             if (fileResolved && placeholderText.isNotEmpty()) {
                 Text(
                     placeholderText.take(2),
+                    style = SumoTightTextStyle,
                     color = SumoColors.IndigoMid,
                     fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold
+                    lineHeight = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
         }
@@ -265,9 +270,13 @@ fun LocalSumoImage(
                 if (gifFailed && placeholderText.isNotEmpty()) {
                     Text(
                         placeholderText.take(2),
+                        style = SumoTightTextStyle,
                         color = SumoColors.IndigoMid,
                         fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
+                        lineHeight = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
@@ -347,9 +356,13 @@ fun LocalSumoImage(
         } else if (decodeFailed && placeholderText.isNotEmpty()) {
             Text(
                 placeholderText.take(2),
+                style = SumoTightTextStyle,
                 color = SumoColors.IndigoMid,
                 fontSize = 12.sp,
-                fontWeight = FontWeight.Bold
+                lineHeight = 14.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                softWrap = false
             )
         }
     }

@@ -78,6 +78,8 @@ import com.grandsumo.app.ui.components.RankDeltaBadge
 import com.grandsumo.app.ui.components.ScrollToTopFab
 import com.grandsumo.app.ui.components.SectionBanner
 import com.grandsumo.app.ui.components.StatusDotGlyph
+import com.grandsumo.app.ui.components.SumoSearchField
+import com.grandsumo.app.ui.components.SumoTightTextStyle
 import com.grandsumo.app.ui.components.SumoTopBar
 import com.grandsumo.app.ui.components.TopBarActionButton
 import com.grandsumo.app.ui.components.cleanShikonaDisplay
@@ -250,25 +252,24 @@ fun BanzukeScreen(
             onBack = onBack,
             actions = {
                 if (selectedBashoId >= "195801") {
-                    TopBarActionButton("この場所の取組") { onOpenTorikumi(selectedBashoId) }
+                    TopBarActionButton(if (onBack != null) "取組へ" else "この場所の取組") { onOpenTorikumi(selectedBashoId) }
                 }
             }
         )
 
         // Sleek Basho Stepper (full-bleed surface, inner centered up to 980dp on tablets)
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(SumoColors.CardBg)
-                .border(0.5.dp, SumoColors.TableBorder),
-            contentAlignment = Alignment.Center
+                .background(SumoColors.CardBg),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Row(
                 modifier = Modifier
                     .widthIn(max = 980.dp)
                     .fillMaxWidth()
                     .padding(horizontal = 10.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val canPrev = curIdx >= 0 && curIdx + 1 < allBashos.size
@@ -279,20 +280,42 @@ fun BanzukeScreen(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                         ChevronGlyph(isLeft = true, color = prevColor, size = 11.dp)
-                        Text("先場所", fontSize = 12.sp, color = prevColor, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "先場所",
+                            style = SumoTightTextStyle,
+                            fontSize = 12.sp,
+                            lineHeight = 14.sp,
+                            color = prevColor,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                 }
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(SumoColors.IndigoSoft)
-                        .clickable { showPicker = true }
-                        .padding(horizontal = 14.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    Text(currentBasho?.sumodbLabel ?: selectedBashoId, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = SumoColors.Indigo)
-                    DropdownArrowGlyph(expanded = showPicker, color = SumoColors.Indigo, size = 9.5.dp)
+                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(SumoColors.IndigoSoft)
+                            .clickable { showPicker = true }
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Text(
+                            currentBasho?.sumodbLabel ?: selectedBashoId,
+                            style = SumoTightTextStyle,
+                            fontSize = 13.sp,
+                            lineHeight = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = SumoColors.Indigo,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        DropdownArrowGlyph(expanded = showPicker, color = SumoColors.Indigo, size = 9.5.dp)
+                    }
                 }
                 val canNext = curIdx > 0
                 val nextColor = if (canNext) SumoColors.Indigo else SumoColors.MutedText.copy(alpha = 0.4f)
@@ -301,11 +324,21 @@ fun BanzukeScreen(
                     onClick = { allBashos.getOrNull(curIdx - 1)?.let { selectedBashoId = it.bashoId } }
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text("翌場所", fontSize = 12.sp, color = nextColor, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "翌場所",
+                            style = SumoTightTextStyle,
+                            fontSize = 12.sp,
+                            lineHeight = 14.sp,
+                            color = nextColor,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                         ChevronGlyph(isLeft = false, color = nextColor, size = 11.dp)
                     }
                 }
             }
+            HorizontalDivider(thickness = 0.5.dp, color = SumoColors.TableBorder)
         }
 
         // Centered responsive body (max 980dp on Redmi K Pad & large tablets so East/West cards keep majestic proportions)
@@ -475,7 +508,7 @@ fun BanzukeScreen(
                     .padding(10.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Text("使用符号の説明", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = SumoColors.Heading)
+                Text("使用符号の説明", style = SumoTightTextStyle, fontSize = 12.sp, lineHeight = 15.sp, fontWeight = FontWeight.Bold, color = SumoColors.Heading)
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -485,21 +518,21 @@ fun BanzukeScreen(
                             Modifier.size(12.dp).clip(RoundedCornerShape(3.dp))
                                 .background(SumoColors.CardBg).border(1.2.dp, SumoColors.Crimson, RoundedCornerShape(3.dp))
                         )
-                        Text("新しい最高位", fontSize = 11.sp, color = SumoColors.MutedText)
+                        Text("新しい最高位", style = SumoTightTextStyle, fontSize = 11.sp, lineHeight = 13.sp, color = SumoColors.MutedText)
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         Box(
                             Modifier.size(12.dp).clip(RoundedCornerShape(3.dp))
                                 .background(SumoColors.Debut).border(0.6.dp, SumoColors.TableBorder, RoundedCornerShape(3.dp))
                         )
-                        Text("新昇段", fontSize = 11.sp, color = SumoColors.MutedText)
+                        Text("新昇段", style = SumoTightTextStyle, fontSize = 11.sp, lineHeight = 13.sp, color = SumoColors.MutedText)
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         Box(
                             Modifier.size(12.dp).clip(RoundedCornerShape(3.dp))
                                 .background(SumoColors.Retired).border(0.6.dp, SumoColors.TableBorder, RoundedCornerShape(3.dp))
                         )
-                        Text("引退", fontSize = 11.sp, color = SumoColors.MutedText)
+                        Text("引退", style = SumoTightTextStyle, fontSize = 11.sp, lineHeight = 13.sp, color = SumoColors.MutedText)
                     }
                 }
                 FlowRow(
@@ -508,19 +541,19 @@ fun BanzukeScreen(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         RankDeltaBadge(movement = null, isDivisionDebut = true)
-                        Text("新昇段", fontSize = 11.sp, color = SumoColors.MutedText)
+                        Text("新昇段", style = SumoTightTextStyle, fontSize = 11.sp, lineHeight = 13.sp, color = SumoColors.MutedText)
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         RankDeltaBadge(movement = null, isRePromotion = true)
-                        Text("再昇段", fontSize = 11.sp, color = SumoColors.MutedText)
+                        Text("再昇段", style = SumoTightTextStyle, fontSize = 11.sp, lineHeight = 13.sp, color = SumoColors.MutedText)
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         RankDeltaBadge(movement = "up")
-                        Text("上昇", fontSize = 11.sp, color = SumoColors.MutedText)
+                        Text("上昇", style = SumoTightTextStyle, fontSize = 11.sp, lineHeight = 13.sp, color = SumoColors.MutedText)
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         RankDeltaBadge(movement = "down")
-                        Text("降下", fontSize = 11.sp, color = SumoColors.MutedText)
+                        Text("降下", style = SumoTightTextStyle, fontSize = 11.sp, lineHeight = 13.sp, color = SumoColors.MutedText)
                     }
                 }
                 FlowRow(
@@ -531,14 +564,24 @@ fun BanzukeScreen(
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                             Box(
                                 modifier = Modifier
+                                    .size(16.dp)
                                     .clip(RoundedCornerShape(3.dp))
                                     .background(SumoColors.GoldSoft)
-                                    .border(0.6.dp, SumoColors.Gold, RoundedCornerShape(3.dp))
-                                    .padding(horizontal = 3.5.dp, vertical = 0.5.dp)
+                                    .border(0.6.dp, SumoColors.Gold, RoundedCornerShape(3.dp)),
+                                contentAlignment = Alignment.Center
                             ) {
-                                Text(badge, fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold, color = SumoColors.AwardGold)
+                                Text(
+                                    badge,
+                                    style = SumoTightTextStyle,
+                                    fontSize = 9.5.sp,
+                                    lineHeight = 9.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = SumoColors.AwardGold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
                             }
-                            Text(desc, fontSize = 11.sp, color = SumoColors.MutedText)
+                            Text(desc, style = SumoTightTextStyle, fontSize = 11.sp, lineHeight = 13.sp, color = SumoColors.MutedText)
                         }
                     }
                 }
@@ -549,15 +592,15 @@ fun BanzukeScreen(
                     listOf('○' to "白星", '●' to "黒星", '□' to "不戦勝", '■' to "不戦敗").forEach { (ch, lbl) ->
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                             ResultMarkGlyph(ch, size = 10.dp)
-                            Text(lbl, fontSize = 11.sp, color = SumoColors.MutedText)
+                            Text(lbl, style = SumoTightTextStyle, fontSize = 11.sp, lineHeight = 13.sp, color = SumoColors.MutedText)
                         }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                         ResultMarkGlyph('★', size = 11.5.dp)
-                        Text("金星（前頭が本割で横綱に勝利）", fontSize = 11.sp, color = SumoColors.AwardGold, fontWeight = FontWeight.SemiBold)
+                        Text("金星（前頭が本割で横綱に勝利）", style = SumoTightTextStyle, fontSize = 11.sp, lineHeight = 13.sp, color = SumoColors.AwardGold, fontWeight = FontWeight.SemiBold)
                     }
                 }
-                Text("※ 四股名タップで力士詳細・成績タップで本場所日別取組を表示", fontSize = 11.sp, color = SumoColors.Link)
+                Text("※ 四股名タップで力士詳細・成績タップで本場所日別取組を表示", style = SumoTightTextStyle, fontSize = 11.sp, lineHeight = 14.sp, color = SumoColors.Link)
             }
         }
 
@@ -622,19 +665,41 @@ fun BanzukeScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 1.dp),
+                            .padding(horizontal = 10.dp, vertical = 3.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("東方", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = SumoColors.MutedText, modifier = Modifier.weight(1f), textAlign = TextAlign.Center)
                         Text(
-                            text = if (hasFilter) "絞込 ${snapFilteredRows.size}名" else "全${snapFilteredRows.size}名",
-                            fontSize = 10.5.sp,
+                            "東方",
+                            style = SumoTightTextStyle,
+                            fontSize = 11.sp,
+                            lineHeight = 13.sp,
                             fontWeight = FontWeight.Bold,
-                            color = if (hasFilter) SumoColors.Crimson else SumoColors.MutedText,
-                            modifier = Modifier.width(68.dp),
+                            color = SumoColors.MutedText,
+                            modifier = Modifier.weight(1f),
                             textAlign = TextAlign.Center
                         )
-                        Text("西方", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = SumoColors.MutedText, modifier = Modifier.weight(1f), textAlign = TextAlign.Center)
+                        Text(
+                            text = if (hasFilter) "絞込 ${snapFilteredRows.size}名" else "全${snapFilteredRows.size}名",
+                            style = SumoTightTextStyle,
+                            fontSize = 10.5.sp,
+                            lineHeight = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (hasFilter) SumoColors.Crimson else SumoColors.MutedText,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.widthIn(min = 72.dp),
+                            textAlign = TextAlign.Center
+                        )
+                        Text(
+                            "西方",
+                            style = SumoTightTextStyle,
+                            fontSize = 11.sp,
+                            lineHeight = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = SumoColors.MutedText,
+                            modifier = Modifier.weight(1f),
+                            textAlign = TextAlign.Center
+                        )
                     }
                 }
                 if (snapPairedRows.isEmpty()) {
@@ -726,10 +791,17 @@ fun BanzukeScreen(
                         if (!r.recordRaw.isNullOrBlank()) {
                             Text(
                                 r.recordRaw,
+                                style = SumoTightTextStyle,
                                 fontSize = 13.sp,
+                                lineHeight = 16.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = SumoColors.Link,
-                                modifier = Modifier.clickable { onOpenRikishiBasho(r.rikishiId, snapBashoId) }
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier
+                                    .clip(BZ_SHAPE_5)
+                                    .clickable { onOpenRikishiBasho(r.rikishiId, snapBashoId) }
+                                    .padding(horizontal = 6.dp, vertical = 4.dp)
                             )
                         }
                     }
@@ -850,7 +922,7 @@ private fun BanzukeDivisionTab(
     }
     Box(
         modifier = modifier
-            .height(32.dp)
+            .heightIn(min = 32.dp)
             .clip(RoundedCornerShape(7.dp))
             .background(if (selected) SumoColors.Indigo else SumoColors.CardBg.copy(alpha = 0.88f))
             .border(
@@ -859,16 +931,19 @@ private fun BanzukeDivisionTab(
                 shape = RoundedCornerShape(7.dp)
             )
             .clickable(onClick = onClick)
-            .padding(horizontal = 2.dp),
+            .padding(horizontal = 2.dp, vertical = 4.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = label,
+            style = SumoTightTextStyle,
             fontSize = fontSp,
+            lineHeight = (fontSp.value + 1.5f).sp,
             fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
             color = if (selected) Color.White else SumoColors.Text,
             maxLines = 1,
-            softWrap = false
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -893,7 +968,7 @@ private fun BanzukeToolButton(
     }
     Row(
         modifier = modifier
-            .height(32.dp)
+            .heightIn(min = 32.dp)
             .clip(RoundedCornerShape(7.dp))
             .background(if (active) activeBg else SumoColors.CardBg.copy(alpha = 0.85f))
             .border(
@@ -902,7 +977,7 @@ private fun BanzukeToolButton(
                 shape = RoundedCornerShape(7.dp)
             )
             .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp),
+            .padding(horizontal = 4.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterHorizontally)
     ) {
@@ -911,7 +986,9 @@ private fun BanzukeToolButton(
         }
         Text(
             text = label,
+            style = SumoTightTextStyle,
             fontSize = fontSp,
+            lineHeight = (fontSp.value + 1.5f).sp,
             fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
             color = contentColor,
             maxLines = 1,
@@ -946,7 +1023,9 @@ private fun BanzukeFilterDropdown(
                     if (selected == null) CheckIconGlyph(color = SumoColors.Indigo, size = 12.dp)
                     Text(
                         text = allLabel,
+                        style = SumoTightTextStyle,
                         fontSize = 13.sp,
+                        lineHeight = 16.sp,
                         fontWeight = if (selected == null) FontWeight.Bold else FontWeight.Medium,
                         color = if (selected == null) SumoColors.Indigo else SumoColors.Heading
                     )
@@ -964,7 +1043,9 @@ private fun BanzukeFilterDropdown(
                         if (isSel) CheckIconGlyph(color = SumoColors.Crimson, size = 12.dp)
                         Text(
                             text = opt,
+                            style = SumoTightTextStyle,
                             fontSize = 13.sp,
+                            lineHeight = 16.sp,
                             fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal,
                             color = if (isSel) SumoColors.Crimson else SumoColors.Heading
                         )
@@ -1018,11 +1099,14 @@ private fun ClickableMetaLine(
                     .clip(RoundedCornerShape(4.dp))
                     .background(if (onClick != null) Color(0xFFF0F5FD) else Color(0xFFF2F4F7))
                     .let { m -> if (onClick != null) m.clickable(onClick = onClick) else m }
-                    .padding(horizontal = 5.dp, vertical = 1.5.dp)
+                    .padding(horizontal = 5.dp, vertical = 2.5.dp),
+                contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = txt,
+                    style = SumoTightTextStyle,
                     fontSize = 11.sp,
+                    lineHeight = 13.sp,
                     color = if (onClick != null) SumoColors.Link else SumoColors.MutedText,
                     fontWeight = if (onClick != null) FontWeight.Medium else FontWeight.Normal
                 )
@@ -1082,23 +1166,48 @@ private fun EventCardRow(
                         modifier = Modifier
                             .clip(RoundedCornerShape(5.dp))
                             .background(SumoColors.IndigoSoft)
-                            .padding(horizontal = 6.dp, vertical = 1.5.dp)
+                            .padding(horizontal = 6.dp, vertical = 2.5.dp),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Text(badge, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = SumoColors.Indigo, softWrap = false)
+                        Text(
+                            badge,
+                            style = SumoTightTextStyle,
+                            fontSize = 10.sp,
+                            lineHeight = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = SumoColors.Indigo,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                 }
                 if (!oldShikona.isNullOrBlank()) {
-                    Text(oldShikona, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = SumoColors.MutedText)
+                    Text(
+                        oldShikona,
+                        style = SumoTightTextStyle,
+                        fontSize = 13.5.sp,
+                        lineHeight = 16.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = SumoColors.MutedText
+                    )
                     HorizontalArrowGlyph(color = SumoColors.MutedText, size = 12.dp)
                 }
                 Text(
                     primary,
+                    style = SumoTightTextStyle,
                     fontSize = 14.5.sp,
+                    lineHeight = 17.sp,
                     fontWeight = FontWeight.Bold,
                     color = if (onClick != null) SumoColors.Link else SumoColors.Heading
                 )
                 if (!kana.isNullOrBlank()) {
-                    Text(kana, fontSize = 11.sp, color = SumoColors.MutedText)
+                    Text(
+                        kana,
+                        style = SumoTightTextStyle,
+                        fontSize = 11.sp,
+                        lineHeight = 13.sp,
+                        color = SumoColors.MutedText
+                    )
                 }
             }
             ClickableMetaLine(heyaName = heyaName, shusshin = shusshin, extraParts = extraParts)
@@ -1261,7 +1370,29 @@ private fun ModernBanzukeCard(
     }
     val spineHeight = if (hasAnyRecord) 82.dp else 74.dp
     // Exact deterministic row height matches ModernBanzukeSideSlot's fixed heights, eliminating IntrinsicSize.Max double-measure
-    val cardRowHeight = spineHeight + (if (hasAnyHoshi) 22.dp else 6.dp) + 14.dp
+    val cardRowHeight = spineHeight + (if (hasAnyHoshi) 22.dp else 6.dp) + 16.dp
+    val reloadTick = LocalImageReloadTick.current
+    val eastInitPhoto = remember(pair.east?.thumbLocalPath, reloadTick) {
+        db.hasImageSync(pair.east?.thumbLocalPath)
+    }
+    var eastHasPhoto by remember(pair.east?.thumbLocalPath, reloadTick) { mutableStateOf(eastInitPhoto) }
+    val eastPath = pair.east?.thumbLocalPath
+    if (!eastPath.isNullOrBlank() && !db.isImageFileCached(eastPath)) {
+        LaunchedEffect(eastPath, reloadTick) {
+            eastHasPhoto = withContext(Dispatchers.IO) { db.resolveImageFile(eastPath) != null }
+        }
+    }
+    val westInitPhoto = remember(pair.west?.thumbLocalPath, reloadTick) {
+        db.hasImageSync(pair.west?.thumbLocalPath)
+    }
+    var westHasPhoto by remember(pair.west?.thumbLocalPath, reloadTick) { mutableStateOf(westInitPhoto) }
+    val westPath = pair.west?.thumbLocalPath
+    if (!westPath.isNullOrBlank() && !db.isImageFileCached(westPath)) {
+        LaunchedEffect(westPath, reloadTick) {
+            westHasPhoto = withContext(Dispatchers.IO) { db.resolveImageFile(westPath) != null }
+        }
+    }
+    val reservePortraitSlot = eastHasPhoto || westHasPhoto
 
     Box(
         modifier = Modifier
@@ -1279,7 +1410,7 @@ private fun ModernBanzukeCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(cardRowHeight)
-                .padding(vertical = 7.dp, horizontal = 6.dp),
+                .padding(vertical = 8.dp, horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
@@ -1291,6 +1422,8 @@ private fun ModernBanzukeCard(
                     .weight(1f)
                     .fillMaxHeight(),
                 isEast = true,
+                hasPhoto = eastHasPhoto,
+                reservePortraitSlot = reservePortraitSlot,
                 hasAnyRecord = hasAnyRecord,
                 hasAnyHoshi = hasAnyHoshi,
                 onOpenRikishi = onOpenRikishi,
@@ -1312,6 +1445,8 @@ private fun ModernBanzukeCard(
                     .weight(1f)
                     .fillMaxHeight(),
                 isEast = false,
+                hasPhoto = westHasPhoto,
+                reservePortraitSlot = reservePortraitSlot,
                 hasAnyRecord = hasAnyRecord,
                 hasAnyHoshi = hasAnyHoshi,
                 onOpenRikishi = onOpenRikishi,
@@ -1328,6 +1463,8 @@ private fun ModernBanzukeSideSlot(
     rankStyle: RankTierStyle,
     modifier: Modifier,
     isEast: Boolean,
+    hasPhoto: Boolean,
+    reservePortraitSlot: Boolean,
     hasAnyRecord: Boolean,
     hasAnyHoshi: Boolean,
     onOpenRikishi: (Int) -> Unit,
@@ -1339,25 +1476,16 @@ private fun ModernBanzukeSideSlot(
         return
     }
     val bg = when {
-        r.isRetiredAtBasho -> SumoColors.Retired
-        r.isDivisionDebut -> SumoColors.Debut
+        r.isRetiredAtBasho -> SumoColors.Retired.copy(alpha = 0.72f)
+        r.isDivisionDebut -> SumoColors.Debut.copy(alpha = 0.72f)
         else -> Color.Transparent
     }
     val borderCol = if (r.isNewHighestRank) SumoColors.Crimson.copy(alpha = 0.75f) else Color.Transparent
-    val reloadTick = LocalImageReloadTick.current
-    val initialHasPhoto = remember(r.thumbLocalPath, reloadTick) {
-        db.hasImageSync(r.thumbLocalPath)
-    }
-    var hasPhoto by remember(r.thumbLocalPath, reloadTick) { mutableStateOf(initialHasPhoto) }
-    if (!r.thumbLocalPath.isNullOrBlank() && !db.isImageFileCached(r.thumbLocalPath)) {
-        LaunchedEffect(r.thumbLocalPath, reloadTick) {
-            hasPhoto = withContext(Dispatchers.IO) { db.resolveImageFile(r.thumbLocalPath) != null }
-        }
-    }
     val nav = LocalSumoNavigator.current
     val heyaLabel = remember(r.heyaNameAtBasho) { formatHeyaName(r.heyaNameAtBasho, withSuffix = false) }
     val birthplaceLabel = remember(r.shusshin, r.prefName) { formatBirthplace(r.shusshin ?: r.prefName, compact = true) }
     val birthplaceKey = remember(birthplaceLabel) { extractBirthplaceFilterKey(birthplaceLabel) }
+    val showPortrait = hasPhoto || reservePortraitSlot
 
     Column(
         modifier = modifier
@@ -1375,10 +1503,10 @@ private fun ModernBanzukeSideSlot(
             horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             // East: exact 4:5 portrait on outer LEFT edge with TopCenter framing
-            if (isEast && hasPhoto) {
+            if (isEast && showPortrait) {
                 LocalSumoImage(
                     db = db,
-                    localPath = r.thumbLocalPath,
+                    localPath = if (hasPhoto) r.thumbLocalPath else null,
                     contentDescription = r.shikona,
                     modifier = Modifier
                         .width(52.dp)
@@ -1388,6 +1516,7 @@ private fun ModernBanzukeSideSlot(
                         .clickable { onOpenRikishi(r.rikishiId) },
                     contentScale = ContentScale.Crop,
                     alignment = Alignment.TopCenter,
+                    placeholderText = r.shikona.substringBefore(" "),
                     maxDecodePx = 180
                 )
             }
@@ -1403,17 +1532,21 @@ private fun ModernBanzukeSideSlot(
                         .height(22.dp)
                         .clip(BZ_SHAPE_5)
                         .clickable { onOpenRikishi(r.rikishiId) },
-                    horizontalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterHorizontally),
+                    horizontalArrangement = Arrangement.spacedBy(2.5.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     val shortName = remember(r.shikona) { r.shikona.substringBefore(" ") }
+                    val nameFontSize = when {
+                        shortName.length >= 6 -> 10.5.sp
+                        shortName.length == 5 -> 12.sp
+                        shortName.length == 4 -> 13.5.sp
+                        else -> 15.sp
+                    }
                     Text(
                         text = shortName,
-                        fontSize = when {
-                            shortName.length >= 6 -> 11.5.sp
-                            shortName.length == 5 -> 13.sp
-                            else -> 15.5.sp
-                        },
+                        style = SumoTightTextStyle,
+                        fontSize = nameFontSize,
+                        lineHeight = nameFontSize,
                         fontWeight = FontWeight.ExtraBold,
                         color = SumoColors.Heading,
                         maxLines = 1,
@@ -1440,20 +1573,23 @@ private fun ModernBanzukeSideSlot(
                                     m.clip(BZ_SHAPE_5).clickable { onOpenRikishiBasho(r.rikishiId) }
                                 } else m
                             },
-                        horizontalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterHorizontally),
+                        horizontalArrangement = Arrangement.spacedBy(2.5.dp, Alignment.CenterHorizontally),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         if (baseRec.isNotBlank()) {
                             val isKachikoshi = (r.wins ?: 0) > (r.losses ?: 0)
                             val awardLen = r.awardMarks?.length ?: 0
+                            val recFontSize = when {
+                                baseRec.length >= 9 || awardLen >= 3 -> 9.5.sp
+                                baseRec.length >= 6 || awardLen >= 2 -> 10.5.sp
+                                awardLen == 1 -> 11.5.sp
+                                else -> 12.5.sp
+                            }
                             Text(
                                 baseRec,
-                                fontSize = when {
-                                    baseRec.length >= 10 -> 9.sp
-                                    awardLen >= 3 -> 10.5.sp
-                                    baseRec.length >= 8 || awardLen >= 2 -> 11.sp
-                                    else -> 12.5.sp
-                                },
+                                style = SumoTightTextStyle,
+                                fontSize = recFontSize,
+                                lineHeight = recFontSize,
                                 fontWeight = if (isKachikoshi) FontWeight.ExtraBold else FontWeight.SemiBold,
                                 color = if (isKachikoshi) SumoColors.Indigo else SumoColors.MutedText,
                                 maxLines = 1,
@@ -1463,19 +1599,22 @@ private fun ModernBanzukeSideSlot(
                             )
                         }
                         if (!r.awardMarks.isNullOrBlank()) {
+                            val awardFontSize = if (r.awardMarks.length >= 3) 8.sp else 9.sp
                             Box(
                                 modifier = Modifier
                                     .height(16.dp)
                                     .clip(BZ_SHAPE_4)
                                     .background(SumoColors.GoldSoft)
                                     .border(0.6.dp, SumoColors.Gold, BZ_SHAPE_4)
-                                    .padding(horizontal = if (r.awardMarks.length >= 3) 2.5.dp else 3.5.dp),
+                                    .padding(horizontal = if (r.awardMarks.length >= 3) 2.dp else 3.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
                                     r.awardMarks,
-                                    fontSize = if (r.awardMarks.length >= 3) 8.5.sp else 9.5.sp,
-                                    lineHeight = 11.sp,
+                                    style = SumoTightTextStyle,
+                                    fontSize = awardFontSize,
+                                    lineHeight = awardFontSize,
+                                    letterSpacing = (-0.2).sp,
                                     fontWeight = FontWeight.ExtraBold,
                                     color = SumoColors.AwardGold,
                                     maxLines = 1,
@@ -1491,10 +1630,12 @@ private fun ModernBanzukeSideSlot(
                     contentAlignment = Alignment.Center
                 ) {
                     if (!heyaLabel.isNullOrBlank()) {
+                        val heyaFont = if (heyaLabel.length >= 7) 9.5.sp else 10.5.sp
                         Text(
                             text = heyaLabel,
-                            fontSize = if (heyaLabel.length >= 7) 9.5.sp else 10.5.sp,
-                            lineHeight = 13.sp,
+                            style = SumoTightTextStyle,
+                            fontSize = heyaFont,
+                            lineHeight = heyaFont,
                             fontWeight = FontWeight.Medium,
                             color = SumoColors.Link,
                             textAlign = TextAlign.Center,
@@ -1520,8 +1661,9 @@ private fun ModernBanzukeSideSlot(
                         val bpSpacing = if (birthplaceLabel.length >= 11) (-0.3).sp else (-0.2).sp
                         Text(
                             text = birthplaceLabel,
+                            style = SumoTightTextStyle,
                             fontSize = bpFont,
-                            lineHeight = 12.sp,
+                            lineHeight = bpFont,
                             letterSpacing = bpSpacing,
                             color = SumoColors.MutedText,
                             textAlign = TextAlign.Center,
@@ -1538,10 +1680,10 @@ private fun ModernBanzukeSideSlot(
             }
 
             // West: exact 4:5 portrait on outer RIGHT edge with TopCenter framing
-            if (!isEast && hasPhoto) {
+            if (!isEast && showPortrait) {
                 LocalSumoImage(
                     db = db,
-                    localPath = r.thumbLocalPath,
+                    localPath = if (hasPhoto) r.thumbLocalPath else null,
                     contentDescription = r.shikona,
                     modifier = Modifier
                         .width(52.dp)
@@ -1551,6 +1693,7 @@ private fun ModernBanzukeSideSlot(
                         .clickable { onOpenRikishi(r.rikishiId) },
                     contentScale = ContentScale.Crop,
                     alignment = Alignment.TopCenter,
+                    placeholderText = r.shikona.substringBefore(" "),
                     maxDecodePx = 180
                 )
             }
@@ -1566,7 +1709,7 @@ private fun ModernBanzukeSideSlot(
                 contentAlignment = Alignment.Center
             ) {
                 if (!r.hoshiStr.isNullOrBlank()) {
-                    HoshiStrip(r.hoshiStr, glyphSize = 7.dp, gap = 1.dp)
+                    HoshiStrip(r.hoshiStr, glyphSize = 6.5.dp, gap = 0.6.dp)
                 }
             }
         }
@@ -1589,7 +1732,7 @@ fun BashoPickerDialog(
         }
     }
     val layout = LocalSumoWindowLayout.current
-    val pickerHeight = (layout.heightDp * 0.56f).coerceIn(220.dp, 460.dp)
+    val pickerMaxHeight = (layout.heightDp * 0.50f).coerceIn(140.dp, 420.dp)
     val initialIdx = remember(allBashos, currentBashoId) {
         allBashos.indexOfFirst { it.bashoId == currentBashoId }.coerceAtLeast(0)
     }
@@ -1600,36 +1743,23 @@ fun BashoPickerDialog(
         title = {
             Text(
                 "場所を選択（全${allBashos.size}場所）",
+                style = SumoTightTextStyle,
                 fontSize = 16.sp,
+                lineHeight = 20.sp,
                 fontWeight = FontWeight.Bold,
                 color = SumoColors.Heading
             )
         },
         text = {
-            Column(modifier = Modifier.height(pickerHeight)) {
-                OutlinedTextField(
+            Column(modifier = Modifier.heightIn(max = pickerMaxHeight)) {
+                SumoSearchField(
                     value = filter,
                     onValueChange = { filter = it },
-                    placeholder = { Text("例: 2026 / 令和 / 平成 / 昭和", fontSize = 13.sp) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(10.dp),
-                    trailingIcon = if (filter.isNotEmpty()) {
-                        {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable { filter = "" }
-                                    .padding(8.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                CloseIconGlyph(color = SumoColors.MutedText, size = 12.dp)
-                            }
-                        }
-                    } else null,
+                    placeholder = "例: 2026 / 令和 / 平成 / 昭和",
                     modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(Modifier.height(8.dp))
-                LazyColumn(state = pickerListState, modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                LazyColumn(state = pickerListState, modifier = Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     items(filtered, key = { it.bashoId }) { b ->
                         val isCur = b.bashoId == currentBashoId
                         val city = remember(b.venueJp) {
@@ -1643,7 +1773,7 @@ fun BashoPickerDialog(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(54.dp)
+                                .heightIn(min = 52.dp)
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(if (isCur) SumoColors.IndigoSoft else SumoColors.CardBg)
                                 .border(
@@ -1652,26 +1782,32 @@ fun BashoPickerDialog(
                                     shape = RoundedCornerShape(10.dp)
                                 )
                                 .clickable { onSelect(b.bashoId) }
-                                .padding(horizontal = 11.dp),
+                                .padding(horizontal = 11.dp, vertical = 7.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(
                                 modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
                                 Text(
                                     text = b.nameJp,
+                                    style = SumoTightTextStyle,
                                     fontSize = 13.5.sp,
+                                    lineHeight = 16.sp,
                                     fontWeight = if (isCur) FontWeight.ExtraBold else FontWeight.SemiBold,
                                     color = if (isCur) SumoColors.Indigo else SumoColors.Heading,
-                                    maxLines = 1
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
                                     text = subMeta,
+                                    style = SumoTightTextStyle,
                                     fontSize = 11.sp,
+                                    lineHeight = 13.5.sp,
                                     color = SumoColors.MutedText,
-                                    maxLines = 1
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                             if (!b.sumodbLabel.isNullOrBlank()) {
@@ -1684,7 +1820,9 @@ fun BashoPickerDialog(
                                 ) {
                                     Text(
                                         text = b.sumodbLabel,
+                                        style = SumoTightTextStyle,
                                         fontSize = 11.sp,
+                                        lineHeight = 13.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = if (isCur) Color.White else SumoColors.IndigoMid,
                                         maxLines = 1,

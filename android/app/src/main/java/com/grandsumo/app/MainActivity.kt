@@ -86,6 +86,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
@@ -98,12 +100,14 @@ import com.grandsumo.app.ui.capture.CaptureProgressState
 import com.grandsumo.app.ui.capture.CapturePromptState
 import com.grandsumo.app.ui.capture.LocalLongCaptureController
 import com.grandsumo.app.ui.capture.LongCaptureController
+import com.grandsumo.app.ui.components.CheckIconGlyph
 import com.grandsumo.app.ui.components.GrandSumoBottomBar
 import com.grandsumo.app.ui.components.GrandSumoNavigationRail
 import com.grandsumo.app.ui.components.LocalNavigateHome
 import com.grandsumo.app.ui.components.LocalSumoNavigator
 import com.grandsumo.app.ui.components.LocalTabReselectTick
 import com.grandsumo.app.ui.components.SumoNavigator
+import com.grandsumo.app.ui.components.SumoTightTextStyle
 import com.grandsumo.app.ui.components.sumoOpaqueCrossfade
 import com.grandsumo.app.ui.screens.BanzukeScreen
 import com.grandsumo.app.ui.screens.DataSyncScreen
@@ -974,6 +978,7 @@ class MainActivity : ComponentActivity() {
                                     captureController.progress?.let { prog ->
                                         CaptureFreezeOverlay(
                                             progress = prog,
+                                            useNavigationRail = windowLayout.useNavigationRail,
                                             onStopEarly = { captureController.requestStopEarly() }
                                         )
                                     }
@@ -1021,7 +1026,11 @@ private fun SyncFeedbackOverlay(
         modifier = Modifier
             .fillMaxSize()
             .navigationBarsPadding()
-            .padding(bottom = if (useNavigationRail) 18.dp else 76.dp, start = 16.dp, end = 16.dp),
+            .padding(
+                bottom = if (useNavigationRail) 18.dp else 76.dp,
+                start = if (useNavigationRail) 84.dp else 16.dp,
+                end = 16.dp
+            ),
         contentAlignment = Alignment.BottomCenter
     ) {
         AnimatedVisibility(
@@ -1033,7 +1042,6 @@ private fun SyncFeedbackOverlay(
                 val bgColor = if (t.isError) SumoColors.Crimson else SumoColors.Indigo
                 val borderColor = if (t.isError) Color.White.copy(alpha = 0.25f) else SumoColors.Gold.copy(alpha = 0.55f)
                 val badgeBg = if (t.isError) Color.White.copy(alpha = 0.22f) else SumoColors.RefreshGreen
-                val badgeSymbol = if (t.isError) "!" else "✓"
                 Row(
                     modifier = Modifier
                         .shadow(6.dp, RoundedCornerShape(24.dp))
@@ -1062,21 +1070,38 @@ private fun SyncFeedbackOverlay(
                             .background(badgeBg),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(badgeSymbol, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                        if (t.isError) {
+                            Text(
+                                "!",
+                                style = SumoTightTextStyle,
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                lineHeight = 11.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        } else {
+                            CheckIconGlyph(color = Color.White, size = 10.dp)
+                        }
                     }
                     Text(
                         text = t.message,
                         color = Color.White,
                         fontSize = 12.sp,
+                        lineHeight = 16.sp,
                         fontWeight = FontWeight.SemiBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
                     if (!t.isError && (t.jumpTarget != null || t.jumpBanzukeBashoId != null)) {
                         Text(
                             text = if (t.jumpTarget != null) "取組へ ›" else "番付へ ›",
+                            style = SumoTightTextStyle,
                             color = SumoColors.Gold,
                             fontSize = 11.5.sp,
+                            lineHeight = 13.sp,
                             fontWeight = FontWeight.Bold,
+                            maxLines = 1,
                             softWrap = false
                         )
                     }
@@ -1093,6 +1118,7 @@ private fun SyncFeedbackOverlay(
 @Composable
 private fun CaptureFreezeOverlay(
     progress: CaptureProgressState,
+    useNavigationRail: Boolean,
     onStopEarly: () -> Unit
 ) {
     val noRipple = remember { MutableInteractionSource() }
@@ -1116,7 +1142,11 @@ private fun CaptureFreezeOverlay(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(bottom = 78.dp, start = 16.dp, end = 16.dp)
+                .padding(
+                    bottom = if (useNavigationRail) 20.dp else 78.dp,
+                    start = if (useNavigationRail) 84.dp else 16.dp,
+                    end = 16.dp
+                )
                 .shadow(8.dp, RoundedCornerShape(24.dp))
                 .clip(RoundedCornerShape(24.dp))
                 .background(SumoColors.Indigo)
@@ -1132,10 +1162,15 @@ private fun CaptureFreezeOverlay(
             )
             Text(
                 text = progress.statusText,
+                style = SumoTightTextStyle,
                 color = Color.White,
                 fontSize = 12.sp,
+                lineHeight = 15.sp,
                 fontWeight = FontWeight.SemiBold,
-                softWrap = false
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false)
             )
             if (progress.canStopEarly && progress.currentStep >= 2) {
                 Box(
@@ -1144,13 +1179,17 @@ private fun CaptureFreezeOverlay(
                         .background(SumoColors.Gold.copy(alpha = 0.22f))
                         .border(0.8.dp, SumoColors.Gold.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
                         .clickable(onClick = onStopEarly)
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = "ここまで保存",
+                        style = SumoTightTextStyle,
                         color = SumoColors.Gold,
                         fontSize = 11.sp,
+                        lineHeight = 12.sp,
                         fontWeight = FontWeight.Bold,
+                        maxLines = 1,
                         softWrap = false
                     )
                 }
@@ -1176,7 +1215,11 @@ private fun CaptureResultOverlay(
         modifier = Modifier
             .fillMaxSize()
             .navigationBarsPadding()
-            .padding(bottom = if (useNavigationRail) 18.dp else 76.dp, start = 16.dp, end = 16.dp),
+            .padding(
+                bottom = if (useNavigationRail) 18.dp else 76.dp,
+                start = if (useNavigationRail) 84.dp else 16.dp,
+                end = 16.dp
+            ),
         contentAlignment = Alignment.BottomCenter
     ) {
         AnimatedVisibility(
@@ -1206,51 +1249,74 @@ private fun CaptureResultOverlay(
                             .background(badgeBg),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            if (t.isError) "!" else "✓",
-                            color = Color.White,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
+                        if (t.isError) {
+                            Text(
+                                "!",
+                                style = SumoTightTextStyle,
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                lineHeight = 11.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        } else {
+                            CheckIconGlyph(color = Color.White, size = 10.dp)
+                        }
                     }
                     Text(
                         text = t.message,
                         color = Color.White,
                         fontSize = 12.sp,
+                        lineHeight = 16.sp,
                         fontWeight = FontWeight.SemiBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
                     if (!t.isError && t.savedUri != null) {
-                        Text(
-                            text = "開く",
-                            color = SumoColors.Gold,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            softWrap = false,
+                        Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(Color.White.copy(alpha = 0.12f))
+                                .background(Color.White.copy(alpha = 0.14f))
                                 .clickable {
                                     controller.dismissResultToast()
                                     controller.openSavedImage(t)
                                 }
-                                .padding(horizontal = 8.dp, vertical = 3.dp)
-                        )
-                        Text(
-                            text = "共有",
-                            color = SumoColors.Gold,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            softWrap = false,
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "開く",
+                                style = SumoTightTextStyle,
+                                color = SumoColors.Gold,
+                                fontSize = 11.5.sp,
+                                lineHeight = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                        Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(Color.White.copy(alpha = 0.12f))
+                                .background(Color.White.copy(alpha = 0.14f))
                                 .clickable {
                                     controller.dismissResultToast()
                                     controller.shareSavedImage(t)
                                 }
-                                .padding(horizontal = 8.dp, vertical = 3.dp)
-                        )
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "共有",
+                                style = SumoTightTextStyle,
+                                color = SumoColors.Gold,
+                                fontSize = 11.5.sp,
+                                lineHeight = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
                     }
                 }
             }
@@ -1353,11 +1419,14 @@ private fun CaptureRangeDialog(
                         ) {
                             Text(
                                 text = label,
+                                style = SumoTightTextStyle,
                                 fontSize = if (totalPillCount >= 5 && label.length >= 4) 10.5.sp else 11.5.sp,
+                                lineHeight = 13.sp,
                                 fontWeight = if (isSel) FontWeight.ExtraBold else FontWeight.SemiBold,
                                 color = if (isSel) Color.White else SumoColors.Heading,
                                 maxLines = 1,
-                                softWrap = false
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -1380,11 +1449,13 @@ private fun CaptureRangeDialog(
                                     rejectedOutOfRange = false
                                 },
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
+                            verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)
                         ) {
                             Text(
                                 text = "全件",
+                                style = SumoTightTextStyle,
                                 fontSize = 11.sp,
+                                lineHeight = 12.sp,
                                 fontWeight = if (isAllSel) FontWeight.ExtraBold else FontWeight.SemiBold,
                                 color = if (isAllSel) SumoColors.Gold else SumoColors.Heading,
                                 maxLines = 1,
@@ -1392,7 +1463,9 @@ private fun CaptureRangeDialog(
                             )
                             Text(
                                 text = "(${prompt.totalCount})",
+                                style = SumoTightTextStyle,
                                 fontSize = 9.sp,
+                                lineHeight = 10.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = if (isAllSel) Color.White.copy(alpha = 0.9f) else SumoColors.MutedText,
                                 maxLines = 1,
@@ -1472,14 +1545,14 @@ private fun CaptureRangeDialog(
                         val curStart = prompt.currentStartItemOneBased
                         val curEnd = (curStart + previewCount.coerceAtMost(curMax) - 1).coerceAtMost(prompt.totalCount)
                         listOf(
-                            false to "先頭から（1〜${topEnd}）",
-                            true to "現在位置から（${curStart}〜${curEnd}）"
-                        ).forEach { (fromCur, label) ->
+                            Triple(false, "先頭から", "1〜${topEnd}${prompt.unit}"),
+                            Triple(true, "現在位置から", "${curStart}〜${curEnd}${prompt.unit}")
+                        ).forEach { (fromCur, titleLbl, rangeLbl) ->
                             val isSel = startFromCurrent == fromCur
-                            Box(
+                            Column(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(32.dp)
+                                    .height(40.dp)
                                     .clip(RoundedCornerShape(7.dp))
                                     .background(if (isSel) SumoColors.GoldSoft else SumoColors.CardBg)
                                     .border(
@@ -1497,15 +1570,29 @@ private fun CaptureRangeDialog(
                                         }
                                     }
                                     .padding(horizontal = 4.dp),
-                                contentAlignment = Alignment.Center
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)
                             ) {
                                 Text(
-                                    text = label,
-                                    fontSize = 10.5.sp,
+                                    text = titleLbl,
+                                    style = SumoTightTextStyle,
+                                    fontSize = 11.sp,
+                                    lineHeight = 12.sp,
                                     fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (isSel) SumoColors.AwardGold else SumoColors.Text,
+                                    color = if (isSel) SumoColors.AwardGold else SumoColors.Heading,
                                     maxLines = 1,
                                     softWrap = false
+                                )
+                                Text(
+                                    text = rangeLbl,
+                                    style = SumoTightTextStyle,
+                                    fontSize = 9.5.sp,
+                                    lineHeight = 10.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (isSel) SumoColors.AwardGold.copy(alpha = 0.9f) else SumoColors.MutedText,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -1521,13 +1608,17 @@ private fun CaptureRangeDialog(
                         .border(0.7.dp, SumoColors.Indigo.copy(alpha = 0.25f), RoundedCornerShape(9.dp))
                         .padding(horizontal = 11.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
                         text = "収録範囲",
+                        style = SumoTightTextStyle,
                         fontSize = 11.5.sp,
+                        lineHeight = 14.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = SumoColors.MutedText
+                        color = SumoColors.MutedText,
+                        maxLines = 1,
+                        softWrap = false
                     )
                     Text(
                         text = when {
@@ -1535,9 +1626,15 @@ private fun CaptureRangeDialog(
                             isFullListSelected -> "全${countFmt}${prompt.unit}をすべて収録"
                             else -> "${numFmt.format(startIdx)}〜${numFmt.format(endIdx)}${prompt.unit}（計${effectiveCount}${prompt.unit}）"
                         },
-                        fontSize = 12.5.sp,
+                        style = SumoTightTextStyle,
+                        fontSize = 12.sp,
+                        lineHeight = 15.sp,
                         fontWeight = FontWeight.Bold,
-                        color = if (inValidRange) SumoColors.Indigo else SumoColors.MutedText
+                        color = if (inValidRange) SumoColors.Indigo else SumoColors.MutedText,
+                        textAlign = TextAlign.End,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
                 }
 
@@ -1559,9 +1656,12 @@ private fun CaptureRangeDialog(
                     ) {
                         Text(
                             text = "この画面のみ",
+                            style = SumoTightTextStyle,
                             fontSize = 12.sp,
+                            lineHeight = 14.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = SumoColors.Heading,
+                            maxLines = 1,
                             softWrap = false
                         )
                     }
@@ -1593,9 +1693,12 @@ private fun CaptureRangeDialog(
                                 isFullListSelected -> "全${countFmt}${prompt.unit}を保存"
                                 else -> "${effectiveCount}${prompt.unit}を保存"
                             },
+                            style = SumoTightTextStyle,
                             fontSize = 12.5.sp,
+                            lineHeight = 14.sp,
                             fontWeight = FontWeight.Bold,
                             color = if (canSubmit) SumoColors.Gold else SumoColors.MutedText,
+                            maxLines = 1,
                             softWrap = false
                         )
                     }
