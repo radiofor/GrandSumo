@@ -4813,7 +4813,11 @@ class SumoDatabase(private val context: Context) {
          *  3) Syncs heya_rikishi_roster (shikona, rank_name, division, division_code, side_code, heya_id) when [bashoId]
          *     is the latest full banzuke (>= 400 ranked entries).
          */
-        internal fun reconcileBashoDerivedFields(d: SQLiteDatabase, bashoId: String) {
+        internal fun reconcileBashoDerivedFields(
+            d: SQLiteDatabase,
+            bashoId: String,
+            skipRoster: Boolean = false
+        ) {
             if (bashoId.isBlank()) return
             val maxBashoId = d.rawQuery("SELECT MAX(basho_id) FROM banzuke", null).use { c ->
                 if (c.moveToFirst()) c.getString(0)?.trim().orEmpty() else ""
@@ -5131,7 +5135,7 @@ class SumoDatabase(private val context: Context) {
             }
 
             // 3) Keep heya_rikishi_roster synchronized with the latest full banzuke (>= 400 ranked entries)
-            if (isLatestBasho && bzRows.size >= 400) {
+            if (!skipRoster && isLatestBasho && bzRows.size >= 400) {
                 val nowIso = java.time.Instant.now().toString()
                 val divNames = arrayOf("", "幕内", "十両", "幕下", "三段目", "序二段", "序ノ口")
                 for (row in bzRows) {
@@ -5970,6 +5974,8 @@ class SumoDatabase(private val context: Context) {
                     LEFT JOIN rikishi rk ON rk.nsk_id = hr.nsk_id
                     WHERE hr.heya_id = h.heya_id AND hr.division_code IN (1, 2) AND COALESCE(rk.is_retired, 0) = 0) AS sek_cnt
             FROM heya h
+            WHERE EXISTS (SELECT 1 FROM heya_rikishi_roster hr WHERE hr.heya_id = h.heya_id)
+               OR EXISTS (SELECT 1 FROM heya_staff s WHERE s.heya_id = h.heya_id)
             ORDER BY h.display_order ASC, h.heya_id ASC
             """,
             null

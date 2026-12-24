@@ -211,7 +211,7 @@ class GrandSumoApp : Application() {
         appScope.launch {
             runRefreshLocked(
                 forceLiveCheck = true,
-                allowGitHubCooldown = true,
+                allowGitHubCooldown = false,
                 showErrors = true
             )
         }

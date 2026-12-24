@@ -655,9 +655,9 @@ class SyncEngine(
             readTimeoutMs = 8_000
         )
         val mf = JSONObject(mfText)
-        recordGitHubCheckNow()
         val remoteSchemaVer = mf.optInt("schema_version", SumoDatabase.REQUIRED_DB_SCHEMA_VERSION)
         if (remoteSchemaVer > SumoDatabase.REQUIRED_DB_SCHEMA_VERSION) {
+            recordGitHubCheckNow()
             return CloudPatchResult(0, "新しいアプリバージョンが必要です（DBスキーマ v$remoteSchemaVer）")
         }
 
@@ -684,6 +684,7 @@ class SyncEngine(
         }
 
         if (patches.length() == 0) {
+            recordGitHubCheckNow()
             return if (replacedBase) {
                 CloudPatchResult(1, "最新データベース（${remoteLatestBasho ?: ""}）へ更新しました")
             } else {
@@ -699,45 +700,56 @@ class SyncEngine(
         }
 
         var appliedCount = if (replacedBase) 1 else 0
+        var partialError: String? = null
         var loopCompleted = false
         try {
             for (i in 0 until patches.length()) {
-            val p = patches.getJSONObject(i)
-            val patchId = p.getString("patch_id").trim()
-            if (patchId in applied) continue
-            if (!SAFE_PATCH_ID_REGEX.matches(patchId)) {
-                error("不正なパッチIDです: $patchId")
-            }
-            val relFile = p.getString("file").trimStart('/')
-            val expectedSha = p.optString("sha256", "").ifBlank { null }
+                val p = patches.getJSONObject(i)
+                val patchId = p.getString("patch_id").trim()
+                if (patchId in applied) continue
+                if (!SAFE_PATCH_ID_REGEX.matches(patchId)) {
+                    error("不正なパッチIDです: $patchId")
+                }
+                val relFile = p.getString("file").trimStart('/')
+                val expectedSha = p.optString("sha256", "").ifBlank { null }
 
-            onProgress(SyncProgress(true, "増分パッチ取得中: $patchId ..."))
-            val tmpPatch = File(database.dataRootDir, "patch_$patchId.json.gz.dl")
-            try {
-                val actualPatchSha = try {
-                    downloadFile("$root/$relFile", tmpPatch) { _, _ -> }
+                onProgress(SyncProgress(true, "増分パッチ取得中: $patchId ..."))
+                val tmpPatch = File(database.dataRootDir, "patch_$patchId.json.gz.dl")
+                try {
+                    val actualPatchSha = try {
+                        downloadFile("$root/$relFile", tmpPatch) { _, _ -> }
+                    } catch (e: Exception) {
+                        // Fallback for custom static servers hosting data/release/patches/...
+                        if (!relFile.contains("/")) {
+                            downloadFile("$root/patches/$relFile", tmpPatch) { _, _ -> }
+                        } else {
+                            throw e
+                        }
+                    }
+                    if (expectedSha != null && !actualPatchSha.equals(expectedSha, ignoreCase = true)) {
+                        error("パッチ $patchId のSHA-256検証に失敗しました")
+                    }
+                    onProgress(SyncProgress(true, "パッチ適用中: $patchId ..."))
+                    val jsonText = FileInputStream(tmpPatch).use { fis ->
+                        GZIPInputStream(BufferedInputStream(fis)).use { gz ->
+                            gz.readBytes().toString(Charsets.UTF_8)
+                        }
+                    }
+                    val dbCommitted = applyPatchJson(d, JSONObject(jsonText))
+                    if (dbCommitted) appliedCount++
+                } catch (ce: CancellationException) {
+                    throw ce
                 } catch (e: Exception) {
-                    // Fallback for custom static servers hosting data/release/patches/...
-                    if (!relFile.contains("/")) {
-                        downloadFile("$root/patches/$relFile", tmpPatch) { _, _ -> }
-                    } else {
-                        throw e
+                    // If earlier patches (or base DB replacement) already committed, preserve appliedCount
+                    // so callers still invalidate DB & bitmap caches and refresh the UI cleanly!
+                    if (appliedCount > 0) {
+                        partialError = e.message ?: "一部パッチ取得失敗"
+                        break
                     }
+                    throw e
+                } finally {
+                    if (tmpPatch.exists()) tmpPatch.delete()
                 }
-                if (expectedSha != null && !actualPatchSha.equals(expectedSha, ignoreCase = true)) {
-                    error("パッチ $patchId のSHA-256検証に失敗しました")
-                }
-                onProgress(SyncProgress(true, "パッチ適用中: $patchId ..."))
-                val jsonText = FileInputStream(tmpPatch).use { fis ->
-                    GZIPInputStream(BufferedInputStream(fis)).use { gz ->
-                        gz.readBytes().toString(Charsets.UTF_8)
-                    }
-                }
-                val dbCommitted = applyPatchJson(d, JSONObject(jsonText))
-                if (dbCommitted) appliedCount++
-            } finally {
-                if (tmpPatch.exists()) tmpPatch.delete()
-            }
             }
             loopCompleted = true
         } finally {
@@ -745,8 +757,11 @@ class SyncEngine(
                 database.invalidateCaches(preserveImageInventory = true)
             }
         }
+        if (partialError == null) {
+            recordGitHubCheckNow()
+        }
         val patchOnlyCount = if (replacedBase) appliedCount - 1 else appliedCount
-        val msg = when {
+        val baseMsg = when {
             replacedBase && patchOnlyCount > 0 ->
                 "最新ベースDB（${remoteLatestBasho ?: ""}）へ更新し、増分パッチ${patchOnlyCount}件を適用しました"
             replacedBase ->
@@ -756,6 +771,7 @@ class SyncEngine(
             else ->
                 "増分パッチを${appliedCount}件適用しました"
         }
+        val msg = if (partialError != null) "$baseMsg（後続パッチ保留）" else baseMsg
         return CloudPatchResult(appliedCount, msg)
     }
 
@@ -889,6 +905,7 @@ class SyncEngine(
             val awardPatchedBashos = HashSet<String>()
             val patchedRikishiIds = HashSet<Int>()
             val localAdvancedBashos = HashSet<String>()
+            var patchedHeyaRoster = false
             for (tbl in orderedTables) {
                 if (tbl !in ALLOWED_PATCH_TABLES) continue
                 val rows = tablesObj.optJSONArray(tbl) ?: continue
@@ -952,6 +969,23 @@ class SyncEngine(
                     if (tbl == "all_time_yusho" || tbl == "all_time_sansho") awardPatchedBashos.addAll(bids)
                 } else if ((tbl == "heya_rikishi_roster" || tbl == "heya_staff") && rows.length() >= 100) {
                     d.execSQL("DELETE FROM $tbl")
+                    if (tbl == "heya_rikishi_roster") patchedHeyaRoster = true
+                } else if (tbl == "rikishi_questionnaire") {
+                    val nskIds = HashSet<Int>()
+                    for (i in 0 until rows.length()) {
+                        rows.getJSONObject(i).optInt("nsk_id", 0).takeIf { it > 0 }?.let { nskIds.add(it) }
+                    }
+                    nskIds.forEach { nid ->
+                        d.execSQL("DELETE FROM rikishi_questionnaire WHERE nsk_id = ?", arrayOf<Any>(nid))
+                    }
+                } else if (tbl == "rikishi_related") {
+                    val srcNskIds = HashSet<Int>()
+                    for (i in 0 until rows.length()) {
+                        rows.getJSONObject(i).optInt("source_nsk_id", 0).takeIf { it > 0 }?.let { srcNskIds.add(it) }
+                    }
+                    srcNskIds.forEach { nid ->
+                        d.execSQL("DELETE FROM rikishi_related WHERE source_nsk_id = ?", arrayOf<Any>(nid))
+                    }
                 }
 
                 for (i in 0 until rows.length()) {
@@ -1015,7 +1049,7 @@ class SyncEngine(
             }
             for (bid in aggregateBashos) {
                 SumoDatabase.recomputeRikishiAggregatesForBasho(d, bid, skipCareerRikishiIds = emptySet())
-                SumoDatabase.reconcileBashoDerivedFields(d, bid)
+                SumoDatabase.reconcileBashoDerivedFields(d, bid, skipRoster = patchedHeyaRoster)
             }
 
             // In-memory RikishiSearchIndex handles all searches; no FTS5 virtual-table rebuild needed.
@@ -1031,27 +1065,34 @@ class SyncEngine(
             d.endTransaction()
         }
 
-        // Download any missing new_images concurrently (capped at 40 unique files, 4 parallel sockets) after DB transaction commits.
-        // DB transaction is already committed: always return true or refresh image inventory in finally even if cancelled mid-download.
+        // Download any missing or force-updated new_images concurrently (capped at 120 unique files, 4 parallel sockets)
+        // after DB transaction commits. Prioritize force=true (changed portraits) before missing fallbacks.
         val unpackMarker = File(database.imagesDir, ".unpacked_v2")
         if (!unpackMarker.exists()) return true
         val newImages = patch.optJSONArray("new_images") ?: return true
         val canonicalRootPrefix = database.imagesDir.canonicalPath.trimEnd(File.separatorChar) + File.separator
-        val seenCanonical = HashSet<String>(40)
-        val toDownload = ArrayList<Pair<String, File>>(40)
+        val seenCanonical = HashSet<String>(120)
+        val forcedDownloads = ArrayList<Pair<String, File>>()
+        val missingDownloads = ArrayList<Pair<String, File>>()
         for (i in 0 until newImages.length()) {
-            if (toDownload.size >= 40) break
             val im = newImages.getJSONObject(i)
             val lp = im.optString("local_path", "").replace('\\', '/').removePrefix("images/").removePrefix("/")
             val url = im.optString("url", "")
+            val forceOverwrite = im.optBoolean("force", false)
             if (lp.isBlank() || url.isBlank()) continue
             val dest = File(database.imagesDir, lp)
             val canonPath = dest.canonicalPath
             if (!canonPath.startsWith(canonicalRootPrefix)) continue
             if (!seenCanonical.add(canonPath)) continue
-            if (dest.exists() && dest.length() > 0L) continue
-            toDownload.add(url to dest)
+            if (forceOverwrite) {
+                forcedDownloads.add(url to dest)
+            } else if (!dest.exists() || dest.length() == 0L) {
+                missingDownloads.add(url to dest)
+            }
         }
+        val forcedCapped = forcedDownloads.take(1_500)
+        val missingCapped = missingDownloads.take((120 - forcedCapped.size).coerceAtLeast(0))
+        val toDownload = forcedCapped + missingCapped
         if (toDownload.isEmpty()) return true
         val downloaded = AtomicInteger(0)
         val sem = Semaphore(4)
@@ -1062,7 +1103,7 @@ class SyncEngine(
                         sem.withPermit {
                             suspendCancellableCatching {
                                 dest.parentFile?.mkdirs()
-                                downloadFile(url, dest) { _, _ -> }
+                                downloadFile(url, dest, verifyImage = true, readTimeoutMs = 15_000) { _, _ -> }
                                 downloaded.incrementAndGet()
                             }
                         }
@@ -1077,6 +1118,7 @@ class SyncEngine(
         } finally {
             if (downloaded.get() > 0) {
                 database.refreshImageInventory(force = true)
+                com.grandsumo.app.ui.theme.clearLocalBitmapCache()
             }
         }
         return true
@@ -1418,7 +1460,7 @@ class SyncEngine(
                         val mfJob = if (shouldCheckGitHub) {
                             async(Dispatchers.IO) {
                                 suspendCancellableCatching {
-                                    fetchText("$baseUrl/manifest.json", connectTimeoutMs = 5_000, readTimeoutMs = 8_000)
+                                    fetchText("$baseUrl/manifest.json", connectTimeoutMs = 3_500, readTimeoutMs = 5_000)
                                 }
                             }
                         } else null
@@ -4212,29 +4254,42 @@ class SyncEngine(
         error("ダウンロードに失敗しました")
     }
 
-    /** Streams remote file to disk while computing SHA-256 on the fly (used for small incremental patches). */
-    private fun downloadFile(urlStr: String, dest: File, onBytes: (Long, Long) -> Unit): String {
+    /** Streams remote file to disk while computing SHA-256 on the fly (used for small incremental patches & portraits). */
+    private fun downloadFile(
+        urlStr: String,
+        dest: File,
+        verifyImage: Boolean = false,
+        readTimeoutMs: Int = 60_000,
+        onBytes: (Long, Long) -> Unit
+    ): String {
         val tmp = File(dest.parentFile, "${dest.name}.part")
         val md = MessageDigest.getInstance("SHA-256")
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 20_000
-            readTimeout = 60_000
+            connectTimeout = if (verifyImage) 10_000 else 20_000
+            readTimeout = readTimeoutMs
             instanceFollowRedirects = true
-            setRequestProperty("User-Agent", "GrandSumoAndroid/1.0")
+            setRequestProperty("User-Agent", MOBILE_BROWSER_UA)
         }
         try {
             if (conn.responseCode !in 200..299) {
                 error("HTTP ${conn.responseCode}: $urlStr")
             }
             val total = conn.contentLengthLong
+            var done = 0L
+            val headerBytes = ByteArray(12)
+            var headerLen = 0
             BufferedInputStream(conn.inputStream, 64 * 1024).use { input ->
                 BufferedOutputStream(FileOutputStream(tmp), 64 * 1024).use { out ->
                     val buf = ByteArray(64 * 1024)
-                    var done = 0L
                     var lastEmit = 0L
                     while (true) {
                         val n = input.read(buf)
                         if (n <= 0) break
+                        if (headerLen < headerBytes.size) {
+                            val copyLen = minOf(n, headerBytes.size - headerLen)
+                            System.arraycopy(buf, 0, headerBytes, headerLen, copyLen)
+                            headerLen += copyLen
+                        }
                         out.write(buf, 0, n)
                         md.update(buf, 0, n)
                         done += n
@@ -4245,7 +4300,13 @@ class SyncEngine(
                     }
                 }
             }
-            if (dest.exists()) dest.delete()
+            if (done <= 0L || (total > 0L && done != total)) {
+                error("不完全なダウンロードです ($done / $total bytes): $urlStr")
+            }
+            if (verifyImage && !hasValidImageSignature(headerBytes, headerLen)) {
+                error("画像形式が不正です: $urlStr")
+            }
+            // Atomic POSIX replace on Android; only fallback to copyTo if cross-filesystem rename fails
             if (!tmp.renameTo(dest)) {
                 tmp.copyTo(dest, overwrite = true)
                 tmp.delete()
@@ -4255,6 +4316,26 @@ class SyncEngine(
             if (tmp.exists()) tmp.delete()
             conn.disconnect()
         }
+    }
+
+    private fun hasValidImageSignature(b: ByteArray, len: Int): Boolean {
+        if (len < 4) return false
+        val b0 = b[0].toInt() and 0xFF
+        val b1 = b[1].toInt() and 0xFF
+        val b2 = b[2].toInt() and 0xFF
+        val b3 = b[3].toInt() and 0xFF
+        // JPEG: FF D8 FF
+        if (b0 == 0xFF && b1 == 0xD8 && b2 == 0xFF) return true
+        // PNG: 89 50 4E 47
+        if (b0 == 0x89 && b1 == 0x50 && b2 == 0x4E && b3 == 0x47) return true
+        // GIF: 47 49 46 38 ("GIF8")
+        if (b0 == 0x47 && b1 == 0x49 && b2 == 0x46 && b3 == 0x38) return true
+        // WebP: 52 49 46 46 .... 57 45 42 50 ("RIFF....WEBP")
+        if (len >= 12 && b0 == 0x52 && b1 == 0x49 && b2 == 0x46 && b3 == 0x46 &&
+            (b[8].toInt() and 0xFF) == 0x57 && (b[9].toInt() and 0xFF) == 0x45 &&
+            (b[10].toInt() and 0xFF) == 0x42 && (b[11].toInt() and 0xFF) == 0x50
+        ) return true
+        return false
     }
 
     private fun normalizeSearchText(text: String): String {

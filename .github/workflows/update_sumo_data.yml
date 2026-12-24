@@ -2,11 +2,11 @@ name: Update GrandSumo Data & Publish Patch
 
 on:
   schedule:
-    # 1. Daily full check at 12:30 UTC (21:30 JST / 20:30 CST, after daily torikumi concludes)
+    # 1. Daily comprehensive 3-source check at 12:30 UTC (21:30 JST / 20:30 CST, after daily torikumi concludes)
     - cron: '30 12 * * *'
     # 2. Banzuke release window morning check at 21:15 UTC (06:15 JST next day, right after JSA 06:00 JST banzuke announcement)
     - cron: '15 21 19-31 2,4,6,8,10,12 *'
-    # 3. Match-day live sync every 30 min during odd-month honbasho window (06:00-09:30 UTC = 15:00-18:30 JST)
+    # 3. Match-day fast live torikumi sync every 30 min during odd-month honbasho window (06:00-09:30 UTC = 15:00-18:30 JST)
     - cron: '*/30 6-9 8-28 1,3,5,7,9,11 *'
   workflow_dispatch:
     inputs:
@@ -14,6 +14,16 @@ on:
         description: 'Target basho YYYYMM (leave empty to auto-detect latest)'
         required: false
         default: ''
+      include_profiles:
+        description: 'Refresh active JSA profiles (weight/height/tokuiwaza/QA/related/photos), Intai, Sumo-API & SumoDB'
+        required: false
+        type: boolean
+        default: true
+      include_heya:
+        description: 'Re-scrape official JSA heya, staff, and full active roster'
+        required: false
+        type: boolean
+        default: false
       force_patch:
         description: 'Force export patch even if no new data changed'
         required: false
@@ -44,46 +54,91 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Download latest base DB & manifest from Release (data-latest)
+      - name: Download latest base DB, manifest & pending patches from Release (data-latest)
+        id: download_base
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          mkdir -p data/release/patches
+          mkdir -p data/release/patches data/release/_prior_patches
           gh release download data-latest -p "sumo_release.db.gz" -p "manifest.json" -D data/release
           gunzip -kf data/release/sumo_release.db.gz
+          MANIFEST_BEFORE=$(sha256sum data/release/manifest.json | awk '{print $1}')
+          echo "manifest_before=$MANIFEST_BEFORE" >> "$GITHUB_OUTPUT"
+          # Download any published patches newer than base_db_patch_id so cloud_update.py replays them first
+          PENDING_FILES=$(python3 -c 'import json,pathlib; mf=json.loads(pathlib.Path("data/release/manifest.json").read_text("utf-8")); base=mf.get("base_db_patch_id") or ""; ps=mf.get("patches") or []; ids=[p.get("patch_id") for p in ps]; start=(ids.index(base)+1) if (base and base in ids) else 0; print("\n".join(p["file"] for p in ps[start:] if p.get("file")))')
+          if [ -n "$PENDING_FILES" ]; then
+            while IFS= read -r fn; do
+              [ -z "$fn" ] && continue
+              gh release download data-latest -p "$fn" -D data/release/_prior_patches --clobber || true
+            done <<< "$PENDING_FILES"
+          fi
 
-      - name: Run incremental update & export grandsumo_patch_v1
+      - name: Run 3-source incremental update & export grandsumo_patch_v1
+        id: run_update
         run: |
           ARGS="--release-dir data/release"
+          REBUILD_BASE="false"
           if [ -n "${{ github.event.inputs.basho_id }}" ]; then
             ARGS="$ARGS --basho ${{ github.event.inputs.basho_id }}"
           fi
           if [ "${{ github.event.inputs.force_patch }}" = "true" ]; then
             ARGS="$ARGS --force"
           fi
-          # Auto-rebuild base DB every Sunday on the evening daily run (12:30 UTC) or explicit manual dispatch
-          DOW=$(date -u +%u)
-          HOUR=$(date -u +%H)
-          if [ "${{ github.event.inputs.rebuild_base }}" = "true" ] || { [ "$DOW" = "7" ] && [ "$HOUR" = "12" ]; }; then
-            ARGS="$ARGS --rebuild-base --include-heya"
+
+          EVENT_NAME="${{ github.event_name }}"
+          CRON_EXPR="${{ github.event.schedule }}"
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ "${{ github.event.inputs.include_profiles }}" = "true" ]; then
+              ARGS="$ARGS --include-profiles"
+            fi
+            if [ "${{ github.event.inputs.include_heya }}" = "true" ]; then
+              ARGS="$ARGS --include-heya"
+            fi
+            if [ "${{ github.event.inputs.rebuild_base }}" = "true" ]; then
+              REBUILD_BASE="true"
+              ARGS="$ARGS --rebuild-base --include-heya --include-profiles --check-all-etags"
+            fi
+          elif [ "$CRON_EXPR" = "15 21 19-31 2,4,6,8,10,12 *" ]; then
+            # Banzuke release morning: full 3-source profile + heya refresh
+            ARGS="$ARGS --include-profiles --include-heya"
+          elif [ "$CRON_EXPR" = "30 12 * * *" ]; then
+            # Daily evening comprehensive 3-source refresh
+            ARGS="$ARGS --include-profiles"
+            # Auto-rebuild base DB + refresh heya/staff + full portrait ETag check whenever >= 6 days since last rebuild
+            NEEDS_BASE=$(python3 -c 'import datetime,json,pathlib; p=pathlib.Path("data/release/manifest.json"); mf=json.loads(p.read_text("utf-8")) if p.exists() else {}; ts=mf.get("base_db_rebuilt_at"); print("true" if (not ts or (datetime.datetime.now(datetime.timezone.utc)-datetime.datetime.fromisoformat(ts.replace("Z","+00:00"))).total_seconds()>=6*86400) else "false")')
+            if [ "$NEEDS_BASE" = "true" ]; then
+              REBUILD_BASE="true"
+              ARGS="$ARGS --rebuild-base --include-heya --check-all-etags"
+            fi
           fi
+          # Note: match-day 30-min cron ('*/30 6-9 8-28 1,3,5,7,9,11 *') stays in fast mode (~15s)
+
+          echo "rebuild_base=$REBUILD_BASE" >> "$GITHUB_OUTPUT"
+          echo "Running: python3 scraper/cloud_update.py $ARGS"
           python3 scraper/cloud_update.py $ARGS
 
-      - name: Upload updated manifest & patches to GitHub Release (data-latest)
+      - name: Upload updated patches, base DB & manifest to GitHub Release (data-latest)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           shopt -s nullglob
           PATCH_FILES=(data/release/patches/*.json.gz)
+          UPLOADED_ANY="false"
+          # 1. Upload incremental patch files FIRST so manifest never points to a 404 patch
           if [ ${#PATCH_FILES[@]} -gt 0 ]; then
-            gh release upload data-latest data/release/manifest.json "${PATCH_FILES[@]}" --clobber
-          else
-            gh release upload data-latest data/release/manifest.json --clobber
+            gh release upload data-latest "${PATCH_FILES[@]}" --clobber
+            UPLOADED_ANY="true"
           fi
-          DOW=$(date -u +%u)
-          HOUR=$(date -u +%H)
-          if [ "${{ github.event.inputs.rebuild_base }}" = "true" ] || { [ "$DOW" = "7" ] && [ "$HOUR" = "12" ]; }; then
-            if [ -f data/release/sumo_release.db.gz ]; then
-              gh release upload data-latest data/release/sumo_release.db.gz --clobber
-            fi
+          # 2. Upload rebuilt base DB SECOND so manifest SHA-256 always matches the uploaded archive
+          if [ "${{ steps.run_update.outputs.rebuild_base }}" = "true" ] && [ -f data/release/sumo_release.db.gz ]; then
+            gh release upload data-latest data/release/sumo_release.db.gz --clobber
+            UPLOADED_ANY="true"
+          fi
+          # 3. Upload manifest.json LAST, and ONLY if artifacts were uploaded or manifest changed
+          MANIFEST_AFTER=$(sha256sum data/release/manifest.json | awk '{print $1}')
+          if [ "$UPLOADED_ANY" = "true" ] || [ "$MANIFEST_AFTER" != "${{ steps.download_base.outputs.manifest_before }}" ]; then
+            gh release upload data-latest data/release/manifest.json --clobber
+          else
+            echo "No changes to patches, base DB, or manifest.json; skipping Release upload."
           fi

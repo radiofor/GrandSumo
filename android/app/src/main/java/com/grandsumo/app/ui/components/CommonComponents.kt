@@ -771,7 +771,7 @@ fun InfoKeyValueRow(
             .let { if (rowClick != null) it.clickable(onClick = rowClick) else it }
             .padding(horizontal = 11.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.Top
+        verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
             text = key,
@@ -1800,11 +1800,11 @@ fun styleForAwardMark(ch: Char): AwardMarkStyle = when (ch) {
     )
 }
 
-/** Concise breakdown string distinguishing 優勝同点 (同) from 次点準優勝 (準). */
+/** Concise breakdown string distinguishing 優勝同点 (同) from 次点準優勝 (次). */
 fun formatJunYushoSubLabel(doCount: Int, junCount: Int): String? = when {
-    doCount > 0 && junCount > 0 -> "同${doCount}・準${junCount}"
-    doCount > 0 -> "同点${doCount}"
-    junCount > 0 -> "次点${junCount}"
+    doCount > 0 && junCount > 0 -> "同${doCount}・次${junCount}"
+    doCount > 0 -> "同${doCount}"
+    junCount > 0 -> "次${junCount}"
     else -> null
 }
 

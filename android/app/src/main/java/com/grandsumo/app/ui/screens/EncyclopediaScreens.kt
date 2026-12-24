@@ -1135,7 +1135,7 @@ fun RekidaiScreen(
                                 // Row 3: Dedicated Tenure line
                                 Row(
                                     horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                    verticalAlignment = Alignment.Top
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Box(
                                         modifier = Modifier
@@ -1923,7 +1923,7 @@ fun YushoSanshoScreen(
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.Top
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Box(
                                     modifier = Modifier
@@ -2262,7 +2262,7 @@ private fun SanshoGroupRow(
     val nav = LocalSumoNavigator.current
     Row(
         modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.Top,
+        verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Box(
@@ -2284,7 +2284,7 @@ private fun SanshoGroupRow(
                 softWrap = false
             )
         }
-        Column(modifier = Modifier.weight(1f).padding(top = 1.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             items.forEach { s ->
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),

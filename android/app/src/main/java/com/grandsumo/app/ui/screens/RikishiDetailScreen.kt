@@ -1161,14 +1161,13 @@ private fun ProfileBasicTab(
                     )
                 )
             }
-            // 2) Then 幕内準優勝 (distinguishing 同点 vs 次点) & 十両以下優勝同点
+            // 2) Then 幕内準優勝 (distinguishing 同点 vs 次点) & 十両以下準優勝（同点）
             val junTotal = maxOf(p.junYushoMakuuchi ?: 0, awardBuckets.makuuchiRunnerUps.size)
             if (junTotal > 0) {
                 val doCnt = awardBuckets.makuuchiDo.size
                 val junCnt = awardBuckets.makuuchiJunOnly.size
                 val sub = if (doCnt + junCnt == junTotal) formatJunYushoSubLabel(doCnt, junCnt) else null
                 val chipLabel = if (sub != null) "幕内準優勝 ${junTotal}回（$sub）" else "幕内準優勝 ${junTotal}回"
-                val dialogTitle = if (sub != null) "幕内準優勝（全${junTotal}回・$sub）" else "幕内準優勝（全${junTotal}回）"
                 val rows = awardBuckets.makuuchiRunnerUps
                 add(
                     ProfileActionChip(
@@ -1177,7 +1176,7 @@ private fun ProfileBasicTab(
                         onClick = if (rows.isNotEmpty()) {
                             {
                                 awardDialog = AwardDetailDialogState(
-                                    title = dialogTitle,
+                                    title = chipLabel,
                                     expectedCount = junTotal,
                                     rows = rows
                                 )
@@ -1190,13 +1189,15 @@ private fun ProfileBasicTab(
                 val rows = awardBuckets.playoffTieByDiv[div].orEmpty()
                 if (rows.isNotEmpty()) {
                     val divName = DivisionNames.nameOf(div)
+                    val sub = formatJunYushoSubLabel(rows.size, 0)
+                    val chipLabel = if (sub != null) "${divName}準優勝 ${rows.size}回（$sub）" else "${divName}準優勝 ${rows.size}回"
                     add(
                         ProfileActionChip(
-                            label = "${divName}同点 ${rows.size}回",
+                            label = chipLabel,
                             tone = ProfileChipTone.PLAYOFF_TIE,
                             onClick = {
                                 awardDialog = AwardDetailDialogState(
-                                    title = "${divName}優勝同点（全${rows.size}回）",
+                                    title = chipLabel,
                                     expectedCount = rows.size,
                                     rows = rows
                                 )
@@ -1268,7 +1269,7 @@ private fun ProfileBasicTab(
             if (kbCnt > 0) {
                 add(
                     ProfileActionChip(
-                        label = "★ 金星 ${kbCnt}個",
+                        label = "金星 ${kbCnt}個",
                         tone = ProfileChipTone.GOLD,
                         onClick = if (awardBuckets.kinboshi.isNotEmpty()) {
                             {
@@ -1283,15 +1284,6 @@ private fun ProfileBasicTab(
                     )
                 )
             }
-        }
-    }
-    val yushoRowLabel = remember(yushoChips) {
-        val hasYusho = yushoChips.any { it.tone == ProfileChipTone.GOLD || it.tone == ProfileChipTone.INDIGO }
-        val hasRunnerUp = yushoChips.any { it.tone == ProfileChipTone.PLAYOFF_TIE || it.tone == ProfileChipTone.RUNNER_UP }
-        when {
-            hasYusho && hasRunnerUp -> "優勝・準優勝"
-            hasRunnerUp -> "準優勝・同点"
-            else -> "優勝"
         }
     }
     val hasClickableAward = yushoChips.any { it.onClick != null } || prizeChips.any { it.onClick != null }
@@ -1505,10 +1497,14 @@ private fun ProfileBasicTab(
                     collapsibleMaxLines = 3
                 )
                 if (yushoChips.isNotEmpty()) {
-                    ProfileActionChipRow(yushoRowLabel, yushoChips)
+                    ProfileActionChipRow("優勝・準優勝", yushoChips)
+                } else {
+                    InfoKeyValueRow("優勝・準優勝", "なし")
                 }
                 if (prizeChips.isNotEmpty()) {
                     ProfileActionChipRow("三賞・金星", prizeChips)
+                } else {
+                    InfoKeyValueRow("三賞・金星", "なし")
                 }
             }
 
@@ -3070,7 +3066,7 @@ private fun ProfileActionChipRow(label: String, chips: List<ProfileActionChip>) 
             .border(0.5.dp, SumoColors.TableBorder, RoundedCornerShape(10.dp))
             .padding(horizontal = 11.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.Top
+        verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
             text = label,
@@ -3079,7 +3075,7 @@ private fun ProfileActionChipRow(label: String, chips: List<ProfileActionChip>) 
             lineHeight = 14.sp,
             fontWeight = FontWeight.Medium,
             color = SumoColors.MutedText,
-            modifier = Modifier.width(96.dp).padding(top = 3.dp)
+            modifier = Modifier.width(96.dp)
         )
         FlowRow(
             modifier = Modifier.weight(1f),
