@@ -9,9 +9,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -43,6 +45,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -1997,12 +2001,15 @@ fun YushoSanshoScreen(
                     }
                     items(snapGroupedSansho, key = { it.key }) { (bashoId, rows) ->
                         val label = rows.firstOrNull()?.bashoLabel ?: formatBashoIdJp(bashoId)
-                        val (shukun, kanto, gino) = remember(rows) {
-                            Triple(
-                                rows.filter { it.awardName.contains("殊勲") },
-                                rows.filter { it.awardName.contains("敢闘") },
-                                rows.filter { it.awardName.contains("技能") }
-                            )
+                        val awardGroups = remember(rows) {
+                            buildList(3) {
+                                val shukun = rows.filter { it.awardName.contains("殊勲") }
+                                val kanto = rows.filter { it.awardName.contains("敢闘") }
+                                val gino = rows.filter { it.awardName.contains("技能") }
+                                if (shukun.isNotEmpty()) add(Triple("殊勲賞", SumoColors.Crimson, shukun))
+                                if (kanto.isNotEmpty()) add(Triple("敢闘賞", SumoColors.Indigo, kanto))
+                                if (gino.isNotEmpty()) add(Triple("技能賞", SumoColors.AwardGold, gino))
+                            }
                         }
                         Column(
                             modifier = Modifier
@@ -2012,7 +2019,7 @@ fun YushoSanshoScreen(
                                 .background(SumoColors.CardBg)
                                 .border(0.8.dp, SumoColors.TableBorder, RoundedCornerShape(12.dp))
                                 .padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Row(
                                 modifier = Modifier
@@ -2027,9 +2034,15 @@ fun YushoSanshoScreen(
                                     ChevronGlyph(isLeft = false, color = SumoColors.MutedText, size = 10.dp)
                                 }
                             }
-                            if (shukun.isNotEmpty()) SanshoGroupRow("殊勲賞", SumoColors.Crimson, shukun, onOpenRikishi)
-                            if (kanto.isNotEmpty()) SanshoGroupRow("敢闘賞", SumoColors.Indigo, kanto, onOpenRikishi)
-                            if (gino.isNotEmpty()) SanshoGroupRow("技能賞", SumoColors.AwardGold, gino, onOpenRikishi)
+                            awardGroups.forEachIndexed { idx, (awardLabel, accent, groupRows) ->
+                                if (idx > 0) {
+                                    HorizontalDivider(
+                                        color = SumoColors.TableBorder.copy(alpha = 0.65f),
+                                        thickness = 0.6.dp
+                                    )
+                                }
+                                SanshoGroupRow(awardLabel, accent, groupRows, onOpenRikishi)
+                            }
                         }
                     }
                 }
@@ -2261,16 +2274,25 @@ private fun SanshoGroupRow(
 ) {
     val nav = LocalSumoNavigator.current
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Min),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Box(
             modifier = Modifier
-                .widthIn(min = 50.dp)
-                .clip(RoundedCornerShape(4.dp))
-                .background(accent.copy(alpha = 0.14f))
-                .padding(horizontal = 5.dp, vertical = 3.dp),
+                .widthIn(min = 54.dp)
+                .fillMaxHeight()
+                .clip(RoundedCornerShape(5.dp))
+                .background(accent.copy(alpha = 0.12f))
+                .drawBehind {
+                    drawRect(
+                        color = accent.copy(alpha = 0.78f),
+                        size = Size(2.5.dp.toPx(), size.height)
+                    )
+                }
+                .padding(start = 6.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
             contentAlignment = Alignment.Center
         ) {
             Text(
@@ -2284,7 +2306,12 @@ private fun SanshoGroupRow(
                 softWrap = false
             )
         }
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(vertical = 2.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
             items.forEach { s ->
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
