@@ -121,8 +121,14 @@ private val DEATH_AGE_REGEX = Regex("[（(]\\s*(\\d+)\\s*歳\\s*[）)]")
 private val JP_ERA_YMD_REGEX = Regex("(令和|平成|昭和|大正|明治)(元|\\d+)年(?:(\\d{1,2})月(?:(\\d{1,2})日)?)?")
 private val ISO_DATE_REGEX = Regex("(\\d{4})-(\\d{1,2})-(\\d{1,2})")
 private val H2H_SORT_TABS = listOf(0 to "対戦回数順", 1 to "最近対戦順", 2 to "勝ち数順", 3 to "名前順")
-private val BANZUKE_GUIDE_FRACS = floatArrayOf(0.04f, 0.19f, 0.34f, 0.49f, 0.64f, 0.79f, 0.94f)
-private val BANZUKE_GUIDE_LABELS = listOf("横綱", "三役", "幕内", "十両", "幕下", "三段目", "序ノ口")
+private val BANZUKE_GUIDE_FRACS = floatArrayOf(
+    0.030f, 0.134f, 0.238f, 0.342f, 0.450f,
+    0.555f, 0.655f, 0.758f, 0.860f, 0.955f
+)
+private val BANZUKE_GUIDE_LABELS = listOf(
+    "横綱", "大関", "関脇", "小結", "前頭",
+    "十両", "幕下", "三段目", "序二段", "序ノ口"
+)
 private val WEIGHT_GUIDE_FRACS = floatArrayOf(0f, 0.5f, 1f)
 
 private data class ShikonaStageStats(
@@ -317,13 +323,18 @@ private fun chooseBestShikonaHistoryDisplay(
     return chosen
 }
 
+private val LEADING_RANK_PREFIX_FOR_DISPLAY_REGEX = Regex("^[東西張出]+")
+
+private fun stripRankPrefixForHighest(raw: String): String =
+    raw.trim().replace(LEADING_RANK_PREFIX_FOR_DISPLAY_REGEX, "").trim()
+
 private fun formatProfileHighestRankDisplay(p: RikishiProfile): String? {
-    val sdb = p.highestRankSumodb?.trim()?.ifBlank { null }
+    val sdb = p.highestRankSumodb?.trim()?.ifBlank { null }?.let(::stripRankPrefixForHighest)?.ifBlank { null }
     val off = p.highestRank?.trim()?.ifBlank { null }
     if (off != null && off.startsWith("第") && off.contains("横綱") && (sdb == null || sdb.contains("横綱"))) {
         return off
     }
-    return sdb ?: off
+    return sdb ?: off?.let(::stripRankPrefixForHighest)?.ifBlank { null }
 }
 
 private fun cleanPromoRawOrBasho(raw: String?, bashoId: String?): String? {
@@ -392,7 +403,22 @@ private fun buildShikonaStages(rowsDesc: List<BanzukeRow>): List<ShikonaStageSta
         }
         val tier = SumoDatabase.banzukeRankTier(row.divisionCode, row.rankValue, row.rankName)
         val norm = SumoDatabase.banzukeNormCareerRankValue(row.divisionCode, row.rankValue, row.rankName)
-        val label = row.rankName.ifBlank { row.fullRankName.removePrefix("東").removePrefix("西") }
+        val rawLabel = row.rankName.ifBlank { row.fullRankName }
+        val label = stripRankPrefixForHighest(rawLabel).ifBlank {
+            when (tier) {
+                1 -> "横綱"
+                2 -> "大関"
+                3 -> "関脇"
+                4 -> "小結"
+                5 -> "前頭"
+                6 -> "十両"
+                7 -> "幕下"
+                8 -> "三段目"
+                9 -> "序二段"
+                10 -> "序ノ口"
+                else -> rawLabel.trim()
+            }
+        }
         if (tier < cur.bestTier || (tier == cur.bestTier && norm < cur.bestNorm)) {
             cur.bestTier = tier
             cur.bestNorm = norm
@@ -587,38 +613,7 @@ fun RikishiDetailScreen(
         SumoTopBar(
             title = fullProfileShikona ?: if (profileLoaded) "力士詳細" else "",
             subtitle = p?.shikonaKana?.let(::cleanShikonaDisplay)?.ifBlank { null },
-            onBack = onBack,
-            actions = {
-                ageBadge?.let { (label, isDeceased) ->
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(
-                                if (isDeceased) Color.White.copy(alpha = 0.11f)
-                                else SumoColors.Gold.copy(alpha = 0.18f)
-                            )
-                            .border(
-                                0.8.dp,
-                                if (isDeceased) Color.White.copy(alpha = 0.28f)
-                                else SumoColors.Gold.copy(alpha = 0.65f),
-                                RoundedCornerShape(8.dp)
-                            )
-                            .padding(horizontal = 9.dp, vertical = 5.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = label,
-                            style = SumoTightTextStyle,
-                            fontSize = 11.5.sp,
-                            lineHeight = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (isDeceased) Color.White.copy(alpha = 0.88f) else SumoColors.Gold,
-                            softWrap = false,
-                            maxLines = 1
-                        )
-                    }
-                }
-            }
+            onBack = onBack
         )
 
         if (profileLoaded && p == null) {
@@ -652,6 +647,38 @@ fun RikishiDetailScreen(
                 loadedProfile.makuuchiWins?.let { if (it > 0) add(Triple("幕内", "${it}勝", false)) }
                 loadedProfile.yushoMakuuchi?.let { if (it > 0) add(Triple("幕内優勝", "${it}回", true)) }
                 loadedProfile.junYushoMakuuchi?.let { if (it > 0) add(Triple("幕内準優勝", "${it}回", false)) }
+            }
+
+            val heroAgeBadge: @Composable (Modifier) -> Unit = { badgeMod ->
+                ageBadge?.let { (label, isDeceased) ->
+                    Box(
+                        modifier = badgeMod
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(
+                                if (isDeceased) Color.White.copy(alpha = 0.15f)
+                                else SumoColors.Gold.copy(alpha = 0.22f)
+                            )
+                            .border(
+                                0.9.dp,
+                                if (isDeceased) Color.White.copy(alpha = 0.38f)
+                                else SumoColors.Gold.copy(alpha = 0.82f),
+                                RoundedCornerShape(6.dp)
+                            )
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = label,
+                            style = SumoTightTextStyle,
+                            fontSize = 11.5.sp,
+                            lineHeight = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isDeceased) Color.White.copy(alpha = 0.94f) else SumoColors.Gold,
+                            softWrap = false,
+                            maxLines = 1
+                        )
+                    }
+                }
             }
 
             val heroRankAndTegata: @Composable (Boolean) -> Unit = { centered ->
@@ -868,21 +895,25 @@ fun RikishiDetailScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        LocalSumoImage(
-                            db = db,
-                            localPath = mainPhoto,
-                            contentDescription = loadedProfile.shikona,
-                            modifier = Modifier
-                                .width(photoW)
-                                .height(photoH)
-                                .clip(RoundedCornerShape(12.dp))
-                                .border(1.6.dp, SumoColors.Gold.copy(alpha = 0.78f), RoundedCornerShape(12.dp))
-                                .let { m -> if (!mainPhoto.isNullOrBlank()) m.clickable { fullscreenPhoto = mainPhoto to cleanShikonaDisplay(loadedProfile.shikona) } else m },
-                            contentScale = ContentScale.Crop,
-                            alignment = Alignment.TopCenter,
-                            placeholderText = cleanShikonaDisplay(loadedProfile.shikona),
-                            maxDecodePx = 960
-                        )
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            LocalSumoImage(
+                                db = db,
+                                localPath = mainPhoto,
+                                contentDescription = loadedProfile.shikona,
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .width(photoW)
+                                    .height(photoH)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .border(1.6.dp, SumoColors.Gold.copy(alpha = 0.78f), RoundedCornerShape(12.dp))
+                                    .let { m -> if (!mainPhoto.isNullOrBlank()) m.clickable { fullscreenPhoto = mainPhoto to cleanShikonaDisplay(loadedProfile.shikona) } else m },
+                                contentScale = ContentScale.Crop,
+                                alignment = Alignment.TopCenter,
+                                placeholderText = cleanShikonaDisplay(loadedProfile.shikona),
+                                maxDecodePx = 960
+                            )
+                            heroAgeBadge(Modifier.align(Alignment.TopEnd))
+                        }
                         heroRankAndTegata(true)
                         heroMetaChips(true)
                         if (heroStats.isNotEmpty()) {
@@ -921,7 +952,7 @@ fun RikishiDetailScreen(
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalAlignment = Alignment.Top
                             ) {
                                 LocalSumoImage(
                                     db = db,
@@ -941,9 +972,18 @@ fun RikishiDetailScreen(
 
                                 Column(
                                     modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(7.dp)
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    heroRankAndTegata(false)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.Top
+                                    ) {
+                                        Box(modifier = Modifier.weight(1f)) {
+                                            heroRankAndTegata(false)
+                                        }
+                                        heroAgeBadge(Modifier)
+                                    }
                                     heroMetaChips(false)
                                 }
                             }
@@ -1985,41 +2025,41 @@ private fun AwardBashoDetailDialog(
 private fun banzukeRowNormalizedY(r: BanzukeRow): Float {
     val tier = SumoDatabase.banzukeRankTier(r.divisionCode, r.rankValue, r.rankName)
     return when (tier) {
-        1 -> 0.04f // 横綱（張出含む）
-        2 -> 0.115f // 大関（張出含む）
-        3 -> 0.17f // 関脇（張出含む）
-        4 -> 0.21f // 小結（張出含む）
+        1 -> 0.030f // 横綱（張出含む）
+        2 -> 0.134f // 大関（張出含む）
+        3 -> 0.238f // 関脇（張出含む）
+        4 -> 0.342f // 小結（張出含む）
         5 -> {
             val norm = SumoDatabase.banzukeNormCareerRankValue(1, r.rankValue, r.rankName)
             val frac = ((norm - 5001).coerceIn(0, 17)) / 17f
-            0.26f + frac * 0.16f // 前頭 (0.26 .. 0.42, centered on 幕内 0.34)
+            0.405f + frac * 0.090f // 前頭 (0.405 .. 0.495, centered on 0.450)
         }
         6 -> {
             val norm = SumoDatabase.banzukeNormCareerRankValue(2, r.rankValue, r.rankName)
             val frac = ((norm - 6001).coerceIn(0, 14)) / 14f
-            0.45f + frac * 0.09f // 十両 (0.45 .. 0.54, centered on 十両 0.49)
+            0.518f + frac * 0.074f // 十両 (0.518 .. 0.592, centered on 0.555)
         }
         7 -> {
             val norm = SumoDatabase.banzukeNormCareerRankValue(3, r.rankValue, r.rankName)
             val frac = ((norm - 7001).coerceIn(0, 60)) / 60f
-            0.58f + frac * 0.11f // 幕下 (0.58 .. 0.69, centered on 幕下 0.64)
+            0.618f + frac * 0.074f // 幕下 (0.618 .. 0.692, centered on 0.655)
         }
         8 -> {
             val norm = SumoDatabase.banzukeNormCareerRankValue(4, r.rankValue, r.rankName)
             val frac = ((norm - 8001).coerceIn(0, 100)) / 100f
-            0.73f + frac * 0.11f // 三段目 (0.73 .. 0.84, centered on 三段目 0.79)
+            0.720f + frac * 0.075f // 三段目 (0.720 .. 0.795, centered on 0.758)
         }
         9 -> {
             val norm = SumoDatabase.banzukeNormCareerRankValue(5, r.rankValue, r.rankName)
             val frac = ((norm - 9001).coerceIn(0, 110)) / 110f
-            0.86f + frac * 0.055f // 序二段 (0.86 .. 0.915)
+            0.822f + frac * 0.074f // 序二段 (0.822 .. 0.896, centered on 0.860)
         }
         10 -> {
             val norm = SumoDatabase.banzukeNormCareerRankValue(6, r.rankValue, r.rankName)
             val frac = ((norm - 10001).coerceIn(0, 40)) / 40f
-            0.935f + frac * 0.03f // 序ノ口 (0.935 .. 0.965, centered on 序ノ口 0.94)
+            0.928f + frac * 0.048f // 序ノ口 (0.928 .. 0.976, centered on 0.955)
         }
-        else -> 0.99f // 前相撲・番付外
+        else -> 0.995f // 前相撲・番付外
     }
 }
 
@@ -2113,11 +2153,11 @@ private fun ProfileBanzukeTab(
                                 )
                             }
                             Row(
-                                modifier = Modifier.fillMaxWidth().height(152.dp),
+                                modifier = Modifier.fillMaxWidth().height(188.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Layout(
-                                    modifier = Modifier.widthIn(min = 34.dp).height(152.dp),
+                                    modifier = Modifier.widthIn(min = 36.dp).height(188.dp),
                                     content = {
                                         BANZUKE_GUIDE_LABELS.forEachIndexed { idx, label ->
                                             Text(
@@ -2125,11 +2165,15 @@ private fun ProfileBanzukeTab(
                                                 style = SumoTightTextStyle,
                                                 fontSize = 8.5.sp,
                                                 lineHeight = 10.sp,
-                                                fontWeight = if (idx == 0) FontWeight.Bold else FontWeight.Normal,
+                                                fontWeight = when (idx) {
+                                                    0 -> FontWeight.Bold
+                                                    1, 2, 3 -> FontWeight.Medium
+                                                    else -> FontWeight.Normal
+                                                },
                                                 color = when (idx) {
                                                     0 -> SumoColors.AwardGold
-                                                    1 -> SumoColors.Indigo
-                                                    2 -> SumoColors.IndigoMid
+                                                    1, 2, 3 -> SumoColors.Indigo
+                                                    4, 5 -> SumoColors.IndigoMid
                                                     else -> SumoColors.MutedText
                                                 },
                                                 softWrap = false,
@@ -2161,7 +2205,7 @@ private fun ProfileBanzukeTab(
                                 Spacer(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .height(152.dp)
+                                        .height(188.dp)
                                         .drawWithCache {
                                             val padX = 4.dp.toPx()
                                             val padY = 8.dp.toPx()
@@ -2192,7 +2236,7 @@ private fun ProfileBanzukeTab(
                                                         color = if (i == 0) goldGuide else SumoColors.TableBorder,
                                                         start = Offset(0f, gy),
                                                         end = Offset(size.width, gy),
-                                                        strokeWidth = if (i == 2 || i == 3) midW else thinW
+                                                        strokeWidth = if (i == 4 || i == 5) midW else thinW
                                                     )
                                                 }
                                                 drawPath(path = path, color = SumoColors.Indigo, style = lineStroke)

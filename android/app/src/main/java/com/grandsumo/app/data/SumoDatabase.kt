@@ -1387,10 +1387,25 @@ class SumoDatabase(private val context: Context) {
                             }
                             val tier = banzukeRankTier(div, rv, rName)
                             val norm = banzukeNormCareerRankValue(div, rv, rName)
-                            if (rName.isNotBlank() && (tier < a.bestTier || (tier == a.bestTier && norm < a.bestNorm))) {
+                            val cleanBestRank = rName.replace(LEADING_RANK_PREFIX_REGEX, "").trim().ifBlank {
+                                when (tier) {
+                                    1 -> "横綱"
+                                    2 -> "大関"
+                                    3 -> "関脇"
+                                    4 -> "小結"
+                                    5 -> "前頭"
+                                    6 -> "十両"
+                                    7 -> "幕下"
+                                    8 -> "三段目"
+                                    9 -> "序二段"
+                                    10 -> "序ノ口"
+                                    else -> ""
+                                }
+                            }
+                            if (cleanBestRank.isNotBlank() && (tier < a.bestTier || (tier == a.bestTier && norm < a.bestNorm))) {
                                 a.bestTier = tier
                                 a.bestNorm = norm
-                                a.bestRankName = rName
+                                a.bestRankName = cleanBestRank
                             }
                         }
                     }
