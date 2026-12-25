@@ -4,8 +4,12 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -15,6 +19,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicInteger
 import org.json.JSONArray
 import org.json.JSONObject
@@ -51,6 +56,13 @@ class SyncEngine(
     companion object {
         const val DEFAULT_RELEASE_BASE_URL =
             "https://github.com/radiofor/GrandSumo/releases/download/data-latest"
+
+        private val MEDIA_CDN_BASES = listOf(
+            "https://fastly.jsdelivr.net/gh/radiofor/GrandSumo@media",
+            "https://gcore.jsdelivr.net/gh/radiofor/GrandSumo@media",
+            "https://cdn.jsdelivr.net/gh/radiofor/GrandSumo@media",
+            "https://raw.githubusercontent.com/radiofor/GrandSumo/media"
+        )
 
         private const val SYNC_PREFS_NAME = "grandsumo_sync_prefs"
         private const val KEY_LAST_LIVE_CHECK_MS = "last_live_check_epoch_ms"
@@ -207,7 +219,7 @@ class SyncEngine(
                                 resumedFromBytes = saved
                             )
                         )
-                        val loaded = JSONObject(fetchText("$baseUrl/manifest.json"))
+                        val loaded = JSONObject(fetchManifestResilient().text)
                         currentCoroutineContext().ensureActive()
                         cachedManifest = loaded
                         return loaded
@@ -588,7 +600,7 @@ class SyncEngine(
             while (true) {
                 currentCoroutineContext().ensureActive()
                 val entry = zis.nextEntry ?: break
-                val cleanName = entry.name.replace('\\', '/').removePrefix("images/").removePrefix("/")
+                val cleanName = normalizeRelPath(entry.name)
                 if (cleanName.isBlank()) {
                     zis.closeEntry()
                     continue
@@ -625,6 +637,192 @@ class SyncEngine(
         return extracted
     }
 
+    private data class ManifestFetchResult(
+        val text: String,
+        val viaCdnMirror: Boolean
+    )
+
+    private fun normalizeRelPath(raw: String): String {
+        var rel = raw.replace('\\', '/').trimStart('/')
+        while (rel.startsWith("images/")) {
+            rel = rel.removePrefix("images/").trimStart('/')
+        }
+        return rel
+    }
+
+    private fun extractMediaRelFromUrl(urlStr: String): String? {
+        val jsdIdx = urlStr.indexOf("/gh/radiofor/GrandSumo@media/")
+        if (jsdIdx >= 0) {
+            return urlStr.substring(jsdIdx + "/gh/radiofor/GrandSumo@media/".length).trimStart('/')
+        }
+        val rawIdx = urlStr.indexOf("raw.githubusercontent.com/radiofor/GrandSumo/media/")
+        if (rawIdx >= 0) {
+            return urlStr.substring(rawIdx + "raw.githubusercontent.com/radiofor/GrandSumo/media/".length).trimStart('/')
+        }
+        return null
+    }
+
+    private suspend fun fetchTextCancellable(
+        urlStr: String,
+        connectTimeoutMs: Int = 15_000,
+        readTimeoutMs: Int = 20_000
+    ): String {
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            connectTimeout = connectTimeoutMs
+            readTimeout = readTimeoutMs
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", if (urlStr.contains("sumo.or.jp")) MOBILE_BROWSER_UA else "GrandSumoAndroid/1.0")
+            setRequestProperty("Accept-Language", "ja,en;q=0.8")
+            setRequestProperty("Accept-Encoding", "gzip")
+        }
+        val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+            if (cause != null) runCatching { conn.disconnect() }
+        }
+        try {
+            currentCoroutineContext().ensureActive()
+            if (conn.responseCode !in 200..299) {
+                error("HTTP ${conn.responseCode}: $urlStr")
+            }
+            val isGzip = conn.contentEncoding?.equals("gzip", ignoreCase = true) == true
+            val stream = if (isGzip) GZIPInputStream(BufferedInputStream(conn.inputStream)) else BufferedInputStream(conn.inputStream)
+            return stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        } finally {
+            cancelHandle?.dispose()
+            conn.disconnect()
+        }
+    }
+
+    private suspend fun fetchManifestFromCdnMirrors(): String {
+        var lastErr: Throwable? = null
+        for (cdnBase in MEDIA_CDN_BASES) {
+            currentCoroutineContext().ensureActive()
+            try {
+                val txt = fetchTextCancellable(
+                    "$cdnBase/sync/manifest.json",
+                    connectTimeoutMs = 4_000,
+                    readTimeoutMs = 6_000
+                )
+                val obj = JSONObject(txt)
+                if (obj.has("patches") || obj.has("artifacts")) {
+                    return txt
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                lastErr = t
+            }
+        }
+        throw (lastErr ?: IllegalStateException("CDNミラーからmanifest取得失敗"))
+    }
+
+    private suspend fun fetchManifestResilient(): ManifestFetchResult {
+        // Detached race scope ensures winning immediately never blocks on a blackholed losing TCP socket
+        val raceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val parentHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+            if (cause != null) raceScope.cancel()
+        }
+        val ghJob = raceScope.async {
+            suspendCancellableCatching {
+                val txt = fetchTextCancellable(
+                    "$baseUrl/manifest.json",
+                    connectTimeoutMs = 6_000,
+                    readTimeoutMs = 9_000
+                )
+                val obj = JSONObject(txt)
+                if (!obj.has("patches") && !obj.has("artifacts")) {
+                    error("Invalid manifest JSON from GitHub")
+                }
+                txt
+            }
+        }
+        val cdnJob = raceScope.async {
+            suspendCancellableCatching { fetchManifestFromCdnMirrors() }
+        }
+        try {
+            val fastGh = withTimeoutOrNull(2_500L) { ghJob.await() }
+            if (fastGh != null && fastGh.isSuccess) {
+                return ManifestFetchResult(fastGh.getOrThrow(), viaCdnMirror = false)
+            }
+            val cdnRes = cdnJob.await()
+            if (cdnRes.isSuccess) {
+                return ManifestFetchResult(cdnRes.getOrThrow(), viaCdnMirror = true)
+            }
+            val slowGh = fastGh ?: ghJob.await()
+            if (slowGh.isSuccess) {
+                return ManifestFetchResult(slowGh.getOrThrow(), viaCdnMirror = false)
+            }
+            throw (slowGh.exceptionOrNull() ?: cdnRes.exceptionOrNull() ?: IllegalStateException("manifest取得失敗"))
+        } finally {
+            parentHandle?.dispose()
+            raceScope.cancel()
+        }
+    }
+
+    private suspend fun downloadPatchWithMirrors(
+        root: String,
+        relFile: String,
+        dest: File,
+        expectedSha: String?,
+        preferCdn: Boolean,
+        onBytes: (Long, Long) -> Unit
+    ): Pair<String, Boolean> {
+        val cleanName = relFile.substringAfterLast('/')
+        val ghUrls = buildList {
+            add("$root/$relFile")
+            if (!relFile.contains("/")) add("$root/patches/$relFile")
+        }
+        val cdnUrls = MEDIA_CDN_BASES.map { "$it/sync/patches/$cleanName" }
+        val candidates = if (preferCdn) {
+            cdnUrls.map { it to true } + ghUrls.map { it to false }
+        } else {
+            ghUrls.map { it to false } + cdnUrls.map { it to true }
+        }
+        var lastErr: Throwable? = null
+        for ((url, isCdn) in candidates) {
+            currentCoroutineContext().ensureActive()
+            try {
+                val sha = downloadFile(url, dest, readTimeoutMs = 25_000, onBytes = onBytes)
+                if (expectedSha != null && !sha.equals(expectedSha, ignoreCase = true)) {
+                    if (dest.exists()) dest.delete()
+                    error("SHA-256不一致: $url")
+                }
+                return sha to isCdn
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                lastErr = t
+            }
+        }
+        throw (lastErr ?: IllegalStateException("パッチ取得失敗: $cleanName"))
+    }
+
+    private suspend fun downloadImageWithMirrors(
+        urlStr: String,
+        dest: File,
+        readTimeoutMs: Int = 12_000
+    ) {
+        val mediaRel = extractMediaRelFromUrl(urlStr)
+        val candidates = if (mediaRel != null) {
+            MEDIA_CDN_BASES.map { "$it/$mediaRel" }
+        } else {
+            listOf(urlStr)
+        }
+        var lastErr: Throwable? = null
+        for (candidate in candidates) {
+            currentCoroutineContext().ensureActive()
+            try {
+                dest.parentFile?.mkdirs()
+                downloadFile(candidate, dest, verifyImage = true, readTimeoutMs = readTimeoutMs) { _, _ -> }
+                return
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                lastErr = t
+            }
+        }
+        throw (lastErr ?: IllegalStateException("画像取得失敗: $urlStr"))
+    }
+
     // =========================================================================
     // 1. Layer A: Check manifest.json & Apply Lightweight Incremental Patches
     // =========================================================================
@@ -641,20 +839,18 @@ class SyncEngine(
 
     private suspend fun checkAndApplyCloudPatchesLocked(
         onProgress: (SyncProgress) -> Unit,
-        prefetchedManifestJson: String? = null,
-        invalidateOnChange: Boolean = true
+        prefetchedManifest: ManifestFetchResult? = null,
+        invalidateOnChange: Boolean = true,
+        attemptedImagePathsOut: MutableSet<String>? = null
     ): CloudPatchResult {
         val root = baseUrl
         if (root.isBlank()) return CloudPatchResult(0, "配信URL未設定（スキップ）")
         if (!database.isReady()) return CloudPatchResult(0, "ローカルDB未構築")
 
-        onProgress(SyncProgress(true, "更新パッチを確認中..."))
-        val mfText = prefetchedManifestJson ?: fetchText(
-            "$root/manifest.json",
-            connectTimeoutMs = 5_000,
-            readTimeoutMs = 8_000
-        )
-        val mf = JSONObject(mfText)
+        onProgress(SyncProgress(true, "パッチを確認中..."))
+        val mfFetched = prefetchedManifest ?: fetchManifestResilient()
+        var preferCdn = mfFetched.viaCdnMirror
+        val mf = JSONObject(mfFetched.text)
         val remoteSchemaVer = mf.optInt("schema_version", SumoDatabase.REQUIRED_DB_SCHEMA_VERSION)
         if (remoteSchemaVer > SumoDatabase.REQUIRED_DB_SCHEMA_VERSION) {
             recordGitHubCheckNow()
@@ -699,43 +895,55 @@ class SyncEngine(
             }
         }
 
+        val pendingPatches = ArrayList<JSONObject>()
+        for (i in 0 until patches.length()) {
+            val p = patches.getJSONObject(i)
+            val patchId = p.getString("patch_id").trim()
+            if (patchId !in applied) pendingPatches.add(p)
+        }
+
         var appliedCount = if (replacedBase) 1 else 0
         var partialError: String? = null
         var loopCompleted = false
         try {
-            for (i in 0 until patches.length()) {
-                val p = patches.getJSONObject(i)
+            val totalPending = pendingPatches.size
+            for ((idx, p) in pendingPatches.withIndex()) {
                 val patchId = p.getString("patch_id").trim()
-                if (patchId in applied) continue
                 if (!SAFE_PATCH_ID_REGEX.matches(patchId)) {
                     error("不正なパッチIDです: $patchId")
                 }
                 val relFile = p.getString("file").trimStart('/')
                 val expectedSha = p.optString("sha256", "").ifBlank { null }
+                val stepPrefix = if (totalPending > 1) " (${idx + 1}/$totalPending)" else ""
+                val stepBaseFrac = idx.toFloat() / totalPending.coerceAtLeast(1).toFloat()
+                val stepSpan = 1f / totalPending.coerceAtLeast(1).toFloat()
 
-                onProgress(SyncProgress(true, "増分パッチ取得中: $patchId ..."))
+                onProgress(SyncProgress(true, "パッチ取得$stepPrefix", fraction = (stepBaseFrac + stepSpan * 0.15f).coerceIn(0.05f, 0.95f)))
                 val tmpPatch = File(database.dataRootDir, "patch_$patchId.json.gz.dl")
                 try {
-                    val actualPatchSha = try {
-                        downloadFile("$root/$relFile", tmpPatch) { _, _ -> }
-                    } catch (e: Exception) {
-                        // Fallback for custom static servers hosting data/release/patches/...
-                        if (!relFile.contains("/")) {
-                            downloadFile("$root/patches/$relFile", tmpPatch) { _, _ -> }
-                        } else {
-                            throw e
+                    val (actualPatchSha, usedCdn) = downloadPatchWithMirrors(
+                        root = root,
+                        relFile = relFile,
+                        dest = tmpPatch,
+                        expectedSha = expectedSha,
+                        preferCdn = preferCdn
+                    ) { done, tot ->
+                        if (tot > 0L) {
+                            val f = stepBaseFrac + stepSpan * (0.15f + 0.45f * (done.toFloat() / tot.toFloat()).coerceIn(0f, 1f))
+                            onProgress(SyncProgress(true, "パッチ取得$stepPrefix", fraction = f.coerceIn(0.05f, 0.95f)))
                         }
                     }
+                    preferCdn = usedCdn
                     if (expectedSha != null && !actualPatchSha.equals(expectedSha, ignoreCase = true)) {
                         error("パッチ $patchId のSHA-256検証に失敗しました")
                     }
-                    onProgress(SyncProgress(true, "パッチ適用中: $patchId ..."))
+                    onProgress(SyncProgress(true, "パッチ適用$stepPrefix", fraction = (stepBaseFrac + stepSpan * 0.70f).coerceIn(0.05f, 0.98f)))
                     val jsonText = FileInputStream(tmpPatch).use { fis ->
                         GZIPInputStream(BufferedInputStream(fis)).use { gz ->
                             gz.readBytes().toString(Charsets.UTF_8)
                         }
                     }
-                    val dbCommitted = applyPatchJson(d, JSONObject(jsonText))
+                    val dbCommitted = applyPatchJson(d, JSONObject(jsonText), onProgress, attemptedImagePathsOut)
                     if (dbCommitted) appliedCount++
                 } catch (ce: CancellationException) {
                     throw ce
@@ -884,7 +1092,12 @@ class SyncEngine(
         }
     }
 
-    private suspend fun applyPatchJson(d: SQLiteDatabase, patch: JSONObject): Boolean {
+    private suspend fun applyPatchJson(
+        d: SQLiteDatabase,
+        patch: JSONObject,
+        onProgress: (SyncProgress) -> Unit = {},
+        attemptedImagePathsOut: MutableSet<String>? = null
+    ): Boolean {
         if (patch.optString("format") != "grandsumo_patch_v1") {
             error("未対応のパッチ形式です: ${patch.optString("format")}")
         }
@@ -1076,7 +1289,7 @@ class SyncEngine(
         val missingDownloads = ArrayList<Pair<String, File>>()
         for (i in 0 until newImages.length()) {
             val im = newImages.getJSONObject(i)
-            val lp = im.optString("local_path", "").replace('\\', '/').removePrefix("images/").removePrefix("/")
+            val lp = normalizeRelPath(im.optString("local_path", ""))
             val url = im.optString("url", "")
             val forceOverwrite = im.optBoolean("force", false)
             if (lp.isBlank() || url.isBlank()) continue
@@ -1094,17 +1307,41 @@ class SyncEngine(
         val missingCapped = missingDownloads.take((120 - forcedCapped.size).coerceAtLeast(0))
         val toDownload = forcedCapped + missingCapped
         if (toDownload.isEmpty()) return true
+        attemptedImagePathsOut?.let { out ->
+            for ((_, dest) in toDownload) {
+                runCatching { dest.canonicalPath }.getOrNull()?.let { out.add(it) }
+            }
+        }
         val downloaded = AtomicInteger(0)
-        val sem = Semaphore(4)
+        val completed = AtomicInteger(0)
+        val consecutiveFailures = AtomicInteger(0)
+        val totalImg = toDownload.size
+        val sem = Semaphore(6)
+        onProgress(SyncProgress(true, "画像取得 (0/$totalImg)", fraction = 0f))
         try {
             coroutineScope {
                 val jobs = toDownload.map { (url, dest) ->
                     async(Dispatchers.IO) {
                         sem.withPermit {
-                            suspendCancellableCatching {
-                                dest.parentFile?.mkdirs()
-                                downloadFile(url, dest, verifyImage = true, readTimeoutMs = 15_000) { _, _ -> }
+                            if (consecutiveFailures.get() >= 8) return@withPermit
+                            val ok = suspendCancellableCatching {
+                                downloadImageWithMirrors(url, dest, readTimeoutMs = 12_000)
+                            }.isSuccess
+                            if (ok) {
+                                consecutiveFailures.set(0)
                                 downloaded.incrementAndGet()
+                            } else {
+                                consecutiveFailures.incrementAndGet()
+                            }
+                            val doneNow = completed.incrementAndGet()
+                            if (doneNow == totalImg || doneNow % 3 == 0) {
+                                onProgress(
+                                    SyncProgress(
+                                        true,
+                                        "画像取得 ($doneNow/$totalImg)",
+                                        fraction = (doneNow.toFloat() / totalImg.toFloat()).coerceIn(0.02f, 0.99f)
+                                    )
+                                )
                             }
                         }
                     }
@@ -1122,6 +1359,108 @@ class SyncEngine(
             }
         }
         return true
+    }
+
+    /**
+     * Self-healing portrait backfill: scans local DB image references (`ext/`, official `rikishi/`,
+     * `yokozuna/`, `sumodb/`) and downloads any files missing on disk using multi-mirror fallback.
+     * Returns immediately in <5ms with zero network I/O when all referenced files already exist.
+     */
+    private suspend fun healMissingLocalImagesLocked(
+        d: SQLiteDatabase,
+        onProgress: (SyncProgress) -> Unit,
+        skipCanonicalPaths: Set<String> = emptySet()
+    ): Int {
+        if (!database.imagesCompleteMarker.exists()) return 0
+        val canonicalRootPrefix = database.imagesDir.canonicalPath.trimEnd(File.separatorChar) + File.separator
+        val seenCanonical = HashSet<String>(512)
+        val missing = ArrayList<Pair<String, File>>()
+
+        fun checkRel(raw: String?) {
+            if (raw.isNullOrBlank()) return
+            val rel = normalizeRelPath(raw)
+            if (rel.isBlank()) return
+            val dest = File(database.imagesDir, rel)
+            val canon = runCatching { dest.canonicalPath }.getOrNull() ?: return
+            if (!canon.startsWith(canonicalRootPrefix)) return
+            if (canon in skipCanonicalPaths || !seenCanonical.add(canon)) return
+            if (dest.exists() && dest.length() > 0L) return
+            val url = when {
+                rel.startsWith("ext/") -> "${MEDIA_CDN_BASES[0]}/$rel"
+                rel.startsWith("rikishi/") || rel.startsWith("yokozuna/") -> "https://www.sumo.or.jp/img/sumo_data/$rel"
+                rel.startsWith("sumodb/rikishi/") -> "https://sumodb.sumogames.de/pics/${rel.substringAfterLast('/')}"
+                else -> return
+            }
+            missing.add(url to dest)
+        }
+
+        d.rawQuery(
+            "SELECT photo_local_path, thumb_local_path, sumodb_photo_local_path FROM rikishi " +
+                "WHERE photo_local_path IS NOT NULL OR thumb_local_path IS NOT NULL OR sumodb_photo_local_path IS NOT NULL",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                if (!c.isNull(0)) checkRel(c.getString(0))
+                if (!c.isNull(1)) checkRel(c.getString(1))
+                if (!c.isNull(2)) checkRel(c.getString(2))
+            }
+        }
+        d.rawQuery(
+            "SELECT photo_local_path, thumb_local_path FROM rekidai_yokozuna_ozeki " +
+                "WHERE photo_local_path IS NOT NULL OR thumb_local_path IS NOT NULL",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                if (!c.isNull(0)) checkRel(c.getString(0))
+                if (!c.isNull(1)) checkRel(c.getString(1))
+            }
+        }
+        if (missing.isEmpty()) return 0
+
+        val batch = missing.take(300)
+        val total = batch.size
+        val downloaded = AtomicInteger(0)
+        val completed = AtomicInteger(0)
+        val consecutiveFailures = AtomicInteger(0)
+        val sem = Semaphore(6)
+        onProgress(SyncProgress(true, "画像補完 (0/$total)", fraction = 0f))
+        try {
+            coroutineScope {
+                val jobs = batch.map { (url, dest) ->
+                    async(Dispatchers.IO) {
+                        sem.withPermit {
+                            if (consecutiveFailures.get() >= 8) return@withPermit
+                            val ok = suspendCancellableCatching {
+                                downloadImageWithMirrors(url, dest, readTimeoutMs = 12_000)
+                            }.isSuccess
+                            if (ok) {
+                                consecutiveFailures.set(0)
+                                downloaded.incrementAndGet()
+                            } else {
+                                consecutiveFailures.incrementAndGet()
+                            }
+                            val doneNow = completed.incrementAndGet()
+                            if (doneNow == total || doneNow % 3 == 0) {
+                                onProgress(
+                                    SyncProgress(
+                                        true,
+                                        "画像補完 ($doneNow/$total)",
+                                        fraction = (doneNow.toFloat() / total.toFloat()).coerceIn(0.02f, 0.99f)
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+                for (j in jobs) j.await()
+            }
+        } finally {
+            if (downloaded.get() > 0) {
+                database.refreshImageInventory(force = true)
+                com.grandsumo.app.ui.theme.clearLocalBitmapCache()
+            }
+        }
+        return downloaded.get()
     }
 
     /**
@@ -1450,18 +1789,16 @@ class SyncEngine(
                     (!allowGitHubCooldown || shouldCheckGitHubNow())
                 val shouldCheckSite = forceLiveCheck || shouldAutoCheckWebsite(database.open())
 
-                // Run GitHub manifest, SumoDB Results, AND JSA official topics check IN PARALLEL when due
-                var prefetchedManifest: Result<String>? = null
+                // Run resilient cloud manifest (GitHub + CDN mirrors), SumoDB Results, AND JSA topics IN PARALLEL
+                var prefetchedManifest: Result<ManifestFetchResult>? = null
                 var prefetchedLive: Result<ConditionalHtmlResult>? = null
                 var prefetchedJsaTopics: Result<String>? = null
                 if (shouldCheckSite) {
-                    onProgress(SyncProgress(true, "最新データを確認中..."))
+                    onProgress(SyncProgress(true, "最新データ確認中..."))
                     coroutineScope {
                         val mfJob = if (shouldCheckGitHub) {
                             async(Dispatchers.IO) {
-                                suspendCancellableCatching {
-                                    fetchText("$baseUrl/manifest.json", connectTimeoutMs = 3_500, readTimeoutMs = 5_000)
-                                }
+                                suspendCancellableCatching { fetchManifestResilient() }
                             }
                         } else null
                         val siteJob = async(Dispatchers.IO) {
@@ -1483,6 +1820,7 @@ class SyncEngine(
                 var patchApplied = 0
                 var patchNote: String? = null
                 var patchFailure: Throwable? = null
+                val attemptedPatchImages = HashSet<String>()
                 if (shouldCheckGitHub) {
                     val mfRes = prefetchedManifest
                     if (mfRes != null && mfRes.isFailure) {
@@ -1491,8 +1829,9 @@ class SyncEngine(
                         suspendCancellableCatching {
                             checkAndApplyCloudPatchesLocked(
                                 onProgress = onProgress,
-                                prefetchedManifestJson = mfRes?.getOrNull(),
-                                invalidateOnChange = false
+                                prefetchedManifest = mfRes?.getOrNull(),
+                                invalidateOnChange = false,
+                                attemptedImagePathsOut = attemptedPatchImages
                             )
                         }.onSuccess { res ->
                             patchApplied = res.appliedCount
@@ -1506,20 +1845,35 @@ class SyncEngine(
                     }
                 }
 
+                // Self-heal any missing local portrait files only when cloud/CDN was reachable (avoids offline stall
+                // and skips any paths already attempted by applyPatchJson in this same sync cycle).
+                val healedImages = if (shouldCheckGitHub && patchFailure == null) {
+                    suspendCancellableCatching {
+                        healMissingLocalImagesLocked(database.open(), onProgress, skipCanonicalPaths = attemptedPatchImages)
+                    }.getOrDefault(0)
+                } else 0
+                val healedNote = if (healedImages > 0) "画像${healedImages}枚を補完" else null
+                val cloudWarn = if (patchFailure != null && patchApplied == 0) {
+                    "クラウド接続失敗（取組のみ確認済）"
+                } else null
+
                 if (!shouldCheckSite) {
                     val (localBid, localDay) = getLocalLatestBashoAndDay(database.open())
-                    if (patchApplied == 0 && patchFailure != null) {
+                    if (patchApplied == 0 && healedImages == 0 && patchFailure != null) {
                         throw patchFailure!!
                     }
                     recordSyncCompletedNow()
+                    val msg = listOfNotNull(patchNote, healedNote).joinToString(" ／ ").ifBlank { "最新状態です" }
                     return@suspendCancellableCatching LiveRefreshResult(
                         bashoId = localBid,
                         dayParam = localDay,
                         upsertedCount = 0,
-                        message = patchNote ?: "データはすでに最新状態です",
+                        message = msg,
                         patchAppliedCount = patchApplied,
                         liveChecked = false,
-                        liveChanged = false
+                        liveChanged = false,
+                        healedImagesCount = healedImages,
+                        cloudWarning = cloudWarn
                     )
                 }
 
@@ -1566,10 +1920,12 @@ class SyncEngine(
                     }
                 }
                 if (liveAttempt.isFailure) {
-                    if (patchApplied > 0 || jsaBanzukeUpdatedId != null) {
+                    if (patchApplied > 0 || healedImages > 0 || jsaBanzukeUpdatedId != null) {
                         recordSyncCompletedNow()
                         val (localBid, localDay) = getLocalLatestBashoAndDay(database.open())
-                        val msg = listOfNotNull(jsaBanzukeNote, patchNote).joinToString(" ／ ").ifBlank { "最新データを適用しました" }
+                        val msg = listOfNotNull(jsaBanzukeNote, patchNote, healedNote)
+                            .joinToString(" ／ ")
+                            .ifBlank { "最新データを適用しました" }
                         return@suspendCancellableCatching LiveRefreshResult(
                             bashoId = jsaBanzukeUpdatedId ?: localBid,
                             dayParam = if (jsaBanzukeUpdatedId != null) 0 else localDay,
@@ -1579,7 +1935,9 @@ class SyncEngine(
                             liveChecked = false,
                             liveChanged = false,
                             insertedNewBasho = jsaBanzukeUpdatedId != null,
-                            banzukeUpdatedBashoId = jsaBanzukeUpdatedId
+                            banzukeUpdatedBashoId = jsaBanzukeUpdatedId,
+                            healedImagesCount = healedImages,
+                            cloudWarning = cloudWarn
                         )
                     }
                     throw liveAttempt.exceptionOrNull()!!
@@ -1597,6 +1955,7 @@ class SyncEngine(
                     if (jsaBanzukeNote != null) add(jsaBanzukeNote)
                     if (awardsNote != null) add(awardsNote)
                     if (patchNote != null) add(patchNote)
+                    if (healedNote != null) add(healedNote)
                     if (liveRes.liveChanged || isEmpty()) add(liveRes.message)
                 }.joinToString(" ／ ")
                 liveRes.copy(
@@ -1605,7 +1964,9 @@ class SyncEngine(
                     liveChanged = liveRes.liveChanged || awardsNote != null,
                     insertedNewBasho = liveRes.insertedNewBasho || jsaBanzukeUpdatedId != null,
                     banzukeUpdatedBashoId = jsaBanzukeUpdatedId,
-                    awardsUpdated = awardsNote != null
+                    awardsUpdated = awardsNote != null,
+                    healedImagesCount = healedImages,
+                    cloudWarning = cloudWarn
                 )
             }
         }
@@ -4265,7 +4626,7 @@ class SyncEngine(
         val tmp = File(dest.parentFile, "${dest.name}.part")
         val md = MessageDigest.getInstance("SHA-256")
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-            connectTimeout = if (verifyImage) 10_000 else 20_000
+            connectTimeout = if (verifyImage) 5_000 else 15_000
             readTimeout = readTimeoutMs
             instanceFollowRedirects = true
             setRequestProperty("User-Agent", MOBILE_BROWSER_UA)

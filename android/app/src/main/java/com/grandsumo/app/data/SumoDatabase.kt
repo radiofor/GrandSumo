@@ -539,8 +539,13 @@ class SumoDatabase(private val context: Context) {
         }
     }
 
-    private fun normalizeImageRel(localPath: String): String =
-        localPath.replace('\\', '/').removePrefix("images/").removePrefix("/")
+    private fun normalizeImageRel(localPath: String): String {
+        var rel = localPath.replace('\\', '/').trimStart('/')
+        while (rel.startsWith("images/")) {
+            rel = rel.removePrefix("images/").trimStart('/')
+        }
+        return rel
+    }
 
     fun isImageFileCached(localPath: String?): Boolean {
         if (localPath.isNullOrBlank()) return true

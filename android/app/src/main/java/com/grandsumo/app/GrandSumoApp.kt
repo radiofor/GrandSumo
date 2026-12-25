@@ -42,11 +42,20 @@ data class BootstrapUiState(
     val completed: Boolean = false
 )
 
+enum class SyncFeedbackKind {
+    UPDATED,
+    UP_TO_DATE,
+    WARNING,
+    ERROR
+}
+
 @Immutable
 data class SyncStatusToastData(
     val id: Long,
     val message: String,
-    val isError: Boolean = false,
+    val shortMessage: String = message,
+    val kind: SyncFeedbackKind = SyncFeedbackKind.UPDATED,
+    val isError: Boolean = (kind == SyncFeedbackKind.ERROR),
     val jumpTarget: Pair<String, Int>? = null,
     val jumpBanzukeBashoId: String? = null
 )
@@ -113,6 +122,7 @@ class GrandSumoApp : Application() {
 
     private val syncInFlight = AtomicBoolean(false)
     private val launchSyncTriggered = AtomicBoolean(false)
+    private var toastDismissJob: Job? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -197,7 +207,41 @@ class GrandSumoApp : Application() {
     }
 
     fun dismissStatusToast() {
+        toastDismissJob?.cancel()
+        toastDismissJob = null
         _syncState.update { it.copy(statusToast = null) }
+    }
+
+    private fun scheduleToastAutoDismiss(toastId: Long, kind: SyncFeedbackKind) {
+        toastDismissJob?.cancel()
+        val durationMs = when (kind) {
+            SyncFeedbackKind.UP_TO_DATE -> 2_600L
+            SyncFeedbackKind.UPDATED -> 3_600L
+            SyncFeedbackKind.WARNING, SyncFeedbackKind.ERROR -> 5_200L
+        }
+        toastDismissJob = appScope.launch {
+            delay(durationMs)
+            _syncState.update { st ->
+                if (st.statusToast?.id == toastId) st.copy(statusToast = null) else st
+            }
+        }
+    }
+
+    private fun buildShortSyncLabel(live: LiveRefreshResult, newBanzukeBid: String?): String = when {
+        live.patchAppliedCount > 0 && live.healedImagesCount > 0 ->
+            "更新${live.patchAppliedCount}・画像${live.healedImagesCount}枚"
+        live.patchAppliedCount > 0 && !live.liveChanged ->
+            "パッチ${live.patchAppliedCount}件反映"
+        live.healedImagesCount > 0 && !live.liveChanged ->
+            "画像${live.healedImagesCount}枚補完"
+        !newBanzukeBid.isNullOrBlank() ->
+            "新番付を反映"
+        live.upsertedCount > 0 ->
+            "取組${live.upsertedCount}番更新"
+        live.awardsUpdated ->
+            "優勝・三賞を更新"
+        else ->
+            "最新データを反映"
     }
 
     fun startUnifiedRefresh() {
@@ -299,30 +343,77 @@ class GrandSumoApp : Application() {
                 } else {
                     live.bashoId.takeIf { it.isNotBlank() && live.dayParam > 0 }?.let { it to live.dayParam }
                 }
+                val hasPatches = live.patchAppliedCount > 0
+                val hasHealedImages = live.healedImagesCount > 0
+                val hasBanzukeUpdate = newBanzukeBid != null
                 if (live.changed) {
-                    val hasPatches = live.patchAppliedCount > 0
-                    val hasBanzukeUpdate = newBanzukeBid != null
-                    val needsFullCacheRefresh = hasPatches || hasBanzukeUpdate || live.awardsUpdated || live.rikishiInserted
+                    val needsFullCacheRefresh = hasPatches || hasHealedImages || hasBanzukeUpdate || live.awardsUpdated || live.rikishiInserted
                     if (needsFullCacheRefresh || !interimNotified || live.upsertedCount > 0) {
                         notifyDataUpdated(
-                            alsoClearImages = hasPatches,
+                            alsoClearImages = hasPatches || hasHealedImages,
                             liveTorikumiOnly = !needsFullCacheRefresh,
                             alsoInvalidateBashos = live.insertedNewBasho || hasBanzukeUpdate
                         )
+                    }
+                    val toastId = System.currentTimeMillis()
+                    val kind = if (live.cloudWarning != null && !hasPatches && !hasHealedImages) {
+                        SyncFeedbackKind.WARNING
+                    } else {
+                        SyncFeedbackKind.UPDATED
+                    }
+                    val fullMsg = if (live.cloudWarning != null && !hasPatches) {
+                        "${live.message}（${live.cloudWarning}）"
+                    } else {
+                        live.message
                     }
                     _syncState.update {
                         SyncUiState(
                             progress = SyncProgress(),
                             lastSyncEpochMs = syncedAt,
                             statusToast = SyncStatusToastData(
-                                id = System.currentTimeMillis(),
-                                message = live.message,
+                                id = toastId,
+                                message = fullMsg,
+                                shortMessage = buildShortSyncLabel(live, newBanzukeBid),
+                                kind = kind,
                                 isError = false,
                                 jumpTarget = jump,
                                 jumpBanzukeBashoId = if (jump == null) newBanzukeBid else null
                             )
                         )
                     }
+                    scheduleToastAutoDismiss(toastId, kind)
+                } else if (live.cloudWarning != null && showErrors) {
+                    val toastId = System.currentTimeMillis()
+                    _syncState.update {
+                        SyncUiState(
+                            progress = SyncProgress(),
+                            lastSyncEpochMs = syncedAt,
+                            statusToast = SyncStatusToastData(
+                                id = toastId,
+                                message = live.cloudWarning,
+                                shortMessage = "クラウド接続失敗",
+                                kind = SyncFeedbackKind.WARNING,
+                                isError = false
+                            )
+                        )
+                    }
+                    scheduleToastAutoDismiss(toastId, SyncFeedbackKind.WARNING)
+                } else if (showErrors) {
+                    val toastId = System.currentTimeMillis()
+                    _syncState.update {
+                        SyncUiState(
+                            progress = SyncProgress(),
+                            lastSyncEpochMs = syncedAt,
+                            statusToast = SyncStatusToastData(
+                                id = toastId,
+                                message = "すでに最新状態です",
+                                shortMessage = "最新です",
+                                kind = SyncFeedbackKind.UP_TO_DATE,
+                                isError = false
+                            )
+                        )
+                    }
+                    scheduleToastAutoDismiss(toastId, SyncFeedbackKind.UP_TO_DATE)
                 } else {
                     _syncState.update {
                         it.copy(
@@ -334,16 +425,20 @@ class GrandSumoApp : Application() {
             }.onFailure { err ->
                 if (err is CancellationException) throw err
                 if (showErrors) {
+                    val toastId = System.currentTimeMillis()
                     _syncState.update {
                         it.copy(
                             progress = SyncProgress(),
                             statusToast = SyncStatusToastData(
-                                id = System.currentTimeMillis(),
+                                id = toastId,
                                 message = "更新失敗: ${err.message ?: "通信エラー"}",
+                                shortMessage = "更新失敗・再試行",
+                                kind = SyncFeedbackKind.ERROR,
                                 isError = true
                             )
                         )
                     }
+                    scheduleToastAutoDismiss(toastId, SyncFeedbackKind.ERROR)
                 }
             }
         } finally {

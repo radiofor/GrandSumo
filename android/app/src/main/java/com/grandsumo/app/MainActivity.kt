@@ -736,6 +736,7 @@ class MainActivity : ComponentActivity() {
                                                     app = app,
                                                     db = database,
                                                     onOpenLatestBanzukeTab = { bid -> openBanzukeTab(bid, false) },
+                                                    onOpenLatestTorikumiTab = { bid, day -> openTorikumiTab(bid, day) },
                                                     onOpenRikishi = { push(AppRoute.Rikishi(it)) },
                                                     onOpenRikishiBasho = { rid, bid -> push(AppRoute.RikishiBasho(rid, bid)) },
                                                     onOpenHeyaList = { push(AppRoute.HeyaList) },
@@ -1014,13 +1015,8 @@ private fun SyncFeedbackOverlay(
 ) {
     val syncState by app.syncState.collectAsState()
     val toast = syncState.statusToast
-
-    LaunchedEffect(toast?.id) {
-        if (toast != null) {
-            delay(3200L)
-            app.dismissStatusToast()
-        }
-    }
+    // Home root already renders live progress + feedback cleanly inside its top status bar
+    val onHomeRoot = app.activeNavTab == 0 && app.tabBackStacks[0].size <= 1
 
     Box(
         modifier = Modifier
@@ -1034,14 +1030,20 @@ private fun SyncFeedbackOverlay(
         contentAlignment = Alignment.BottomCenter
     ) {
         AnimatedVisibility(
-            visible = toast != null,
+            visible = toast != null && !onHomeRoot,
             enter = fadeIn(tween(220)) + slideInVertically(tween(240)) { it / 2 },
             exit = fadeOut(tween(220)) + slideOutVertically(tween(220)) { it / 2 }
         ) {
             toast?.let { t ->
-                val bgColor = if (t.isError) SumoColors.Crimson else SumoColors.Indigo
-                val borderColor = if (t.isError) Color.White.copy(alpha = 0.25f) else SumoColors.Gold.copy(alpha = 0.55f)
-                val badgeBg = if (t.isError) Color.White.copy(alpha = 0.22f) else SumoColors.RefreshGreen
+                val isWarn = t.kind == SyncFeedbackKind.WARNING
+                val isErr = t.kind == SyncFeedbackKind.ERROR || t.isError
+                val bgColor = when {
+                    isErr -> SumoColors.Crimson
+                    isWarn -> Color(0xFFB7791F)
+                    else -> SumoColors.Indigo
+                }
+                val borderColor = if (isErr || isWarn) Color.White.copy(alpha = 0.25f) else SumoColors.Gold.copy(alpha = 0.55f)
+                val badgeBg = if (isErr || isWarn) Color.White.copy(alpha = 0.22f) else SumoColors.RefreshGreen
                 Row(
                     modifier = Modifier
                         .shadow(6.dp, RoundedCornerShape(24.dp))
@@ -1052,7 +1054,7 @@ private fun SyncFeedbackOverlay(
                             app.dismissStatusToast()
                             val jump = t.jumpTarget
                             val jumpBz = t.jumpBanzukeBashoId
-                            if (!t.isError) {
+                            if (!isErr) {
                                 when {
                                     jump != null -> onOpenLatestTorikumi(jump.first, jump.second)
                                     jumpBz != null -> onOpenLatestBanzuke(jumpBz)
@@ -1070,7 +1072,7 @@ private fun SyncFeedbackOverlay(
                             .background(badgeBg),
                         contentAlignment = Alignment.Center
                     ) {
-                        if (t.isError) {
+                        if (isErr || isWarn) {
                             Text(
                                 "!",
                                 style = SumoTightTextStyle,

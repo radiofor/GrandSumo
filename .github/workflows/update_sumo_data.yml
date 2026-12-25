@@ -119,6 +119,7 @@ jobs:
           python3 scraper/cloud_update.py $ARGS
 
       - name: Upload updated patches, base DB & manifest to GitHub Release (data-latest)
+        id: upload_release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -139,6 +140,43 @@ jobs:
           MANIFEST_AFTER=$(sha256sum data/release/manifest.json | awk '{print $1}')
           if [ "$UPLOADED_ANY" = "true" ] || [ "$MANIFEST_AFTER" != "${{ steps.download_base.outputs.manifest_before }}" ]; then
             gh release upload data-latest data/release/manifest.json --clobber
+            echo "changed=true" >> "$GITHUB_OUTPUT"
           else
             echo "No changes to patches, base DB, or manifest.json; skipping Release upload."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Mirror manifest.json & incremental patches to CDN branch (media)
+        if: steps.upload_release.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          MEDIA_DIR="/tmp/media_branch"
+          rm -rf "$MEDIA_DIR"
+          git clone --depth 1 --branch media "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" "$MEDIA_DIR"
+          mkdir -p "$MEDIA_DIR/sync/patches"
+          cp data/release/manifest.json "$MEDIA_DIR/sync/manifest.json"
+          shopt -s nullglob
+          for f in data/release/_prior_patches/*.json.gz data/release/patches/*.json.gz; do
+            cp "$f" "$MEDIA_DIR/sync/patches/$(basename "$f")"
+          done
+          # Prune old patch files no longer referenced in manifest.json so media branch stays lightweight
+          python3 -c '
+          import json, pathlib
+          mf = json.loads(pathlib.Path("/tmp/media_branch/sync/manifest.json").read_text("utf-8"))
+          keep = {pathlib.Path(p["file"]).name for p in (mf.get("patches") or []) if p.get("file")}
+          pdir = pathlib.Path("/tmp/media_branch/sync/patches")
+          for p in pdir.glob("*.json.gz"):
+              if p.name not in keep:
+                  p.unlink()
+          '
+          cd "$MEDIA_DIR"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A sync/
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(media): mirror sync manifest & incremental patches"
+            git push origin media
+            curl -fsSL "https://purge.jsdelivr.net/gh/${{ github.repository }}@media/sync/manifest.json" >/dev/null || true
           fi

@@ -1,6 +1,11 @@
 package com.grandsumo.app.ui.screens
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -29,6 +34,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
@@ -43,6 +49,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -51,9 +59,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grandsumo.app.GrandSumoApp
+import com.grandsumo.app.SyncFeedbackKind
 import com.grandsumo.app.data.SumoDatabase
 import com.grandsumo.app.ui.components.AwardMarkBadge
 import com.grandsumo.app.ui.components.BindTabReselectScrollToTop
+import com.grandsumo.app.ui.components.CheckIconGlyph
 import com.grandsumo.app.ui.components.ChevronGlyph
 import com.grandsumo.app.ui.components.SumoTightTextStyle
 import com.grandsumo.app.ui.components.cleanRecordRaw
@@ -86,6 +96,7 @@ fun HomeScreen(
     app: GrandSumoApp,
     db: SumoDatabase,
     onOpenLatestBanzukeTab: (String) -> Unit,
+    onOpenLatestTorikumiTab: (String, Int) -> Unit,
     onOpenRikishi: (Int) -> Unit,
     onOpenRikishiBasho: (Int, String) -> Unit,
     onOpenHeyaList: () -> Unit,
@@ -716,7 +727,11 @@ fun HomeScreen(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
-                    HomeSyncControls(app = app)
+                    HomeSyncControls(
+                        app = app,
+                        onOpenLatestTorikumi = onOpenLatestTorikumiTab,
+                        onOpenLatestBanzuke = onOpenLatestBanzukeTab
+                    )
                 }
                 if (!useTwoPaneDashboard || isCapturing) {
                     bashoDigestCard(false)
@@ -802,12 +817,31 @@ private val HOME_CARD_SHAPE_8 = RoundedCornerShape(8.dp)
 private val HOME_CARD_SHAPE_4 = RoundedCornerShape(4.dp)
 private val HOME_PILL_SHAPE_18 = RoundedCornerShape(18.dp)
 
+private class RefHolder<T>(var value: T)
+
+private enum class HomeSyncBarMode { IDLE, BUSY, FEEDBACK }
+
 @Composable
-private fun HomeSyncControls(app: GrandSumoApp) {
+private fun HomeSyncControls(
+    app: GrandSumoApp,
+    onOpenLatestTorikumi: (String, Int) -> Unit,
+    onOpenLatestBanzuke: (String) -> Unit
+) {
     val layout = LocalSumoWindowLayout.current
+    val isCapturing = LocalIsCapturing.current
     val compactTime = layout.contentWidthDp < 400.dp
     val syncState by app.syncState.collectAsState()
-    val busy = syncState.progress.busy
+    val progress = syncState.progress
+    val toast = syncState.statusToast
+    val lastBusyProgress = remember { RefHolder(progress) }
+    if (progress.busy) lastBusyProgress.value = progress
+    val lastFeedbackToast = remember { RefHolder(toast) }
+    if (toast != null) lastFeedbackToast.value = toast
+    val mode = when {
+        !isCapturing && progress.busy -> HomeSyncBarMode.BUSY
+        !isCapturing && toast != null -> HomeSyncBarMode.FEEDBACK
+        else -> HomeSyncBarMode.IDLE
+    }
     val lastSyncLabel = remember(syncState.lastSyncEpochMs, compactTime) {
         if (syncState.lastSyncEpochMs > 0L) {
             runCatching {
@@ -818,62 +852,200 @@ private fun HomeSyncControls(app: GrandSumoApp) {
             }.getOrNull()
         } else null
     }
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(7.dp)
-    ) {
-        if (!lastSyncLabel.isNullOrBlank() && !(busy && compactTime)) {
-            Text(
-                text = lastSyncLabel,
-                style = SumoTightTextStyle,
-                color = Color.White.copy(alpha = 0.78f),
-                fontSize = 10.sp,
-                lineHeight = 12.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                softWrap = false,
-                modifier = Modifier.widthIn(max = if (compactTime) 96.dp else 132.dp)
-            )
-        }
-        Row(
-            modifier = Modifier
-                .heightIn(min = 28.dp)
-                .clip(HOME_PILL_SHAPE_18)
-                .background(if (busy) Color.White.copy(alpha = 0.16f) else SumoColors.RefreshGreen)
-                .border(0.8.dp, Color.White.copy(alpha = 0.25f), HOME_PILL_SHAPE_18)
-                .clickable(enabled = !busy) { app.startUnifiedRefresh() }
-                .padding(horizontal = 11.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
-        ) {
-            if (busy) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(12.dp),
-                    strokeWidth = 1.6.dp,
-                    color = SumoColors.Gold
+
+    AnimatedContent(
+        targetState = mode,
+        transitionSpec = {
+            fadeIn(tween(160)) togetherWith fadeOut(tween(140))
+        },
+        contentAlignment = Alignment.CenterEnd,
+        label = "homeSyncControls"
+    ) { curMode ->
+        when (curMode) {
+            HomeSyncBarMode.BUSY -> {
+                val activeProg = if (progress.busy) progress else lastBusyProgress.value
+                val frac = activeProg.fraction?.coerceIn(0f, 1f)
+                val animatedFrac by animateFloatAsState(
+                    targetValue = frac ?: 0f,
+                    animationSpec = tween(180),
+                    label = "syncPillProgress"
                 )
-                Text(
-                    "更新中...",
-                    style = SumoTightTextStyle,
-                    color = Color.White,
-                    fontSize = 11.5.sp,
-                    lineHeight = 12.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    softWrap = false
-                )
-            } else {
-                Text(
-                    "最新取得",
-                    style = SumoTightTextStyle,
-                    color = Color.White,
-                    fontSize = 11.5.sp,
-                    lineHeight = 12.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    softWrap = false
-                )
+                val labelText = activeProg.message
+                    .removeSuffix("...")
+                    .ifBlank { "確認中" }
+                Row(
+                    modifier = Modifier
+                        .height(28.dp)
+                        .clip(HOME_PILL_SHAPE_18)
+                        .background(Color.White.copy(alpha = 0.14f))
+                        .drawBehind {
+                            if (frac != null && animatedFrac > 0.005f) {
+                                drawRect(
+                                    color = SumoColors.RefreshGreen.copy(alpha = 0.55f),
+                                    size = Size(size.width * animatedFrac, size.height)
+                                )
+                            }
+                        }
+                        .border(0.8.dp, Color.White.copy(alpha = 0.28f), HOME_PILL_SHAPE_18)
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    if (frac != null) {
+                        CircularProgressIndicator(
+                            progress = { animatedFrac },
+                            modifier = Modifier.size(12.dp),
+                            strokeWidth = 1.8.dp,
+                            color = SumoColors.Gold,
+                            trackColor = Color.White.copy(alpha = 0.22f)
+                        )
+                    } else {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(12.dp),
+                            strokeWidth = 1.7.dp,
+                            color = SumoColors.Gold
+                        )
+                    }
+                    Text(
+                        text = labelText,
+                        style = SumoTightTextStyle,
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        lineHeight = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        softWrap = false,
+                        modifier = Modifier.widthIn(max = if (compactTime) 114.dp else 188.dp)
+                    )
+                    if (frac != null) {
+                        Text(
+                            text = "${(animatedFrac * 100f).toInt()}%",
+                            style = SumoTightTextStyle,
+                            color = SumoColors.Gold,
+                            fontSize = 10.sp,
+                            lineHeight = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
+
+            HomeSyncBarMode.FEEDBACK -> {
+                val t = toast ?: lastFeedbackToast.value
+                if (t != null) {
+                    val isWarnOrErr = t.kind == SyncFeedbackKind.WARNING || t.kind == SyncFeedbackKind.ERROR
+                    val bgColor = when (t.kind) {
+                        SyncFeedbackKind.UPDATED -> SumoColors.RefreshGreen
+                        SyncFeedbackKind.UP_TO_DATE -> Color(0xFF235C42)
+                        SyncFeedbackKind.WARNING -> Color(0xFFB7791F)
+                        SyncFeedbackKind.ERROR -> SumoColors.Crimson
+                    }
+                    val borderColor = when (t.kind) {
+                        SyncFeedbackKind.UPDATED -> SumoColors.Gold.copy(alpha = 0.55f)
+                        SyncFeedbackKind.UP_TO_DATE -> Color.White.copy(alpha = 0.28f)
+                        SyncFeedbackKind.WARNING, SyncFeedbackKind.ERROR -> Color.White.copy(alpha = 0.32f)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .height(28.dp)
+                            .clip(HOME_PILL_SHAPE_18)
+                            .background(bgColor)
+                            .border(0.8.dp, borderColor, HOME_PILL_SHAPE_18)
+                            .clickable {
+                                app.dismissStatusToast()
+                                val jump = t.jumpTarget
+                                val jumpBz = t.jumpBanzukeBashoId
+                                when {
+                                    jump != null -> onOpenLatestTorikumi(jump.first, jump.second)
+                                    jumpBz != null -> onOpenLatestBanzuke(jumpBz)
+                                    isWarnOrErr -> app.startUnifiedRefresh()
+                                }
+                            }
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(14.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.22f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (isWarnOrErr) {
+                                Text(
+                                    "!",
+                                    style = SumoTightTextStyle,
+                                    color = Color.White,
+                                    fontSize = 9.5.sp,
+                                    lineHeight = 9.5.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            } else {
+                                CheckIconGlyph(color = Color.White, size = 8.5.dp)
+                            }
+                        }
+                        Text(
+                            text = t.shortMessage,
+                            style = SumoTightTextStyle,
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            lineHeight = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            softWrap = false,
+                            modifier = Modifier.widthIn(max = if (compactTime) 152.dp else 210.dp)
+                        )
+                    }
+                }
+            }
+
+            HomeSyncBarMode.IDLE -> {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    if (!lastSyncLabel.isNullOrBlank()) {
+                        Text(
+                            text = lastSyncLabel,
+                            style = SumoTightTextStyle,
+                            color = Color.White.copy(alpha = 0.78f),
+                            fontSize = 10.sp,
+                            lineHeight = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            softWrap = false,
+                            modifier = Modifier.widthIn(max = if (compactTime) 96.dp else 132.dp)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .height(28.dp)
+                            .clip(HOME_PILL_SHAPE_18)
+                            .background(SumoColors.RefreshGreen)
+                            .border(0.8.dp, Color.White.copy(alpha = 0.25f), HOME_PILL_SHAPE_18)
+                            .clickable { app.startUnifiedRefresh() }
+                            .padding(horizontal = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Text(
+                            "最新取得",
+                            style = SumoTightTextStyle,
+                            color = Color.White,
+                            fontSize = 11.5.sp,
+                            lineHeight = 12.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
             }
         }
     }
