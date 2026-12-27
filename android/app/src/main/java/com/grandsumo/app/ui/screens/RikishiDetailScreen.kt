@@ -3206,7 +3206,6 @@ private fun KimariteStatBarRow(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ProfileActionChipRow(label: String, chips: List<ProfileActionChip>) {
     Row(
@@ -3229,9 +3228,8 @@ private fun ProfileActionChipRow(label: String, chips: List<ProfileActionChip>) 
             color = SumoColors.MutedText,
             modifier = Modifier.width(96.dp)
         )
-        FlowRow(
+        Column(
             modifier = Modifier.weight(1f),
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             chips.forEach { chip ->
@@ -3258,28 +3256,29 @@ private fun ProfileActionChipRow(label: String, chips: List<ProfileActionChip>) 
                 }
                 Row(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(5.dp))
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(6.dp))
                         .background(bg)
-                        .border(0.6.dp, borderCol, RoundedCornerShape(5.dp))
+                        .border(0.6.dp, borderCol, RoundedCornerShape(6.dp))
                         .let { m -> if (chip.onClick != null) m.clickable(onClick = chip.onClick) else m }
-                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                        .padding(horizontal = 9.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
                         text = chip.label,
                         style = SumoTightTextStyle,
                         fontSize = 11.5.sp,
-                        lineHeight = 13.5.sp,
+                        lineHeight = 14.sp,
                         fontWeight = FontWeight.Bold,
                         color = fg,
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
+                        modifier = Modifier.weight(1f)
                     )
                     if (chip.onClick != null) {
-                        ChevronGlyph(isLeft = false, color = fg.copy(alpha = 0.7f), size = 8.dp)
+                        ChevronGlyph(isLeft = false, color = fg.copy(alpha = 0.72f), size = 8.5.dp)
                     }
                 }
             }

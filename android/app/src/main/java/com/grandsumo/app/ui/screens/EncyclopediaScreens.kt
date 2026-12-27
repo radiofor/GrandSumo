@@ -2441,11 +2441,17 @@ fun RecordsScreen(
                 BindTabReselectScrollToTop(pageListState)
                 val modeTitle = modes.firstOrNull { it.first == activeMode }?.second ?: "記録"
                 val modeTrailingNote = when (activeMode) {
+                    "makuuchi" -> "幕内通算白星数"
+                    "career" -> "全階級通算白星数"
                     "makuuchi_win_rate" -> "幕内200番以上対象"
-                    "makuuchi_bouts" -> "幕内出場回数・場所数"
-                    "career_bouts" -> "通算出場回数・場所数"
-                    "consecutive_bouts" -> "通算最多連続出場（休場なし）"
-                    else -> null
+                    "yusho" -> "幕内最高優勝回数"
+                    "jun_yusho" -> "同点・次点合計"
+                    "sansho" -> "殊勲・敢闘・技能合計"
+                    "kinboshi" -> "平幕の横綱撃破数"
+                    "makuuchi_bouts", "makuuchi_basho" -> "幕内出場回数・場所数"
+                    "career_bouts", "career_basho" -> "通算出場回数・場所数"
+                    "consecutive_bouts" -> "通算最多連続出場・休場なし"
+                    else -> "歴代上位100名"
                 }
                 val recCaptureTarget = rememberLazyCaptureTarget(
                     listState = pageListState,
@@ -2457,7 +2463,7 @@ fun RecordsScreen(
                     countUnit = "名",
                     countPresets = LongCaptureController.RANKING_COUNT_PRESETS,
                     defaultCount = 30,
-                    headerItemCount = if (modeTrailingNote != null) 1 else 0,
+                    headerItemCount = 1,
                     itemsPerRow = recCols
                 )
                 val rankedRows = remember(snapList, activeMode, recCols) {
@@ -2485,10 +2491,8 @@ fun RecordsScreen(
                 }
                 Box(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
                 LazyColumn(state = pageListState, modifier = Modifier.fillMaxSize().captureViewport(recCaptureTarget), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (modeTrailingNote != null) {
-                        item(key = "rec_banner_$activeMode", contentType = "rec_banner") {
-                            SectionBanner("${modeTitle}ランキング", modeTrailingNote)
-                        }
+                    item(key = "rec_banner_$activeMode", contentType = "rec_banner") {
+                        SectionBanner("${modeTitle}ランキング", modeTrailingNote)
                     }
                     if (rankedRows.isEmpty()) {
                         item(key = "rec_empty_$activeMode") {
