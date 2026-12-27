@@ -2143,6 +2143,17 @@ def _recompute_banzuke_and_rikishi_aggregates(conn: sqlite3.Connection, basho_id
     if not rids:
         return rids
 
+    # Ensure metric columns exist even when running against older base DB snapshots
+    _rikishi_cols = {r[1] for r in conn.execute("PRAGMA table_info(rikishi)")}
+    for _cname, _ctype in (
+        ("career_win_rate", "REAL"),
+        ("makuuchi_win_rate", "REAL"),
+        ("max_consecutive_bouts", "INTEGER"),
+        ("max_makuuchi_consecutive_bouts", "INTEGER"),
+    ):
+        if _cname not in _rikishi_cols:
+            conn.execute(f"ALTER TABLE rikishi ADD COLUMN {_cname} {_ctype}")
+
     rid_list = sorted(rids)
     for start in range(0, len(rid_list), 400):
         sub = rid_list[start:start + 400]
@@ -2171,20 +2182,107 @@ def _recompute_banzuke_and_rikishi_aggregates(conn: sqlite3.Connection, basho_id
             rid, cw, cl, ca, cb, mw, ml, ma, mb, jun_y = [int(row[i] or 0) for i in range(10)]
             c_raw = f"{cw}勝{cl}敗{f'{ca}休' if ca > 0 else ''}({cb}場所)"
             m_raw = f"{mw}勝{ml}敗{f'{ma}休' if ma > 0 else ''}({mb}場所)"
+            c_wr = round(100.0 * cw / (cw + cl), 2) if (cw + cl) > 0 else None
+            m_wr = round(100.0 * mw / (mw + ml), 2) if (mw + ml) > 0 else None
             conn.execute(
                 """
                 UPDATE rikishi SET
                     career_wins = ?, career_losses = ?, career_absences = ?, career_basho_count = ?,
                     career_record_raw = ?,
+                    career_win_rate = ?,
                     makuuchi_wins = CASE WHEN ? > 0 THEN ? ELSE makuuchi_wins END,
                     makuuchi_losses = CASE WHEN ? > 0 THEN ? ELSE makuuchi_losses END,
                     makuuchi_absences = CASE WHEN ? > 0 THEN ? ELSE makuuchi_absences END,
                     makuuchi_basho_count = CASE WHEN ? > 0 THEN ? ELSE makuuchi_basho_count END,
                     makuuchi_record_raw = CASE WHEN ? > 0 THEN ? ELSE makuuchi_record_raw END,
+                    makuuchi_win_rate = CASE WHEN ? > 0 THEN ? ELSE makuuchi_win_rate END,
                     jun_yusho_makuuchi = ?
                 WHERE id = ? AND (debut_basho IS NULL OR debut_basho >= '195801')
                 """,
-                (cw, cl, ca, cb, c_raw, mb, mw, mb, ml, mb, ma, mb, mb, mb, m_raw, jun_y, rid),
+                (cw, cl, ca, cb, c_raw, c_wr, mb, mw, mb, ml, mb, ma, mb, mb, mb, m_raw, mb, m_wr, jun_y, rid),
+            )
+        # Recompute official JSA consecutive bout streaks for affected wrestlers
+        _covid_exempt = {
+            (6, "202207"), (1782, "202207"), (2256, "202207"), (2497, "202207"),
+            (2098, "202101"), (381, "202009"), (381, "202207"), (405, "202103"),
+            (405, "202205"), (575, "202107"), (1335, "202103"), (1365, "202103"),
+            (1665, "202103"), (1665, "202105"),
+        }
+        _fought_chars = set("○●□★☆△◇")
+        _brows = conn.execute(
+            f"""
+            SELECT rikishi_id, basho_id, division_code,
+                   COALESCE(wins, 0), COALESCE(losses, 0), COALESCE(absences, 0), hoshi_str
+            FROM banzuke
+            WHERE rikishi_id IN ({ph}) AND division_code IN (1, 2, 3, 4, 5, 6, 8)
+            ORDER BY rikishi_id, basho_id
+            """,
+            sub,
+        ).fetchall()
+        _cur_rid = None
+        _cur_all = _best_all = _cur_maku = _best_maku = 0
+        _upd_streaks = []
+        for _rid, _bid, _div, _w, _l, _ab, _hoshi in _brows:
+            if _rid != _cur_rid:
+                if _cur_rid is not None:
+                    _upd_streaks.append((_best_all or None, _best_maku or None, _cur_rid))
+                _cur_rid = _rid
+                _cur_all = _best_all = _cur_maku = _best_maku = 0
+            if _div == 8:
+                _cur_all = _cur_maku = 0
+                continue
+            if _w == 0 and _l == 0 and _ab == 0:
+                continue
+            _is_cov = (_rid, _bid) in _covid_exempt
+            _fp = _hoshi.count("■") if _hoshi else 0
+            _fought = max(0, _w + _l - _fp)
+            if _is_cov or (_ab == 0 and _fp == 0):
+                _cur_all += _fought
+                if _cur_all > _best_all:
+                    _best_all = _cur_all
+            elif _hoshi:
+                if _div <= 2:
+                    for _ch in _hoshi:
+                        if _ch in _fought_chars:
+                            _cur_all += 1
+                            if _cur_all > _best_all:
+                                _best_all = _cur_all
+                        elif _ch in ("■", "休"):
+                            _cur_all = 0
+                elif _fp > 0:
+                    for _ch in _hoshi.split("■", 1)[0]:
+                        if _ch in _fought_chars:
+                            _cur_all += 1
+                            if _cur_all > _best_all:
+                                _best_all = _cur_all
+                    _cur_all = 0
+                else:
+                    _cur_all = 0
+            else:
+                _cur_all = 0
+            if _div == 1:
+                if _is_cov or (_ab == 0 and _fp == 0):
+                    _cur_maku += _fought
+                    if _cur_maku > _best_maku:
+                        _best_maku = _cur_maku
+                elif _hoshi:
+                    for _ch in _hoshi:
+                        if _ch in _fought_chars:
+                            _cur_maku += 1
+                            if _cur_maku > _best_maku:
+                                _best_maku = _cur_maku
+                        elif _ch in ("■", "休"):
+                            _cur_maku = 0
+                else:
+                    _cur_maku = 0
+            else:
+                _cur_maku = 0
+        if _cur_rid is not None:
+            _upd_streaks.append((_best_all or None, _best_maku or None, _cur_rid))
+        if _upd_streaks:
+            conn.executemany(
+                "UPDATE rikishi SET max_consecutive_bouts = ?, max_makuuchi_consecutive_bouts = ? WHERE id = ?",
+                _upd_streaks,
             )
         conn.execute(
             f"""

@@ -770,8 +770,82 @@ class SumoDatabase(private val context: Context) {
         repairKnownMismergedRikishiIfNeeded(opened)
         repairKaimeiAndDerivedFieldsV7IfNeeded(opened)
         repairDirtyAwardMarksV8IfNeeded(opened)
+        ensureWinRateAndStreakColumnsV9IfNeeded(opened)
         db = opened
         return opened
+    }
+
+    /**
+     * One-time idempotent schema + metric backfill (v9):
+     * Ensures `career_win_rate`, `makuuchi_win_rate`, `max_consecutive_bouts`, and
+     * `max_makuuchi_consecutive_bouts` exist on `rikishi` for older local DBs and populates them.
+     * Fresh DBs already have these columns populated and finish in <2ms.
+     */
+    private fun ensureWinRateAndStreakColumnsV9IfNeeded(d: SQLiteDatabase) {
+        val cols = HashSet<String>(72)
+        runCatching {
+            d.rawQuery("PRAGMA table_info(rikishi)", null).use { c ->
+                while (c.moveToNext()) cols.add(c.getString(1))
+            }
+        }
+        if (cols.isEmpty()) return
+
+        var addedColumn = false
+        val requiredCols = listOf(
+            "career_win_rate" to "REAL",
+            "makuuchi_win_rate" to "REAL",
+            "max_consecutive_bouts" to "INTEGER",
+            "max_makuuchi_consecutive_bouts" to "INTEGER"
+        )
+        for ((name, sqlType) in requiredCols) {
+            if (name !in cols) {
+                runCatching {
+                    d.execSQL("ALTER TABLE rikishi ADD COLUMN $name $sqlType")
+                    addedColumn = true
+                }
+            }
+        }
+
+        val alreadyStamped = runCatching {
+            d.rawQuery("SELECT value FROM scrape_meta WHERE key = 'client_db_metrics_v9'", null).use { c ->
+                c.moveToFirst() && c.getString(0) == "done"
+            }
+        }.getOrDefault(false)
+        if (alreadyStamped && !addedColumn) return
+
+        val needsBackfill = addedColumn || runCatching {
+            d.rawQuery("SELECT 1 FROM rikishi WHERE max_consecutive_bouts IS NOT NULL LIMIT 1", null).use { c ->
+                !c.moveToFirst()
+            }
+        }.getOrDefault(true)
+
+        d.beginTransaction()
+        try {
+            if (needsBackfill) {
+                d.execSQL(
+                    """
+                    UPDATE rikishi
+                    SET career_win_rate = CASE
+                            WHEN COALESCE(career_wins, 0) + COALESCE(career_losses, 0) > 0
+                            THEN ROUND(100.0 * COALESCE(career_wins, 0) / (COALESCE(career_wins, 0) + COALESCE(career_losses, 0)), 2)
+                            ELSE NULL
+                        END,
+                        makuuchi_win_rate = CASE
+                            WHEN COALESCE(makuuchi_wins, 0) + COALESCE(makuuchi_losses, 0) > 0
+                            THEN ROUND(100.0 * COALESCE(makuuchi_wins, 0) / (COALESCE(makuuchi_wins, 0) + COALESCE(makuuchi_losses, 0)), 2)
+                            ELSE NULL
+                        END
+                    """.trimIndent()
+                )
+                recomputeConsecutiveStreaksForRikishiIds(d, null)
+            }
+            d.execSQL(
+                "INSERT OR REPLACE INTO scrape_meta (key, value, updated_at) VALUES ('client_db_metrics_v9', 'done', datetime('now'))"
+            )
+            d.setTransactionSuccessful()
+        } finally {
+            d.endTransaction()
+        }
     }
 
     /**
@@ -3167,7 +3241,8 @@ class SumoDatabase(private val context: Context) {
                    makuuchi_record_raw, makuuchi_wins, makuuchi_losses, makuuchi_absences, makuuchi_basho_count,
                    yusho_makuuchi, yusho_juryo, yusho_makushita, yusho_sandanme, yusho_jonidan, yusho_jonokuchi,
                    jun_yusho_makuuchi, shukun_count, kanto_count, gino_count, kinboshi_count,
-                   sumodb_career_breakdown_json, sumodb_extra_fields_json
+                   sumodb_career_breakdown_json, sumodb_extra_fields_json,
+                   career_win_rate, makuuchi_win_rate, max_consecutive_bouts, max_makuuchi_consecutive_bouts
             FROM rikishi WHERE id = ?
             """,
             arrayOf(rikishiId.toString())
@@ -3241,7 +3316,11 @@ class SumoDatabase(private val context: Context) {
                 ginoCount = iv(60),
                 kinboshiCount = iv(61),
                 sumodbCareerBreakdownJson = s(62),
-                sumodbExtraFieldsJson = s(63)
+                sumodbExtraFieldsJson = s(63),
+                careerWinRate = dv(64) ?: computeWinRatePct(iv(42), iv(43)),
+                makuuchiWinRate = dv(65) ?: computeWinRatePct(iv(47), iv(48)),
+                maxConsecutiveBouts = iv(66),
+                maxMakuuchiConsecutiveBouts = iv(67)
             ).also {
                 if (cacheGeneration.get() == gen) synchronized(lruLock) { rikishiProfileCache[rikishiId] = it }
             }
@@ -3846,7 +3925,13 @@ class SumoDatabase(private val context: Context) {
         val kantoCount: Int,
         val ginoCount: Int,
         val kinboshiCount: Int?,
-        val junYushoMakuuchi: Int?
+        val junYushoMakuuchi: Int?,
+        val careerLosses: Int?,
+        val makuuchiLosses: Int?,
+        val careerWinRate: Double?,
+        val makuuchiWinRate: Double?,
+        val maxConsecutiveBouts: Int?,
+        val maxMakuuchiConsecutiveBouts: Int?
     ) {
         fun toRankTierEntry(): RikishiRankTierEntry = RikishiRankTierEntry(
             summary = summary,
@@ -3860,7 +3945,13 @@ class SumoDatabase(private val context: Context) {
             kantoCount = kantoCount,
             ginoCount = ginoCount,
             kinboshiCount = kinboshiCount,
-            junYushoMakuuchi = junYushoMakuuchi
+            junYushoMakuuchi = junYushoMakuuchi,
+            careerLosses = careerLosses,
+            makuuchiLosses = makuuchiLosses,
+            careerWinRate = careerWinRate,
+            makuuchiWinRate = makuuchiWinRate,
+            maxConsecutiveBouts = maxConsecutiveBouts,
+            maxMakuuchiConsecutiveBouts = maxMakuuchiConsecutiveBouts
         )
     }
 
@@ -3921,6 +4012,174 @@ class SumoDatabase(private val context: Context) {
 
     companion object {
         const val REQUIRED_DB_SCHEMA_VERSION = 1
+
+        private val COVID_CONTINUING_ABSENCES: Set<Pair<Int, String>> = setOf(
+            6 to "202207",     // 玉鷲 一朗 (JSA COVID quarantine non-breaking ruling)
+            1782 to "202207",  // 錦木 徹也
+            2256 to "202207",  // 大栄翔 勇人
+            2497 to "202207",  // 御嶽海 久司
+            2098 to "202101",  // 千代翔馬 富士雄
+            381 to "202009",   // 芳東 洋
+            381 to "202207",
+            405 to "202103",   // 天一 俊哉
+            405 to "202205",
+            575 to "202107",   // 剛力山 太郎
+            1335 to "202103",  // 北はり磨 聖也
+            1365 to "202103",  // 鳰の湖 真二
+            1665 to "202103",  // 勢 翔太
+            1665 to "202105"
+        )
+
+        internal fun computeWinRatePct(wins: Int?, losses: Int?): Double? {
+            val w = wins ?: return null
+            val l = losses ?: return null
+            val total = w + l
+            if (total <= 0) return null
+            return kotlin.math.round((100.0 * w / total) * 100.0) / 100.0
+        }
+
+        /**
+         * Computes official JSA consecutive bout appearances (all ranked divisions 1..6 and Makuuchi-only)
+         * from `banzuke` and persists them on `rikishi`. Pass `rikishiIds = null` to backfill all wrestlers.
+         */
+        internal fun recomputeConsecutiveStreaksForRikishiIds(
+            d: SQLiteDatabase,
+            rikishiIds: List<Int>?
+        ) {
+            val updStmt = d.compileStatement(
+                "UPDATE rikishi SET max_consecutive_bouts = ?, max_makuuchi_consecutive_bouts = ? WHERE id = ?"
+            )
+            try {
+                fun processCursor(c: Cursor) {
+                    var curRid = -1
+                    var curAll = 0
+                    var bestAll = 0
+                    var curMaku = 0
+                    var bestMaku = 0
+                    fun flush() {
+                        if (curRid <= 0) return
+                        updStmt.clearBindings()
+                        if (bestAll > 0) updStmt.bindLong(1, bestAll.toLong()) else updStmt.bindNull(1)
+                        if (bestMaku > 0) updStmt.bindLong(2, bestMaku.toLong()) else updStmt.bindNull(2)
+                        updStmt.bindLong(3, curRid.toLong())
+                        updStmt.executeUpdateDelete()
+                    }
+                    while (c.moveToNext()) {
+                        val rid = c.getInt(0)
+                        if (rid != curRid) {
+                            flush()
+                            curRid = rid
+                            curAll = 0
+                            bestAll = 0
+                            curMaku = 0
+                            bestMaku = 0
+                        }
+                        val bid = c.getString(1) ?: ""
+                        val div = c.getInt(2)
+                        if (div == 8) {
+                            curAll = 0
+                            curMaku = 0
+                            continue
+                        }
+                        val w = c.getInt(3)
+                        val l = c.getInt(4)
+                        val ab = c.getInt(5)
+                        if (w == 0 && l == 0 && ab == 0) continue
+                        val hoshi = if (c.isNull(6)) null else c.getString(6)
+                        val isCovid = (rid to bid) in COVID_CONTINUING_ABSENCES
+                        var fpCnt = 0
+                        if (hoshi != null) {
+                            for (ch in hoshi) if (ch == '■') fpCnt++
+                        }
+                        val hasFp = fpCnt > 0
+                        val fought = (w + l - fpCnt).coerceAtLeast(0)
+
+                        if (isCovid || (ab == 0 && !hasFp)) {
+                            curAll += fought
+                            if (curAll > bestAll) bestAll = curAll
+                        } else if (hoshi != null) {
+                            if (div <= 2) {
+                                for (ch in hoshi) {
+                                    when (ch) {
+                                        '○', '●', '□', '★', '☆', '△', '◇' -> {
+                                            curAll++
+                                            if (curAll > bestAll) bestAll = curAll
+                                        }
+                                        '■', '休' -> curAll = 0
+                                    }
+                                }
+                            } else if (hasFp) {
+                                for (ch in hoshi) {
+                                    if (ch == '■') break
+                                    if (ch == '○' || ch == '●' || ch == '□' || ch == '★' || ch == '☆' || ch == '△' || ch == '◇') {
+                                        curAll++
+                                        if (curAll > bestAll) bestAll = curAll
+                                    }
+                                }
+                                curAll = 0
+                            } else {
+                                curAll = 0
+                            }
+                        } else {
+                            curAll = 0
+                        }
+
+                        if (div == 1) {
+                            if (isCovid || (ab == 0 && !hasFp)) {
+                                curMaku += fought
+                                if (curMaku > bestMaku) bestMaku = curMaku
+                            } else if (hoshi != null) {
+                                for (ch in hoshi) {
+                                    when (ch) {
+                                        '○', '●', '□', '★', '☆', '△', '◇' -> {
+                                            curMaku++
+                                            if (curMaku > bestMaku) bestMaku = curMaku
+                                        }
+                                        '■', '休' -> curMaku = 0
+                                    }
+                                }
+                            } else {
+                                curMaku = 0
+                            }
+                        } else {
+                            curMaku = 0
+                        }
+                    }
+                    flush()
+                }
+
+                if (rikishiIds == null) {
+                    d.rawQuery(
+                        """
+                        SELECT rikishi_id, basho_id, division_code,
+                               COALESCE(wins, 0), COALESCE(losses, 0), COALESCE(absences, 0), hoshi_str
+                        FROM banzuke
+                        WHERE division_code IN (1, 2, 3, 4, 5, 6, 8)
+                        ORDER BY rikishi_id, basho_id
+                        """.trimIndent(),
+                        null
+                    ).use { processCursor(it) }
+                } else {
+                    for (start in rikishiIds.indices step 400) {
+                        val sub = rikishiIds.subList(start, (start + 400).coerceAtMost(rikishiIds.size))
+                        val ph = sub.joinToString(",") { "?" }
+                        val args = sub.map { it.toString() }.toTypedArray()
+                        d.rawQuery(
+                            """
+                            SELECT rikishi_id, basho_id, division_code,
+                                   COALESCE(wins, 0), COALESCE(losses, 0), COALESCE(absences, 0), hoshi_str
+                            FROM banzuke
+                            WHERE rikishi_id IN ($ph) AND division_code IN (1, 2, 3, 4, 5, 6, 8)
+                            ORDER BY rikishi_id, basho_id
+                            """.trimIndent(),
+                            args
+                        ).use { processCursor(it) }
+                    }
+                }
+            } finally {
+                updStmt.close()
+            }
+        }
 
         /**
          * Accurately overlays Kinboshi '★' onto the matching 1-based day index in a hoshi string,
@@ -4541,7 +4800,9 @@ class SumoDatabase(private val context: Context) {
                     makuuchi_absences = CASE WHEN ? > 0 THEN ? ELSE makuuchi_absences END,
                     makuuchi_basho_count = CASE WHEN ? > 0 THEN ? ELSE makuuchi_basho_count END,
                     makuuchi_record_raw = CASE WHEN ? > 0 THEN ? ELSE makuuchi_record_raw END,
-                    jun_yusho_makuuchi = ?
+                    jun_yusho_makuuchi = ?,
+                    career_win_rate = CASE WHEN (? + ?) > 0 THEN ROUND(100.0 * ? / (? + ?), 2) ELSE NULL END,
+                    makuuchi_win_rate = CASE WHEN ? > 0 THEN (CASE WHEN (? + ?) > 0 THEN ROUND(100.0 * ? / (? + ?), 2) ELSE NULL END) ELSE makuuchi_win_rate END
                 WHERE id = ? AND (debut_basho IS NULL OR debut_basho >= '195801')
                 """.trimIndent()
             )
@@ -4613,10 +4874,22 @@ class SumoDatabase(private val context: Context) {
                                 stmt.bindLong(14, mb.toLong())
                                 stmt.bindString(15, mRaw)
                                 stmt.bindLong(16, junY.toLong())
-                                stmt.bindLong(17, rid.toLong())
+                                stmt.bindLong(17, cw.toLong())
+                                stmt.bindLong(18, cl.toLong())
+                                stmt.bindLong(19, cw.toLong())
+                                stmt.bindLong(20, cw.toLong())
+                                stmt.bindLong(21, cl.toLong())
+                                stmt.bindLong(22, mb.toLong())
+                                stmt.bindLong(23, mw.toLong())
+                                stmt.bindLong(24, ml.toLong())
+                                stmt.bindLong(25, mw.toLong())
+                                stmt.bindLong(26, mw.toLong())
+                                stmt.bindLong(27, ml.toLong())
+                                stmt.bindLong(28, rid.toLong())
                                 stmt.executeUpdateDelete()
                             }
                         }
+                        recomputeConsecutiveStreaksForRikishiIds(d, careerSub)
                     }
 
                     // Sync yusho_* and sansho counts from all_time_yusho / all_time_sansho
@@ -5660,7 +5933,9 @@ class SumoDatabase(private val context: Context) {
                        thumb_local_path, photo_local_path, sumodb_photo_local_path,
                        career_wins, makuuchi_wins, yusho_makuuchi,
                        debut_basho, intai_basho, career_basho_count, makuuchi_basho_count,
-                       shukun_count, kanto_count, gino_count, kinboshi_count, jun_yusho_makuuchi
+                       shukun_count, kanto_count, gino_count, kinboshi_count, jun_yusho_makuuchi,
+                       career_losses, makuuchi_losses, career_win_rate, makuuchi_win_rate,
+                       max_consecutive_bouts, max_makuuchi_consecutive_bouts
                 FROM rikishi
                 WHERE shikona IS NOT NULL AND shikona NOT LIKE '-%'
                 """,
@@ -5701,6 +5976,12 @@ class SumoDatabase(private val context: Context) {
                     val gino = if (c.isNull(31)) 0 else c.getInt(31)
                     val kinboshiCount = if (c.isNull(32)) null else c.getInt(32)
                     val junYushoMakuuchi = if (c.isNull(33)) null else c.getInt(33)
+                    val careerLosses = if (c.isNull(34)) null else c.getInt(34)
+                    val makuuchiLosses = if (c.isNull(35)) null else c.getInt(35)
+                    val careerWinRate = if (c.isNull(36)) computeWinRatePct(careerWins, careerLosses) else c.getDouble(36)
+                    val makuuchiWinRate = if (c.isNull(37)) computeWinRatePct(makuuchiWins, makuuchiLosses) else c.getDouble(37)
+                    val maxConsecutiveBouts = if (c.isNull(38)) null else c.getInt(38)
+                    val maxMakuuchiConsecutiveBouts = if (c.isNull(39)) null else c.getInt(39)
 
                     val isActive = !isRetired && !currentRank.isNullOrBlank()
                     val heyaTrim = heyaName?.trim().orEmpty()
@@ -5795,7 +6076,13 @@ class SumoDatabase(private val context: Context) {
                             kantoCount = kanto,
                             ginoCount = gino,
                             kinboshiCount = kinboshiCount,
-                            junYushoMakuuchi = junYushoMakuuchi
+                            junYushoMakuuchi = junYushoMakuuchi,
+                            careerLosses = careerLosses,
+                            makuuchiLosses = makuuchiLosses,
+                            careerWinRate = careerWinRate,
+                            makuuchiWinRate = makuuchiWinRate,
+                            maxConsecutiveBouts = maxConsecutiveBouts,
+                            maxMakuuchiConsecutiveBouts = maxMakuuchiConsecutiveBouts
                         )
                     )
                 }
@@ -6744,19 +7031,42 @@ class SumoDatabase(private val context: Context) {
                 )
                 .take(100)
                 .map { it.toRankTierEntry() }
-            "makuuchi_basho" -> index.defaultSorted
-                .filter { (it.makuuchiBashoCount ?: 0) > 0 }
+            "makuuchi_win_rate" -> index.defaultSorted
+                .filter {
+                    val bouts = (it.summary.makuuchiWins ?: 0) + (it.makuuchiLosses ?: 0)
+                    bouts >= 200 && it.makuuchiWinRate != null
+                }
                 .sortedWith(
-                    compareByDescending<IndexedRikishi> { it.makuuchiBashoCount ?: 0 }
+                    compareByDescending<IndexedRikishi> { it.makuuchiWinRate ?: -1.0 }
                         .thenByDescending { it.summary.makuuchiWins ?: 0 }
                         .thenBy { it.summary.id }
                 )
                 .take(100)
                 .map { it.toRankTierEntry() }
-            "career_basho" -> index.defaultSorted
-                .filter { (it.careerBashoCount ?: 0) > 0 }
+            "makuuchi_bouts", "makuuchi_basho" -> index.defaultSorted
+                .filter { ((it.summary.makuuchiWins ?: 0) + (it.makuuchiLosses ?: 0)) > 0 }
                 .sortedWith(
-                    compareByDescending<IndexedRikishi> { it.careerBashoCount ?: 0 }
+                    compareByDescending<IndexedRikishi> { (it.summary.makuuchiWins ?: 0) + (it.makuuchiLosses ?: 0) }
+                        .thenByDescending { it.makuuchiBashoCount ?: 0 }
+                        .thenByDescending { it.summary.makuuchiWins ?: 0 }
+                        .thenBy { it.summary.id }
+                )
+                .take(100)
+                .map { it.toRankTierEntry() }
+            "career_bouts", "career_basho" -> index.defaultSorted
+                .filter { ((it.summary.careerWins ?: 0) + (it.careerLosses ?: 0)) > 0 }
+                .sortedWith(
+                    compareByDescending<IndexedRikishi> { (it.summary.careerWins ?: 0) + (it.careerLosses ?: 0) }
+                        .thenByDescending { it.careerBashoCount ?: 0 }
+                        .thenByDescending { it.summary.careerWins ?: 0 }
+                        .thenBy { it.summary.id }
+                )
+                .take(100)
+                .map { it.toRankTierEntry() }
+            "consecutive_bouts" -> index.defaultSorted
+                .filter { (it.maxConsecutiveBouts ?: 0) > 0 }
+                .sortedWith(
+                    compareByDescending<IndexedRikishi> { it.maxConsecutiveBouts ?: 0 }
                         .thenByDescending { it.summary.careerWins ?: 0 }
                         .thenBy { it.summary.id }
                 )

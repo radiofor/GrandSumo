@@ -244,7 +244,11 @@ data class RikishiProfile(
     val ginoCount: Int?,
     val kinboshiCount: Int?,
     val sumodbCareerBreakdownJson: String?,
-    val sumodbExtraFieldsJson: String?
+    val sumodbExtraFieldsJson: String?,
+    val careerWinRate: Double? = null,
+    val makuuchiWinRate: Double? = null,
+    val maxConsecutiveBouts: Int? = null,
+    val maxMakuuchiConsecutiveBouts: Int? = null
 )
 
 @Immutable
@@ -359,7 +363,13 @@ data class RikishiRankTierEntry(
     val kinboshiCount: Int?,
     val junYushoMakuuchi: Int?,
     val junYushoDoCount: Int = 0,
-    val junYushoJunCount: Int = 0
+    val junYushoJunCount: Int = 0,
+    val careerLosses: Int? = null,
+    val makuuchiLosses: Int? = null,
+    val careerWinRate: Double? = null,
+    val makuuchiWinRate: Double? = null,
+    val maxConsecutiveBouts: Int? = null,
+    val maxMakuuchiConsecutiveBouts: Int? = null
 )
 
 @Immutable

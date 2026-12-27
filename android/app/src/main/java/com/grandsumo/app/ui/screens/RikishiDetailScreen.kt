@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -639,14 +640,23 @@ fun RikishiDetailScreen(
             } else {
                 "最高位：${formatProfileHighestRankDisplay(loadedProfile) ?: "不明"}（引退）"
             }
-            val heroHeya = formatHeyaName(loadedProfile.heyaName, compact = true)
-            val heroShusshin = formatBirthplace(loadedProfile.shusshin, compact = true)
-            val heroBpKey = extractBirthplaceFilterKey(loadedProfile.shusshin)
             val heroStats = buildList {
                 loadedProfile.careerWins?.let { add(Triple("通算", "${it}勝", false)) }
                 loadedProfile.makuuchiWins?.let { if (it > 0) add(Triple("幕内", "${it}勝", false)) }
                 loadedProfile.yushoMakuuchi?.let { if (it > 0) add(Triple("幕内優勝", "${it}回", true)) }
-                loadedProfile.junYushoMakuuchi?.let { if (it > 0) add(Triple("幕内準優勝", "${it}回", false)) }
+                loadedProfile.junYushoMakuuchi?.let { if (it > 0) add(Triple("準優勝", "${it}回", false)) }
+                val cWr = loadedProfile.careerWinRate
+                val mWr = if ((loadedProfile.makuuchiWins ?: 0) > 0) loadedProfile.makuuchiWinRate else null
+                if (size == 1 && cWr != null) {
+                    add(Triple("通算勝率", String.format(Locale.US, "%.1f%%", cWr), false))
+                } else if (size == 2) {
+                    if (cWr != null) add(Triple("通算勝率", String.format(Locale.US, "%.1f%%", cWr), false))
+                    if (mWr != null) add(Triple("幕内勝率", String.format(Locale.US, "%.1f%%", mWr), false))
+                } else if (size == 3) {
+                    val wr = mWr ?: cWr
+                    val wrLabel = if (mWr != null) "幕内勝率" else "通算勝率"
+                    if (wr != null) add(Triple(wrLabel, String.format(Locale.US, "%.1f%%", wr), false))
+                }
             }
 
             val heroAgeBadge: @Composable (Modifier) -> Unit = { badgeMod ->
@@ -681,134 +691,24 @@ fun RikishiDetailScreen(
                 }
             }
 
-            val heroRankAndTegata: @Composable (Boolean) -> Unit = { centered ->
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp, if (centered) Alignment.CenterHorizontally else Alignment.Start),
-                    verticalArrangement = Arrangement.spacedBy(5.dp),
-                    itemVerticalAlignment = Alignment.CenterVertically
+            val heroRankBadge: @Composable () -> Unit = {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(SumoColors.Gold)
+                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(SumoColors.Gold)
-                            .padding(horizontal = 9.dp, vertical = 4.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            rankLine,
-                            style = SumoTightTextStyle,
-                            fontSize = 11.5.sp,
-                            lineHeight = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = SumoColors.Indigo
-                        )
-                    }
-                    if (!loadedProfile.tegataLocalPath.isNullOrBlank()) {
-                        val isYoko = (loadedProfile.highestRank ?: loadedProfile.highestRankSumodb ?: "").contains("横綱")
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(SumoColors.Gold.copy(alpha = 0.16f))
-                                .border(0.9.dp, SumoColors.Gold.copy(alpha = 0.65f), RoundedCornerShape(6.dp))
-                                .clickable {
-                                    fullscreenPhoto = loadedProfile.tegataLocalPath to "${cleanShikonaDisplay(loadedProfile.shikona)} 手形"
-                                }
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = if (isYoko) "横綱手形" else "手形",
-                                style = SumoTightTextStyle,
-                                fontSize = 11.sp,
-                                lineHeight = 14.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = SumoColors.Gold,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                    }
-                }
-            }
-
-            val heroMetaChips: @Composable (Boolean) -> Unit = { centered ->
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp, if (centered) Alignment.CenterHorizontally else Alignment.Start),
-                    verticalArrangement = Arrangement.spacedBy(5.dp),
-                    itemVerticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (!heroHeya.isNullOrBlank() && !loadedProfile.heyaName.isNullOrBlank()) {
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(7.dp))
-                                .background(Color.White.copy(alpha = 0.13f))
-                                .border(0.8.dp, SumoColors.Gold.copy(alpha = 0.45f), RoundedCornerShape(7.dp))
-                                .clickable {
-                                    if (loadedProfile.heyaId != null) onOpenHeya(loadedProfile.heyaId)
-                                    else nav.openHeyaByName(loadedProfile.heyaName)
-                                }
-                                .padding(horizontal = 8.dp, vertical = 4.5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp)
-                        ) {
-                            Text(
-                                heroHeya,
-                                style = SumoTightTextStyle,
-                                fontSize = 11.5.sp,
-                                lineHeight = 13.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = SumoColors.Gold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false)
-                            )
-                            ChevronGlyph(color = SumoColors.Gold.copy(alpha = 0.85f), size = 10.dp)
-                        }
-                    }
-                    if (!heroShusshin.isNullOrBlank()) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(7.dp))
-                                .background(Color.White.copy(alpha = 0.09f))
-                                .border(0.6.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(7.dp))
-                                .let { m ->
-                                    if (heroBpKey != null) m.clickable { nav.openSearchFiltered(null, heroBpKey, null, null) } else m
-                                }
-                                .padding(horizontal = 8.dp, vertical = 4.5.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                heroShusshin,
-                                style = SumoTightTextStyle,
-                                fontSize = 11.5.sp,
-                                lineHeight = 13.5.sp,
-                                color = Color.White.copy(alpha = 0.94f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                    if (!loadedProfile.university.isNullOrBlank()) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(7.dp))
-                                .background(Color.White.copy(alpha = 0.09f))
-                                .border(0.6.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(7.dp))
-                                .clickable { nav.openSearchFiltered(null, null, null, loadedProfile.university) }
-                                .padding(horizontal = 8.dp, vertical = 4.5.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                loadedProfile.university,
-                                style = SumoTightTextStyle,
-                                fontSize = 11.5.sp,
-                                lineHeight = 13.5.sp,
-                                color = Color.White.copy(alpha = 0.94f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
+                    Text(
+                        rankLine,
+                        style = SumoTightTextStyle,
+                        fontSize = 11.5.sp,
+                        lineHeight = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = SumoColors.Indigo,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
 
@@ -914,8 +814,7 @@ fun RikishiDetailScreen(
                             )
                             heroAgeBadge(Modifier.align(Alignment.TopEnd))
                         }
-                        heroRankAndTegata(true)
-                        heroMetaChips(true)
+                        heroRankBadge()
                         if (heroStats.isNotEmpty()) {
                             HeroStatsBar(stats = heroStats, maxColumns = 2)
                         }
@@ -935,61 +834,64 @@ fun RikishiDetailScreen(
                 }
             } else {
                 Column(modifier = Modifier.fillMaxSize()) {
-                    // Sleek Deep-Indigo Hero Card (balanced portrait + meta row + full-width KPI strip)
+                    // Sleek Compact Deep-Indigo Hero Card (portrait + rank/age + aligned KPI grid — zero duplicate chips)
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(SumoColors.Indigo),
                         contentAlignment = Alignment.Center
                     ) {
-                        Column(
+                        val portraitW = if (layout.isTabletOrWide) 92.dp else 80.dp
+                        val portraitH = if (layout.isTabletOrWide) 115.dp else 100.dp
+                        Row(
                             modifier = Modifier
                                 .widthIn(max = 820.dp)
                                 .fillMaxWidth()
-                                .padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                                .padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 11.dp)
+                                .height(IntrinsicSize.Min),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.Top
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalAlignment = Alignment.Top
+                            LocalSumoImage(
+                                db = db,
+                                localPath = mainPhoto,
+                                contentDescription = cleanShikonaDisplay(loadedProfile.shikona),
+                                modifier = Modifier
+                                    .width(portraitW)
+                                    .height(portraitH)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .border(1.5.dp, SumoColors.Gold.copy(alpha = 0.72f), RoundedCornerShape(10.dp))
+                                    .let { m -> if (!mainPhoto.isNullOrBlank()) m.clickable { fullscreenPhoto = mainPhoto to cleanShikonaDisplay(loadedProfile.shikona) } else m },
+                                contentScale = ContentScale.Crop,
+                                alignment = Alignment.TopCenter,
+                                placeholderText = cleanShikonaDisplay(loadedProfile.shikona),
+                                maxDecodePx = 640
+                            )
+
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight(),
+                                verticalArrangement = Arrangement.spacedBy(7.dp)
                             ) {
-                                LocalSumoImage(
-                                    db = db,
-                                    localPath = mainPhoto,
-                                    contentDescription = cleanShikonaDisplay(loadedProfile.shikona),
-                                    modifier = Modifier
-                                        .width(if (layout.isTabletOrWide) 92.dp else 80.dp)
-                                        .height(if (layout.isTabletOrWide) 115.dp else 100.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .border(1.5.dp, SumoColors.Gold.copy(alpha = 0.72f), RoundedCornerShape(10.dp))
-                                        .let { m -> if (!mainPhoto.isNullOrBlank()) m.clickable { fullscreenPhoto = mainPhoto to cleanShikonaDisplay(loadedProfile.shikona) } else m },
-                                    contentScale = ContentScale.Crop,
-                                    alignment = Alignment.TopCenter,
-                                    placeholderText = cleanShikonaDisplay(loadedProfile.shikona),
-                                    maxDecodePx = 640
-                                )
-
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalAlignment = Alignment.Top
-                                    ) {
-                                        Box(modifier = Modifier.weight(1f)) {
-                                            heroRankAndTegata(false)
-                                        }
-                                        heroAgeBadge(Modifier)
+                                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                                        heroRankBadge()
                                     }
-                                    heroMetaChips(false)
+                                    heroAgeBadge(Modifier)
                                 }
-                            }
-
-                            if (heroStats.isNotEmpty()) {
-                                HeroStatsBar(stats = heroStats, maxColumns = 4)
+                                if (heroStats.isNotEmpty()) {
+                                    HeroStatsBar(
+                                        stats = heroStats,
+                                        maxColumns = 2,
+                                        compact = true,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
                             }
                         }
                     }
@@ -1021,15 +923,19 @@ fun RikishiDetailScreen(
 @Composable
 private fun HeroStatsBar(
     stats: List<Triple<String, String, Boolean>>,
-    maxColumns: Int
+    maxColumns: Int,
+    compact: Boolean = false,
+    modifier: Modifier = Modifier
 ) {
     val rows = stats.chunked(maxColumns.coerceAtLeast(1))
+    val isSingleRowCompact = compact && rows.size == 1
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(Color.White.copy(alpha = 0.07f))
-            .border(0.7.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(if (compact) 9.dp else 10.dp))
+            .background(Color.White.copy(alpha = 0.08f))
+            .border(0.7.dp, Color.White.copy(alpha = 0.15f), RoundedCornerShape(if (compact) 9.dp else 10.dp)),
+        verticalArrangement = Arrangement.Center
     ) {
         rows.forEachIndexed { rowIdx, rowItems ->
             if (rowIdx > 0) {
@@ -1038,7 +944,12 @@ private fun HeroStatsBar(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 7.dp),
+                    .then(if (compact && rows.size > 1) Modifier.weight(1f) else Modifier)
+                    .padding(vertical = when {
+                        isSingleRowCompact -> 10.dp
+                        compact -> 4.dp
+                        else -> 7.dp
+                    }),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 rowItems.forEachIndexed { idx, (label, value, highlightGold) ->
@@ -1046,39 +957,145 @@ private fun HeroStatsBar(
                         Box(
                             modifier = Modifier
                                 .width(0.6.dp)
-                                .height(24.dp)
+                                .height(if (compact && rows.size > 1) 18.dp else 24.dp)
                                 .background(Color.White.copy(alpha = 0.15f))
                         )
                     }
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        Text(
-                            text = label,
-                            style = SumoTightTextStyle,
-                            fontSize = 10.sp,
-                            lineHeight = 12.sp,
-                            color = Color.White.copy(alpha = 0.66f),
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                        Text(
-                            text = value,
-                            style = SumoTightTextStyle,
-                            fontSize = 14.sp,
-                            lineHeight = 16.sp,
-                            color = if (highlightGold) SumoColors.Gold else Color.White,
-                            fontWeight = FontWeight.ExtraBold,
-                            maxLines = 1,
-                            softWrap = false
-                        )
+                    if (compact && rows.size > 1) {
+                        if (rowItems.size == 1) {
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(horizontal = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = SumoTightTextStyle,
+                                    fontSize = 10.sp,
+                                    lineHeight = 12.sp,
+                                    color = Color.White.copy(alpha = 0.68f),
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                                Text(
+                                    text = value,
+                                    style = SumoTightTextStyle,
+                                    fontSize = 13.sp,
+                                    lineHeight = 15.sp,
+                                    color = if (highlightGold) SumoColors.Gold else Color.White,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(horizontal = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = SumoTightTextStyle,
+                                    fontSize = 10.sp,
+                                    lineHeight = 12.sp,
+                                    color = Color.White.copy(alpha = 0.68f),
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    softWrap = false,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = value,
+                                    style = SumoTightTextStyle,
+                                    fontSize = 13.sp,
+                                    lineHeight = 15.sp,
+                                    color = if (highlightGold) SumoColors.Gold else Color.White,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    } else {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Text(
+                                text = label,
+                                style = SumoTightTextStyle,
+                                fontSize = 10.sp,
+                                lineHeight = 12.sp,
+                                color = Color.White.copy(alpha = 0.66f),
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                            Text(
+                                text = value,
+                                style = SumoTightTextStyle,
+                                fontSize = 14.sp,
+                                lineHeight = 16.sp,
+                                color = if (highlightGold) SumoColors.Gold else Color.White,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ProfileGalleryImageCard(
+    db: SumoDatabase,
+    localPath: String,
+    caption: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(SumoColors.CardBg)
+            .border(0.6.dp, SumoColors.TableBorder, RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        LocalSumoImage(
+            db = db,
+            localPath = localPath,
+            contentDescription = caption,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(176.dp)
+                .clip(RoundedCornerShape(8.dp)),
+            contentScale = ContentScale.Fit,
+            maxDecodePx = 640
+        )
+        Text(
+            text = caption,
+            style = SumoTightTextStyle,
+            fontSize = 11.5.sp,
+            lineHeight = 14.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = SumoColors.MutedText,
+            maxLines = 1,
+            softWrap = false
+        )
     }
 }
 
@@ -1536,6 +1553,24 @@ private fun ProfileBasicTab(
                     remember(p.makuuchiRecordRaw) { formatRecordLineNoSplit(p.makuuchiRecordRaw) },
                     collapsibleMaxLines = 3
                 )
+                val winRateSummary = remember(p.careerWinRate, p.makuuchiWinRate, p.makuuchiWins) {
+                    val parts = ArrayList<String>(2)
+                    p.careerWinRate?.let { parts.add("通算 ${String.format(Locale.US, "%.1f%%", it)}") }
+                    if ((p.makuuchiWins ?: 0) > 0) {
+                        p.makuuchiWinRate?.let { parts.add("幕内 ${String.format(Locale.US, "%.1f%%", it)}") }
+                    }
+                    parts.joinToString(" ／ ").ifBlank { null }
+                }
+                InfoKeyValueRow("勝率", winRateSummary)
+                val streakSummary = remember(p.maxConsecutiveBouts, p.maxMakuuchiConsecutiveBouts) {
+                    val allStreak = p.maxConsecutiveBouts?.takeIf { it > 0 }
+                    val makuStreak = p.maxMakuuchiConsecutiveBouts?.takeIf { it > 0 }
+                    val parts = ArrayList<String>(2)
+                    allStreak?.let { parts.add("通算 ${String.format(Locale.US, "%,d", it)}回") }
+                    makuStreak?.let { parts.add("幕内 ${String.format(Locale.US, "%,d", it)}回") }
+                    parts.joinToString(" ／ ").ifBlank { null }
+                }
+                InfoKeyValueRow("連続出場", streakSummary)
                 if (yushoChips.isNotEmpty()) {
                     ProfileActionChipRow("優勝・準優勝", yushoChips)
                 } else {
@@ -1686,31 +1721,68 @@ private fun ProfileBasicTab(
                 }
             }
 
-            if (!p.photoLocalPath.isNullOrBlank() && !p.sumodbPhotoLocalPath.isNullOrBlank()) {
-                item { SectionBanner("歴史写真アーカイブ") }
+            val hasExtraHistPhoto = !p.photoLocalPath.isNullOrBlank() && !p.sumodbPhotoLocalPath.isNullOrBlank()
+            val hasTegata = !p.tegataLocalPath.isNullOrBlank()
+            if (hasExtraHistPhoto || hasTegata) {
+                val galleryTitle = when {
+                    hasExtraHistPhoto && hasTegata -> "写真・手形アーカイブ"
+                    hasTegata -> "手形"
+                    else -> "歴史写真アーカイブ"
+                }
+                item { SectionBanner(galleryTitle, "タップで拡大") }
                 item {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(SumoColors.CardBg)
-                            .border(0.5.dp, SumoColors.TableBorder, RoundedCornerShape(10.dp))
-                            .padding(12.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        LocalSumoImage(
-                            db = db,
-                            localPath = p.sumodbPhotoLocalPath,
-                            contentDescription = "歴史写真",
+                    val cleanName = cleanShikonaDisplay(p.shikona)
+                    if (hasExtraHistPhoto && hasTegata) {
+                        Row(
                             modifier = Modifier
-                                .width(160.dp)
-                                .height(200.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable { onOpenImage(p.sumodbPhotoLocalPath, "${cleanShikonaDisplay(p.shikona)}（歴史写真）") },
-                            contentScale = ContentScale.Fit,
-                            maxDecodePx = 640
-                        )
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ProfileGalleryImageCard(
+                                db = db,
+                                localPath = p.sumodbPhotoLocalPath!!,
+                                caption = "歴史写真",
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                onOpenImage(p.sumodbPhotoLocalPath, "${cleanName}（歴史写真）")
+                            }
+                            ProfileGalleryImageCard(
+                                db = db,
+                                localPath = p.tegataLocalPath!!,
+                                caption = "手形",
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                onOpenImage(p.tegataLocalPath, "${cleanName} 手形")
+                            }
+                        }
+                    } else {
+                        val imgPath = if (hasTegata) p.tegataLocalPath!! else p.sumodbPhotoLocalPath!!
+                        val caption = if (hasTegata) "手形" else "歴史写真"
+                        val title = if (hasTegata) "${cleanName} 手形" else "${cleanName}（歴史写真）"
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(SumoColors.CardBg)
+                                .border(0.5.dp, SumoColors.TableBorder, RoundedCornerShape(10.dp))
+                                .clickable { onOpenImage(imgPath, title) }
+                                .padding(12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            LocalSumoImage(
+                                db = db,
+                                localPath = imgPath,
+                                contentDescription = caption,
+                                modifier = Modifier
+                                    .width(180.dp)
+                                    .height(200.dp)
+                                    .clip(RoundedCornerShape(8.dp)),
+                                contentScale = ContentScale.Fit,
+                                maxDecodePx = 640
+                            )
+                        }
                     }
                 }
             }

@@ -2365,15 +2365,22 @@ fun RecordsScreen(
         listOf(
             "makuuchi" to "幕内勝利",
             "career" to "通算勝利",
+            "makuuchi_win_rate" to "幕内勝率",
             "yusho" to "幕内優勝",
             "jun_yusho" to "幕内準優勝",
             "sansho" to "三賞合計",
             "kinboshi" to "金星獲得",
-            "makuuchi_basho" to "幕内出場",
-            "career_basho" to "生涯出場"
+            "makuuchi_bouts" to "幕内出場",
+            "career_bouts" to "生涯出場",
+            "consecutive_bouts" to "連続出場"
         )
     }
-    var mode by rememberSaveable { mutableStateOf("makuuchi") }
+    var rawMode by rememberSaveable { mutableStateOf("makuuchi") }
+    val mode = when (rawMode) {
+        "makuuchi_basho" -> "makuuchi_bouts"
+        "career_basho" -> "career_bouts"
+        else -> rawMode
+    }
     val initialPeek = remember { db.peekRecordsLeaderboard(mode) }
     var recordsByMode by remember {
         mutableStateOf<Map<String, List<RikishiRankTierEntry>>>(if (initialPeek.isNotEmpty()) mapOf(mode to initialPeek) else emptyMap())
@@ -2403,9 +2410,9 @@ fun RecordsScreen(
         SegmentedTabGrid(
             items = modes,
             selected = mode,
-            columnsPerRow = if (layout.contentWidthDp >= 820.dp) 8 else 4,
+            columnsPerRow = if (layout.contentWidthDp >= 960.dp) 10 else 5,
             modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 7.dp, bottom = 6.dp),
-            onSelect = { mode = it }
+            onSelect = { rawMode = it }
         )
         AnimatedContent(
             targetState = activeModeKey,
@@ -2420,6 +2427,13 @@ fun RecordsScreen(
                 val pageListState = rememberLazyListState()
                 BindTabReselectScrollToTop(pageListState)
                 val modeTitle = modes.firstOrNull { it.first == activeMode }?.second ?: "記録"
+                val modeTrailingNote = when (activeMode) {
+                    "makuuchi_win_rate" -> "幕内200番以上対象"
+                    "makuuchi_bouts" -> "幕内出場回数・場所数"
+                    "career_bouts" -> "通算出場回数・場所数"
+                    "consecutive_bouts" -> "初土俵からの連続出場"
+                    else -> null
+                }
                 val recCaptureTarget = rememberLazyCaptureTarget(
                     listState = pageListState,
                     title = "通算記録_$modeTitle",
@@ -2430,7 +2444,7 @@ fun RecordsScreen(
                     countUnit = "名",
                     countPresets = LongCaptureController.RANKING_COUNT_PRESETS,
                     defaultCount = 30,
-                    headerItemCount = 0,
+                    headerItemCount = if (modeTrailingNote != null) 1 else 0,
                     itemsPerRow = recCols
                 )
                 val rankedRows = remember(snapList, recCols) {
@@ -2438,6 +2452,11 @@ fun RecordsScreen(
                 }
                 Box(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
                 LazyColumn(state = pageListState, modifier = Modifier.fillMaxSize().captureViewport(recCaptureTarget), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (modeTrailingNote != null) {
+                        item(key = "rec_banner_$activeMode", contentType = "rec_banner") {
+                            SectionBanner("${modeTitle}ランキング", modeTrailingNote)
+                        }
+                    }
                     items(
                         items = rankedRows,
                         key = { row -> row.first().second.summary.id },
@@ -2453,17 +2472,29 @@ fun RecordsScreen(
                             val r = entry.summary
                             val stat = when (activeMode) {
                                 "makuuchi" -> "${idx + 1}位 ${r.makuuchiWins ?: 0}勝"
+                                "makuuchi_win_rate" -> "${idx + 1}位 ${String.format(Locale.US, "%.1f%%", entry.makuuchiWinRate ?: 0.0)}"
                                 "yusho" -> "${idx + 1}位 ${r.yushoMakuuchi ?: 0}回"
                                 "jun_yusho" -> "${idx + 1}位 ${entry.junYushoMakuuchi ?: 0}回"
                                 "sansho" -> "${idx + 1}位 ${entry.sanshoTotal ?: 0}回"
                                 "kinboshi" -> "${idx + 1}位 ${entry.kinboshiCount ?: 0}個"
-                                "makuuchi_basho" -> "${idx + 1}位 ${entry.makuuchiBashoCount ?: 0}場所"
-                                "career_basho" -> "${idx + 1}位 ${entry.careerBashoCount ?: 0}場所"
+                                "makuuchi_bouts", "makuuchi_basho" -> {
+                                    val bouts = (r.makuuchiWins ?: 0) + (entry.makuuchiLosses ?: 0)
+                                    "${idx + 1}位 ${String.format(Locale.US, "%,d", bouts)}回"
+                                }
+                                "career_bouts", "career_basho" -> {
+                                    val bouts = (r.careerWins ?: 0) + (entry.careerLosses ?: 0)
+                                    "${idx + 1}位 ${String.format(Locale.US, "%,d", bouts)}回"
+                                }
+                                "consecutive_bouts" -> "${idx + 1}位 ${String.format(Locale.US, "%,d", entry.maxConsecutiveBouts ?: 0)}回"
                                 else -> "${idx + 1}位 ${r.careerWins ?: 0}勝"
                             }
                             val subStat = when (activeMode) {
+                                "makuuchi_win_rate" -> "${r.makuuchiWins ?: 0}勝${entry.makuuchiLosses ?: 0}敗"
                                 "jun_yusho" -> formatJunYushoSubLabel(entry.junYushoDoCount, entry.junYushoJunCount)
                                 "sansho" -> formatSanshoSubLabel(entry.shukunCount, entry.kantoCount, entry.ginoCount)
+                                "makuuchi_bouts", "makuuchi_basho" -> entry.makuuchiBashoCount?.takeIf { it > 0 }?.let { "${it}場所" }
+                                "career_bouts", "career_basho" -> entry.careerBashoCount?.takeIf { it > 0 }?.let { "${it}場所" }
+                                "consecutive_bouts" -> entry.careerBashoCount?.takeIf { it > 0 }?.let { "通算${it}場所" }
                                 else -> null
                             }
                             RikishiSummaryRow(
