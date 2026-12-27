@@ -585,6 +585,7 @@ fun RankSpineBadge(
     verticalRank: String,
     modifier: Modifier = Modifier,
     height: Dp = 76.dp,
+    width: Dp = 36.dp,
     subLabel: String? = null
 ) {
     val shape = SpineBadgeShape
@@ -602,26 +603,34 @@ fun RankSpineBadge(
         if (cur > max) max = cur
         max
     }
+    val hasWide3CjkLine = remember(verticalRank) {
+        verticalRank.split('\n').any { line -> line.length >= 3 && line.any { ch -> ch >= '\u3000' } }
+    }
     val hasWideCjkLine = remember(verticalRank) {
         verticalRank.split('\n').any { line -> line.length >= 2 && line.any { ch -> ch >= '\u3000' } }
     }
-    val badgeFontSize = when {
-        maxLineLen >= 3 -> 9.5.sp
-        hasWideCjkLine -> 10.5.sp
-        subLabel != null && style.tier == SumoRankTier.YOKOZUNA -> 12.sp
-        subLabel != null -> 11.5.sp
-        style.tier == SumoRankTier.YOKOZUNA -> 13.sp
-        else -> 12.sp
+    val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
+    val scaleFactor = if (fontScale > 1.15f) (1.10f / fontScale).coerceIn(0.76f, 0.94f) else 1f
+    val isCompactSpine = width < 36.dp
+    val baseFontSp = when {
+        hasWide3CjkLine -> if (isCompactSpine) 8.4f else 9.2f
+        maxLineLen >= 3 -> if (isCompactSpine) 9.0f else 9.5f
+        hasWideCjkLine -> if (isCompactSpine) 9.6f else 10.5f
+        subLabel != null && style.tier == SumoRankTier.YOKOZUNA -> 12f
+        subLabel != null -> 11.5f
+        style.tier == SumoRankTier.YOKOZUNA -> 13f
+        else -> 12f
     }
+    val badgeFontSize = (baseFontSp * scaleFactor).sp
     val badgeLineHeight = when {
-        maxLineLen >= 3 -> 12.sp
-        hasWideCjkLine -> 13.sp
-        subLabel != null -> 12.5.sp
-        else -> 14.5.sp
+        hasWide3CjkLine || maxLineLen >= 3 -> ((baseFontSp + 2.2f) * scaleFactor).sp
+        hasWideCjkLine -> ((baseFontSp + 2.5f) * scaleFactor).sp
+        subLabel != null -> (12.5f * scaleFactor).sp
+        else -> (14.5f * scaleFactor).sp
     }
     Box(
         modifier = modifier
-            .width(36.dp)
+            .width(width)
             .height(height)
             .clip(shape)
             .background(style.spineBgBrush)

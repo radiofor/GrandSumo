@@ -776,10 +776,10 @@ class SumoDatabase(private val context: Context) {
     }
 
     /**
-     * One-time idempotent schema + metric backfill (v9):
+     * One-time idempotent schema + metric backfill (v10):
      * Ensures `career_win_rate`, `makuuchi_win_rate`, `max_consecutive_bouts`, and
-     * `max_makuuchi_consecutive_bouts` exist on `rikishi` for older local DBs and populates them.
-     * Fresh DBs already have these columns populated and finish in <2ms.
+     * `max_makuuchi_consecutive_bouts` exist on `rikishi` for older local DBs and populates them
+     * using the full-kyujo / basho-gap / live-absence-safe streak algorithm.
      */
     private fun ensureWinRateAndStreakColumnsV9IfNeeded(d: SQLiteDatabase) {
         val cols = HashSet<String>(72)
@@ -807,40 +807,33 @@ class SumoDatabase(private val context: Context) {
         }
 
         val alreadyStamped = runCatching {
-            d.rawQuery("SELECT value FROM scrape_meta WHERE key = 'client_db_metrics_v9'", null).use { c ->
+            d.rawQuery("SELECT value FROM scrape_meta WHERE key = 'client_db_metrics_v10'", null).use { c ->
                 c.moveToFirst() && c.getString(0) == "done"
             }
         }.getOrDefault(false)
         if (alreadyStamped && !addedColumn) return
 
-        val needsBackfill = addedColumn || runCatching {
-            d.rawQuery("SELECT 1 FROM rikishi WHERE max_consecutive_bouts IS NOT NULL LIMIT 1", null).use { c ->
-                !c.moveToFirst()
-            }
-        }.getOrDefault(true)
-
+        // Recompute whenever upgrading to v10 (or if any wrestler with bouts is missing win_rate/streak)
         d.beginTransaction()
         try {
-            if (needsBackfill) {
-                d.execSQL(
-                    """
-                    UPDATE rikishi
-                    SET career_win_rate = CASE
-                            WHEN COALESCE(career_wins, 0) + COALESCE(career_losses, 0) > 0
-                            THEN ROUND(100.0 * COALESCE(career_wins, 0) / (COALESCE(career_wins, 0) + COALESCE(career_losses, 0)), 2)
-                            ELSE NULL
-                        END,
-                        makuuchi_win_rate = CASE
-                            WHEN COALESCE(makuuchi_wins, 0) + COALESCE(makuuchi_losses, 0) > 0
-                            THEN ROUND(100.0 * COALESCE(makuuchi_wins, 0) / (COALESCE(makuuchi_wins, 0) + COALESCE(makuuchi_losses, 0)), 2)
-                            ELSE NULL
-                        END
-                    """.trimIndent()
-                )
-                recomputeConsecutiveStreaksForRikishiIds(d, null)
-            }
             d.execSQL(
-                "INSERT OR REPLACE INTO scrape_meta (key, value, updated_at) VALUES ('client_db_metrics_v9', 'done', datetime('now'))"
+                """
+                UPDATE rikishi
+                SET career_win_rate = CASE
+                        WHEN COALESCE(career_wins, 0) + COALESCE(career_losses, 0) > 0
+                        THEN ROUND(100.0 * COALESCE(career_wins, 0) / (COALESCE(career_wins, 0) + COALESCE(career_losses, 0)), 2)
+                        ELSE NULL
+                    END,
+                    makuuchi_win_rate = CASE
+                        WHEN COALESCE(makuuchi_wins, 0) + COALESCE(makuuchi_losses, 0) > 0
+                        THEN ROUND(100.0 * COALESCE(makuuchi_wins, 0) / (COALESCE(makuuchi_wins, 0) + COALESCE(makuuchi_losses, 0)), 2)
+                        ELSE NULL
+                    END
+                """.trimIndent()
+            )
+            recomputeConsecutiveStreaksForRikishiIds(d, null)
+            d.execSQL(
+                "INSERT OR REPLACE INTO scrape_meta (key, value, updated_at) VALUES ('client_db_metrics_v10', 'done', datetime('now'))"
             )
             d.setTransactionSuccessful()
         } finally {
@@ -3908,8 +3901,7 @@ class SumoDatabase(private val context: Context) {
     private class IndexedRikishi(
         val summary: RikishiSummary,
         val isActive: Boolean,
-        val heyaNorm: String,
-        val heyaLatestNorm: String,
+        val heyaParts: List<String>,
         val birthplaceTrim: String,
         val bpLatest: String,
         val universityTrim: String,
@@ -4041,11 +4033,39 @@ class SumoDatabase(private val context: Context) {
         /**
          * Computes official JSA consecutive bout appearances (all ranked divisions 1..6 and Makuuchi-only)
          * from `banzuke` and persists them on `rikishi`. Pass `rikishiIds = null` to backfill all wrestlers.
+         * Handles:
+         *  - Skipped held honbashos (missing `banzuke` rows between held bashos reset streaks)
+         *  - Cancelled & unstarted future bashos (excluded from `heldBashoIndex`)
+         *  - Full-basho kyujo rows (`wins=0, losses=0, absences=0` on completed held bashos or with `'休'`)
+         *  - Live synthesized `'-'` absence marks (`ab > 0` within decided days)
+         *  - Official JSA COVID quarantine non-breaking rulings
          */
         internal fun recomputeConsecutiveStreaksForRikishiIds(
             d: SQLiteDatabase,
             rikishiIds: List<Int>?
         ) {
+            val heldBashoIndex = HashMap<String, Int>(900)
+            var latestHeldBashoId: String? = null
+            d.rawQuery(
+                "SELECT basho_id FROM banzuke GROUP BY basho_id HAVING SUM(COALESCE(wins, 0)) > 0 ORDER BY basho_id",
+                null
+            ).use { c ->
+                var idx = 0
+                while (c.moveToNext()) {
+                    val bid = c.getString(0) ?: continue
+                    heldBashoIndex[bid] = idx++
+                    latestHeldBashoId = bid
+                }
+            }
+            // Detect whether the latest held basho is still in progress (Day < 15) so Day-1 lower-div
+            // wrestlers who haven't had their first bout yet don't get falsely reset.
+            val latestHeldInProgress = latestHeldBashoId?.let { bid ->
+                d.rawQuery(
+                    "SELECT COUNT(*) FROM banzuke WHERE basho_id = ? AND division_code = 1 AND (COALESCE(wins, 0) + COALESCE(losses, 0) + COALESCE(absences, 0)) >= 15",
+                    arrayOf(bid)
+                ).use { c -> !c.moveToFirst() || c.getInt(0) == 0 }
+            } ?: false
+
             val updStmt = d.compileStatement(
                 "UPDATE rikishi SET max_consecutive_bouts = ?, max_makuuchi_consecutive_bouts = ? WHERE id = ?"
             )
@@ -4056,6 +4076,7 @@ class SumoDatabase(private val context: Context) {
                     var bestAll = 0
                     var curMaku = 0
                     var bestMaku = 0
+                    var prevHeldIdx = -1
                     fun flush() {
                         if (curRid <= 0) return
                         updStmt.clearBindings()
@@ -4073,8 +4094,16 @@ class SumoDatabase(private val context: Context) {
                             bestAll = 0
                             curMaku = 0
                             bestMaku = 0
+                            prevHeldIdx = -1
                         }
                         val bid = c.getString(1) ?: ""
+                        val heldIdx = heldBashoIndex[bid] ?: continue
+                        if (prevHeldIdx >= 0 && heldIdx - prevHeldIdx > 1) {
+                            curAll = 0
+                            curMaku = 0
+                        }
+                        prevHeldIdx = heldIdx
+
                         val div = c.getInt(2)
                         if (div == 8) {
                             curAll = 0
@@ -4084,28 +4113,46 @@ class SumoDatabase(private val context: Context) {
                         val w = c.getInt(3)
                         val l = c.getInt(4)
                         val ab = c.getInt(5)
-                        if (w == 0 && l == 0 && ab == 0) continue
                         val hoshi = if (c.isNull(6)) null else c.getString(6)
                         val isCovid = (rid to bid) in COVID_CONTINUING_ABSENCES
+                        if (w == 0 && l == 0 && ab == 0) {
+                            val isOngoingUnstartedRow = latestHeldInProgress && bid == latestHeldBashoId &&
+                                (hoshi == null || ('休' !in hoshi && '■' !in hoshi))
+                            if (!isCovid && !isOngoingUnstartedRow) {
+                                curAll = 0
+                                curMaku = 0
+                            }
+                            continue
+                        }
                         var fpCnt = 0
                         if (hoshi != null) {
                             for (ch in hoshi) if (ch == '■') fpCnt++
                         }
                         val hasFp = fpCnt > 0
                         val fought = (w + l - fpCnt).coerceAtLeast(0)
+                        val decidedLimit = w + l + ab
 
                         if (isCovid || (ab == 0 && !hasFp)) {
                             curAll += fought
                             if (curAll > bestAll) bestAll = curAll
-                        } else if (hoshi != null) {
+                        } else if (!hoshi.isNullOrEmpty()) {
                             if (div <= 2) {
+                                var dayPos = 0
                                 for (ch in hoshi) {
                                     when (ch) {
                                         '○', '●', '□', '★', '☆', '△', '◇' -> {
+                                            dayPos++
                                             curAll++
                                             if (curAll > bestAll) bestAll = curAll
                                         }
-                                        '■', '休' -> curAll = 0
+                                        '■', '休' -> {
+                                            dayPos++
+                                            curAll = 0
+                                        }
+                                        '-' -> {
+                                            if (ab > 0 && dayPos < decidedLimit) curAll = 0
+                                            dayPos++
+                                        }
                                     }
                                 }
                             } else if (hasFp) {
@@ -4128,14 +4175,23 @@ class SumoDatabase(private val context: Context) {
                             if (isCovid || (ab == 0 && !hasFp)) {
                                 curMaku += fought
                                 if (curMaku > bestMaku) bestMaku = curMaku
-                            } else if (hoshi != null) {
+                            } else if (!hoshi.isNullOrEmpty()) {
+                                var dayPos = 0
                                 for (ch in hoshi) {
                                     when (ch) {
                                         '○', '●', '□', '★', '☆', '△', '◇' -> {
+                                            dayPos++
                                             curMaku++
                                             if (curMaku > bestMaku) bestMaku = curMaku
                                         }
-                                        '■', '休' -> curMaku = 0
+                                        '■', '休' -> {
+                                            dayPos++
+                                            curMaku = 0
+                                        }
+                                        '-' -> {
+                                            if (ab > 0 && dayPos < decidedLimit) curMaku = 0
+                                            dayPos++
+                                        }
                                     }
                                 }
                             } else {
@@ -4654,17 +4710,24 @@ class SumoDatabase(private val context: Context) {
                     divFinished -> (7 - w - l - dr).coerceAtLeast(0)
                     else -> 0
                 }
-                val newHoshi = String(marks[rid] ?: CharArray(0))
+                val rawMarks = marks[rid] ?: CharArray(0)
+                if (meta.div <= 2 && hasContiguousDays && effDays > 0) {
+                    val lim = effDays.coerceAtMost(rawMarks.size)
+                    for (idx in 0 until lim) {
+                        if (rawMarks[idx] == '-') rawMarks[idx] = '休'
+                    }
+                }
+                val newHoshi = String(rawMarks)
                 val existingDec = countDecidedHoshiMarks(meta.existingHoshi)
                 val wlDec = (meta.existingWins ?: 0) + (meta.existingLosses ?: 0)
                 val knownDecided = maxOf(existingDec, wlDec)
                 val rec = formatRecordRaw(w, l, abs, isFullBasho = divFinished)
+                val fullTarget = if (meta.div <= 2) 15 else 7
                 val isRet = meta.isRetiredAtBasho || (meta.existingRecordRaw?.contains("引退") == true)
-                val isHistHoshi = meta.existingHoshi?.contains('休') == true
+                val isHistHoshi = (meta.existingHoshi?.contains('休') == true) && (meta.existingHoshi.length >= fullTarget)
                 val hasRichSuffix = meta.existingRecordRaw?.any { it in "優同準殊敢技引分" } == true
                 val isHistZeroRec = meta.existingWins == 0 && meta.existingLosses == 0 &&
                     (meta.existingAbsences ?: 0) == 0 && meta.existingRecordRaw == "0勝0敗"
-                val fullTarget = if (meta.div <= 2) 15 else 7
                 val existingAccounted = (meta.existingWins ?: 0) + (meta.existingLosses ?: 0) + (meta.existingAbsences ?: 0)
                 val existingLooksComplete = meta.existingWins != null && (
                     meta.existingHoshi.isNullOrBlank() || isHistHoshi || hasRichSuffix || isHistZeroRec || existingAccounted >= fullTarget ||
@@ -4803,7 +4866,7 @@ class SumoDatabase(private val context: Context) {
                     jun_yusho_makuuchi = ?,
                     career_win_rate = CASE WHEN (? + ?) > 0 THEN ROUND(100.0 * ? / (? + ?), 2) ELSE NULL END,
                     makuuchi_win_rate = CASE WHEN ? > 0 THEN (CASE WHEN (? + ?) > 0 THEN ROUND(100.0 * ? / (? + ?), 2) ELSE NULL END) ELSE makuuchi_win_rate END
-                WHERE id = ? AND (debut_basho IS NULL OR debut_basho >= '195801')
+                WHERE id = ? AND (debut_basho >= '195801' OR (debut_basho IS NULL AND (SELECT MIN(basho_id) FROM banzuke WHERE rikishi_id = rikishi.id) >= '195801'))
                 """.trimIndent()
             )
             try {
@@ -5823,10 +5886,13 @@ class SumoDatabase(private val context: Context) {
             while (i < raw.length) {
                 val cp = raw.codePointAt(i)
                 i += Character.charCount(cp)
-                if (cp == ' '.code || cp == '\u3000'.code || cp == '\t'.code) continue
+                if (cp <= 0x20 || cp == '\u3000'.code) continue
                 val mapped = when {
                     cp in 0x30A1..0x30F6 -> cp - 0x60 // Katakana -> Hiragana
                     cp in 'A'.code..'Z'.code -> cp + 32 // ASCII lowercase
+                    cp in 0xFF21..0xFF3A -> cp - 0xFF21 + 'a'.code // Full-width A-Z -> a-z
+                    cp in 0xFF41..0xFF5A -> cp - 0xFF41 + 'a'.code // Full-width a-z -> a-z
+                    cp in 0xFF10..0xFF19 -> cp - 0xFF10 + '0'.code // Full-width 0-9 -> 0-9
                     else -> KANJI_NORM_CODEPOINTS[cp] ?: cp
                 }
                 sb.appendCodePoint(mapped)
@@ -5879,17 +5945,17 @@ class SumoDatabase(private val context: Context) {
             rikishiSearchIndexCache?.let { return it }
             val genAtStart = searchIndexGeneration.get()
             val d = open()
-            // Load structured shikona change history in one slim scan so renamed wrestlers remain searchable by old shikona
+            // Load structured shikona change history in one slim scan so renamed wrestlers remain searchable by old shikona (JP/Kana/EN)
             val kaimeiNamesByRid = HashMap<Int, ArrayList<String>>(512)
             runCatching {
                 d.rawQuery(
-                    "SELECT rikishi_id, shikona_jp, shikona_kana, old_shikona_jp FROM rikishi_shikona_history",
+                    "SELECT rikishi_id, shikona_jp, shikona_kana, shikona_en, old_shikona_jp FROM rikishi_shikona_history",
                     null
                 ).use { c ->
                     while (c.moveToNext()) {
                         val rid = c.getInt(0)
-                        val bucket = kaimeiNamesByRid.getOrPut(rid) { ArrayList(3) }
-                        for (ci in 1..3) {
+                        val bucket = kaimeiNamesByRid.getOrPut(rid) { ArrayList(4) }
+                        for (ci in 1..4) {
                             if (!c.isNull(ci)) c.getString(ci)?.takeIf { it.isNotBlank() }?.let { bucket.add(it) }
                         }
                     }
@@ -5985,9 +6051,18 @@ class SumoDatabase(private val context: Context) {
 
                     val isActive = !isRetired && !currentRank.isNullOrBlank()
                     val heyaTrim = heyaName?.trim().orEmpty()
-                    val heyaNorm = heyaTrim.removeSuffix("部屋")
-                    if (heyaNorm.isNotEmpty() && heyaNorm != "-" && !heyaNorm[0].isDigit()) {
-                        heyaCounts[heyaNorm] = (heyaCounts[heyaNorm] ?: 0) + 1
+                    val heyaParts: List<String> = if (heyaTrim.isEmpty()) {
+                        emptyList()
+                    } else if ('→' in heyaTrim) {
+                        heyaTrim.split('→').mapNotNull { seg ->
+                            seg.trim().removeSuffix("部屋").takeIf { it.isNotEmpty() && it != "-" && !it[0].isDigit() }
+                        }.distinct()
+                    } else {
+                        val norm = heyaTrim.removeSuffix("部屋")
+                        if (norm.isNotEmpty() && norm != "-" && !norm[0].isDigit()) listOf(norm) else emptyList()
+                    }
+                    for (hp in heyaParts) {
+                        heyaCounts[hp] = (heyaCounts[hp] ?: 0) + 1
                     }
 
                     val bpTrim = shusshin?.trim().orEmpty()
@@ -6017,7 +6092,7 @@ class SumoDatabase(private val context: Context) {
                     fun appendField(v: String?) {
                         if (!v.isNullOrBlank()) {
                             appendNormalizedToken(blobSb, v)
-                            blobSb.append('|')
+                            blobSb.append('\u0001')
                         }
                     }
                     appendField(shikona)
@@ -6051,16 +6126,12 @@ class SumoDatabase(private val context: Context) {
                         makuuchiWins = makuuchiWins,
                         yushoMakuuchi = yushoMakuuchi
                     )
-                    val heyaLatestNorm = if ('→' in heyaNorm) {
-                        heyaNorm.substringAfterLast('→').trim().removeSuffix("部屋")
-                    } else heyaNorm
                     val bpLatest = if ('→' in bpTrim) bpTrim.substringAfterLast('→').trim() else bpTrim
                     entries.add(
                         IndexedRikishi(
                             summary = summary,
                             isActive = isActive,
-                            heyaNorm = heyaNorm,
-                            heyaLatestNorm = heyaLatestNorm,
+                            heyaParts = heyaParts,
                             birthplaceTrim = bpTrim,
                             bpLatest = bpLatest,
                             universityTrim = uniTrim,
@@ -6172,7 +6243,7 @@ class SumoDatabase(private val context: Context) {
                 val item = source[i]
                 if (retiredFilter == 1 && !item.isActive) continue
                 if (retiredFilter == 2 && item.isActive) continue
-                if (heyaFilter != null && item.heyaNorm != heyaFilter && item.heyaLatestNorm != heyaFilter) continue
+                if (heyaFilter != null && heyaFilter !in item.heyaParts) continue
                 if (bpFilter != null && !item.birthplaceTrim.startsWith(bpFilter) && !item.bpLatest.startsWith(bpFilter)) continue
                 if (rankBit != 0 && (item.rankTierMask and rankBit) == 0) continue
                 if (uniFilter != null && item.universityTrim != uniFilter) continue

@@ -181,7 +181,12 @@ class GrandSumoApp : Application() {
         database.trimMemoryCaches()
     }
 
-    fun notifyDataUpdated(alsoClearImages: Boolean = false, liveTorikumiOnly: Boolean = false, alsoInvalidateBashos: Boolean = false) {
+    fun notifyDataUpdated(
+        alsoClearImages: Boolean = false,
+        liveTorikumiOnly: Boolean = false,
+        alsoInvalidateBashos: Boolean = false,
+        inventoryAlreadyRefreshed: Boolean = false
+    ) {
         if (liveTorikumiOnly && !alsoClearImages) {
             database.invalidateLiveTorikumiCaches(alsoInvalidateBashos = alsoInvalidateBashos)
         } else {
@@ -189,10 +194,15 @@ class GrandSumoApp : Application() {
             database.invalidateCaches(preserveImageInventory = true)
         }
         if (alsoClearImages) {
-            clearLocalBitmapCache()
-            appScope.launch(Dispatchers.IO) {
-                database.refreshImageInventory(force = true)
+            if (inventoryAlreadyRefreshed) {
+                // SyncEngine already ran refreshImageInventory(force=true) and clearLocalBitmapCache()
                 _imageReloadTick.update { it + 1 }
+            } else {
+                clearLocalBitmapCache()
+                appScope.launch(Dispatchers.IO) {
+                    database.refreshImageInventory(force = true)
+                    _imageReloadTick.update { it + 1 }
+                }
             }
         }
         _dataRevision.update { it + 1 }
@@ -338,7 +348,8 @@ class GrandSumoApp : Application() {
             res.onSuccess { live ->
                 val syncedAt = syncEngine.getLastSyncCompletedEpochMs()
                 val newBanzukeBid = live.banzukeUpdatedBashoId?.takeIf { it.isNotBlank() }
-                val jump = if (newBanzukeBid != null && !live.liveChanged) {
+                // Only attach Torikumi jump target when live bouts actually changed (not on patch/image-only heals)
+                val jump = if (!live.liveChanged) {
                     null
                 } else {
                     live.bashoId.takeIf { it.isNotBlank() && live.dayParam > 0 }?.let { it to live.dayParam }
@@ -352,7 +363,8 @@ class GrandSumoApp : Application() {
                         notifyDataUpdated(
                             alsoClearImages = hasPatches || hasHealedImages,
                             liveTorikumiOnly = !needsFullCacheRefresh,
-                            alsoInvalidateBashos = live.insertedNewBasho || hasBanzukeUpdate
+                            alsoInvalidateBashos = live.insertedNewBasho || hasBanzukeUpdate,
+                            inventoryAlreadyRefreshed = hasPatches || hasHealedImages
                         )
                     }
                     val toastId = System.currentTimeMillis()

@@ -261,7 +261,8 @@ fun TorikumiScreen(
         }
         if (allBashos !== loadedBashos) allBashos = loadedBashos
         if (selectedBashoId.isBlank()) {
-            loadedBashos.firstOrNull()?.bashoId?.let { selectedBashoId = it }
+            val latestTori = db.getLatestTorikumiBashoId()
+            (latestTori ?: loadedBashos.firstOrNull()?.bashoId)?.let { selectedBashoId = it }
         }
     }
 

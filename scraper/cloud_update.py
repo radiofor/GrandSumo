@@ -2197,11 +2197,23 @@ def _recompute_banzuke_and_rikishi_aggregates(conn: sqlite3.Connection, basho_id
                     makuuchi_record_raw = CASE WHEN ? > 0 THEN ? ELSE makuuchi_record_raw END,
                     makuuchi_win_rate = CASE WHEN ? > 0 THEN ? ELSE makuuchi_win_rate END,
                     jun_yusho_makuuchi = ?
-                WHERE id = ? AND (debut_basho IS NULL OR debut_basho >= '195801')
+                WHERE id = ? AND (debut_basho >= '195801' OR (debut_basho IS NULL AND (SELECT MIN(basho_id) FROM banzuke WHERE rikishi_id = rikishi.id) >= '195801'))
                 """,
                 (cw, cl, ca, cb, c_raw, c_wr, mb, mw, mb, ml, mb, ma, mb, mb, mb, m_raw, mb, m_wr, jun_y, rid),
             )
         # Recompute official JSA consecutive bout streaks for affected wrestlers
+        _held_rows = conn.execute(
+            "SELECT basho_id FROM banzuke GROUP BY basho_id HAVING SUM(COALESCE(wins, 0)) > 0 ORDER BY basho_id"
+        ).fetchall()
+        _held_idx = {str(r[0]): i for i, r in enumerate(_held_rows)}
+        _latest_held = str(_held_rows[-1][0]) if _held_rows else None
+        _latest_in_prog = False
+        if _latest_held:
+            _fin_cnt = conn.execute(
+                "SELECT COUNT(*) FROM banzuke WHERE basho_id = ? AND division_code = 1 AND (COALESCE(wins, 0) + COALESCE(losses, 0) + COALESCE(absences, 0)) >= 15",
+                (_latest_held,),
+            ).fetchone()[0]
+            _latest_in_prog = (_fin_cnt == 0)
         _covid_exempt = {
             (6, "202207"), (1782, "202207"), (2256, "202207"), (2497, "202207"),
             (2098, "202101"), (381, "202009"), (381, "202207"), (405, "202103"),
@@ -2221,6 +2233,7 @@ def _recompute_banzuke_and_rikishi_aggregates(conn: sqlite3.Connection, basho_id
         ).fetchall()
         _cur_rid = None
         _cur_all = _best_all = _cur_maku = _best_maku = 0
+        _prev_hidx = -1
         _upd_streaks = []
         for _rid, _bid, _div, _w, _l, _ab, _hoshi in _brows:
             if _rid != _cur_rid:
@@ -2228,27 +2241,45 @@ def _recompute_banzuke_and_rikishi_aggregates(conn: sqlite3.Connection, basho_id
                     _upd_streaks.append((_best_all or None, _best_maku or None, _cur_rid))
                 _cur_rid = _rid
                 _cur_all = _best_all = _cur_maku = _best_maku = 0
+                _prev_hidx = -1
+            _hidx = _held_idx.get(str(_bid))
+            if _hidx is None:
+                continue
+            if _prev_hidx >= 0 and (_hidx - _prev_hidx) > 1:
+                _cur_all = _cur_maku = 0
+            _prev_hidx = _hidx
             if _div == 8:
                 _cur_all = _cur_maku = 0
                 continue
-            if _w == 0 and _l == 0 and _ab == 0:
-                continue
             _is_cov = (_rid, _bid) in _covid_exempt
+            if _w == 0 and _l == 0 and _ab == 0:
+                _ongoing_unstarted = _latest_in_prog and str(_bid) == _latest_held and (not _hoshi or ("休" not in _hoshi and "■" not in _hoshi))
+                if not _is_cov and not _ongoing_unstarted:
+                    _cur_all = _cur_maku = 0
+                continue
             _fp = _hoshi.count("■") if _hoshi else 0
             _fought = max(0, _w + _l - _fp)
+            _dec_lim = _w + _l + _ab
             if _is_cov or (_ab == 0 and _fp == 0):
                 _cur_all += _fought
                 if _cur_all > _best_all:
                     _best_all = _cur_all
             elif _hoshi:
                 if _div <= 2:
+                    _dpos = 0
                     for _ch in _hoshi:
                         if _ch in _fought_chars:
+                            _dpos += 1
                             _cur_all += 1
                             if _cur_all > _best_all:
                                 _best_all = _cur_all
                         elif _ch in ("■", "休"):
+                            _dpos += 1
                             _cur_all = 0
+                        elif _ch == "-":
+                            if _ab > 0 and _dpos < _dec_lim:
+                                _cur_all = 0
+                            _dpos += 1
                 elif _fp > 0:
                     for _ch in _hoshi.split("■", 1)[0]:
                         if _ch in _fought_chars:
@@ -2266,13 +2297,20 @@ def _recompute_banzuke_and_rikishi_aggregates(conn: sqlite3.Connection, basho_id
                     if _cur_maku > _best_maku:
                         _best_maku = _cur_maku
                 elif _hoshi:
+                    _dpos = 0
                     for _ch in _hoshi:
                         if _ch in _fought_chars:
+                            _dpos += 1
                             _cur_maku += 1
                             if _cur_maku > _best_maku:
                                 _best_maku = _cur_maku
                         elif _ch in ("■", "休"):
+                            _dpos += 1
                             _cur_maku = 0
+                        elif _ch == "-":
+                            if _ab > 0 and _dpos < _dec_lim:
+                                _cur_maku = 0
+                            _dpos += 1
                 else:
                     _cur_maku = 0
             else:
@@ -2904,10 +2942,13 @@ def update_active_profiles_from_jsa(
                 (new_m_h, new_m_w, target_basho, rid),
             )
 
-        # Portraits: always derive canonical local path from current JSA photo URL so URL changes never stick to stale paths
+        # Portraits: derive canonical local path from current JSA photo URL; never overwrite real portrait with placeholder
         p_photo = prof.get("photo_url")
         p_thumb = prof.get("thumb_url")
-        if p_photo:
+        _is_placeholder_photo = bool(p_photo) and ("no_photo" in p_photo.lower() or "no_image" in p_photo.lower())
+        _ex_photo_lp = str(ex.get("photo_local_path") or "")
+        _has_real_existing = bool(_ex_photo_lp) and ("no_photo" not in _ex_photo_lp.lower() and "no_image" not in _ex_photo_lp.lower())
+        if p_photo and not (_is_placeholder_photo and _has_real_existing):
             def _jsa_img_lp(u: str, fallback_dir: str) -> str:
                 if "/img/sumo_data/" in u:
                     return "images/" + u.split("/img/sumo_data/", 1)[1].lstrip("/")
@@ -3398,6 +3439,8 @@ _ALLOWED_REPLAY_TABLES = {
     "rikishi_measurements", "rikishi_shikona_history",
     "rikishi_questionnaire", "rikishi_related",
     "heya", "heya_staff", "heya_rikishi_roster",
+    "kimarite", "kimarite_top_rikishi", "kimarite_rare_winners",
+    "rekidai_yokozuna_ozeki",
 }
 
 
@@ -3482,9 +3525,21 @@ def replay_pending_patches(
                 if not valid_set:
                     continue
                 if tbl == "rikishi":
+                    # Reconcile any non-PK UNIQUE collisions (nsk_id / sumo_api_id / sumodb_id) on different IDs
+                    # before ON CONFLICT(id) upsert so merged/remapped patches never raise IntegrityError.
                     for r in rows:
-                        if r.get("id") is not None:
-                            replayed_fts_rids.add(int(r["id"]))
+                        pid_val = r.get("id")
+                        if pid_val is None:
+                            continue
+                        pid_int = int(pid_val)
+                        replayed_fts_rids.add(pid_int)
+                        for ucol in ("nsk_id", "sumo_api_id", "sumodb_id"):
+                            uval = r.get(ucol)
+                            if uval is not None:
+                                conn.execute(
+                                    f"UPDATE rikishi SET {ucol} = NULL WHERE {ucol} = ? AND id != ?",
+                                    (uval, pid_int),
+                                )
                 elif tbl == "torikumi":
                     slices = {
                         (str(r.get("basho_id") or ""), int(r.get("day") or 0), int(r.get("is_playoff") or 0))
@@ -3510,16 +3565,43 @@ def replay_pending_patches(
                     for nid in nsks:
                         conn.execute("DELETE FROM rikishi_related WHERE source_nsk_id = ?", (nid,))
 
-                ins_cols = [c for c in rows[0].keys() if c in valid_set and not (tbl == "torikumi" and c == "id")]
-                if not ins_cols:
-                    continue
-                col_sql = ", ".join(ins_cols)
-                ph_sql = ", ".join("?" for _ in ins_cols)
-                verb = "INSERT INTO" if tbl == "torikumi" else "INSERT OR REPLACE INTO"
-                conn.executemany(
-                    f"{verb} {tbl} ({col_sql}) VALUES ({ph_sql})",
-                    [tuple(r.get(c) for c in ins_cols) for r in rows],
-                )
+                # Group rows by exact valid column signature so heterogeneous-key partial patches
+                # never drop keys or overwrite absent fields with NULL.
+                grouped_rows: Dict[Tuple[str, ...], List[Dict[str, Any]]] = {}
+                for r in rows:
+                    r_cols = tuple(c for c in r.keys() if c in valid_set and not (tbl == "torikumi" and c == "id"))
+                    if r_cols:
+                        grouped_rows.setdefault(r_cols, []).append(r)
+
+                _img_keep_cols = {"photo_local_path", "thumb_local_path", "sumodb_photo_local_path", "tegata_local_path"}
+                for ins_cols, batch_rows in grouped_rows.items():
+                    col_sql = ", ".join(ins_cols)
+                    ph_sql = ", ".join("?" for _ in ins_cols)
+                    if tbl == "rikishi" and "id" in ins_cols:
+                        upd_parts = []
+                        for _c in ins_cols:
+                            if _c == "id":
+                                continue
+                            if _c in _img_keep_cols:
+                                upd_parts.append(f"{_c} = COALESCE(NULLIF(TRIM(excluded.{_c}), ''), rikishi.{_c})")
+                            else:
+                                upd_parts.append(f"{_c} = excluded.{_c}")
+                        if upd_parts:
+                            conn.executemany(
+                                f"INSERT INTO rikishi ({col_sql}) VALUES ({ph_sql}) ON CONFLICT(id) DO UPDATE SET {', '.join(upd_parts)}",
+                                [tuple(r.get(c) for c in ins_cols) for r in batch_rows],
+                            )
+                        else:
+                            conn.executemany(
+                                f"INSERT OR IGNORE INTO rikishi ({col_sql}) VALUES ({ph_sql})",
+                                [tuple(r.get(c) for c in ins_cols) for r in batch_rows],
+                            )
+                    else:
+                        verb = "INSERT INTO" if tbl == "torikumi" else "INSERT OR REPLACE INTO"
+                        conn.executemany(
+                            f"{verb} {tbl} ({col_sql}) VALUES ({ph_sql})",
+                            [tuple(r.get(c) for c in ins_cols) for r in batch_rows],
+                        )
             for rid_v in (doc.get("fts_rebuild_rikishi_ids") or []):
                 if rid_v is not None:
                     replayed_fts_rids.add(int(rid_v))
@@ -3531,8 +3613,152 @@ def replay_pending_patches(
         applied.add(pid)
         replayed += 1
     if replayed_fts_rids:
+        _sorted_rids = sorted(replayed_fts_rids)
         with conn:
-            _rebuild_fts_for_rids(conn, sorted(replayed_fts_rids))
+            # Keep win-rate & consecutive-bout metrics fresh after replaying older 82-col or partial patches
+            _rcols = {str(r[1]) for r in conn.execute("PRAGMA table_info(rikishi)").fetchall()}
+            if {"career_win_rate", "makuuchi_win_rate", "max_consecutive_bouts", "max_makuuchi_consecutive_bouts"}.issubset(_rcols):
+                _held_rows = conn.execute(
+                    "SELECT basho_id FROM banzuke GROUP BY basho_id HAVING SUM(COALESCE(wins, 0)) > 0 ORDER BY basho_id"
+                ).fetchall()
+                _held_idx = {str(r[0]): i for i, r in enumerate(_held_rows)}
+                _latest_held = str(_held_rows[-1][0]) if _held_rows else None
+                _latest_in_prog = bool(_latest_held) and (
+                    conn.execute(
+                        "SELECT COUNT(*) FROM banzuke WHERE basho_id = ? AND division_code = 1 AND (COALESCE(wins, 0) + COALESCE(losses, 0) + COALESCE(absences, 0)) >= 15",
+                        (_latest_held,),
+                    ).fetchone()[0]
+                    == 0
+                )
+                _covid_exempt = {
+                    (6, "202207"), (1782, "202207"), (2256, "202207"), (2497, "202207"),
+                    (2098, "202101"), (381, "202009"), (381, "202207"), (405, "202103"),
+                    (405, "202205"), (575, "202107"), (1335, "202103"), (1365, "202103"),
+                    (1665, "202103"), (1665, "202105"),
+                }
+                _fought_chars = set("○●□★☆△◇")
+                for _st in range(0, len(_sorted_rids), 400):
+                    _sub = _sorted_rids[_st:_st + 400]
+                    _ph = ",".join("?" for _ in _sub)
+                    conn.execute(
+                        f"""
+                        UPDATE rikishi
+                        SET career_win_rate = CASE
+                                WHEN COALESCE(career_wins, 0) + COALESCE(career_losses, 0) > 0
+                                THEN ROUND(100.0 * COALESCE(career_wins, 0) / (COALESCE(career_wins, 0) + COALESCE(career_losses, 0)), 2)
+                                ELSE NULL
+                            END,
+                            makuuchi_win_rate = CASE
+                                WHEN COALESCE(makuuchi_wins, 0) + COALESCE(makuuchi_losses, 0) > 0
+                                THEN ROUND(100.0 * COALESCE(makuuchi_wins, 0) / (COALESCE(makuuchi_wins, 0) + COALESCE(makuuchi_losses, 0)), 2)
+                                ELSE NULL
+                            END
+                        WHERE id IN ({_ph})
+                        """,
+                        _sub,
+                    )
+                    _brows = conn.execute(
+                        f"""
+                        SELECT rikishi_id, basho_id, division_code,
+                               COALESCE(wins, 0), COALESCE(losses, 0), COALESCE(absences, 0), hoshi_str
+                        FROM banzuke
+                        WHERE rikishi_id IN ({_ph}) AND division_code IN (1, 2, 3, 4, 5, 6, 8)
+                        ORDER BY rikishi_id, basho_id
+                        """,
+                        _sub,
+                    ).fetchall()
+                    _cur_rid = None
+                    _cur_all = _best_all = _cur_maku = _best_maku = 0
+                    _prev_hidx = -1
+                    _upd_s = []
+                    for _rid, _bid, _div, _w, _l, _ab, _hoshi in _brows:
+                        if _rid != _cur_rid:
+                            if _cur_rid is not None:
+                                _upd_s.append((_best_all or None, _best_maku or None, _cur_rid))
+                            _cur_rid = _rid
+                            _cur_all = _best_all = _cur_maku = _best_maku = 0
+                            _prev_hidx = -1
+                        _hidx = _held_idx.get(str(_bid))
+                        if _hidx is None:
+                            continue
+                        if _prev_hidx >= 0 and (_hidx - _prev_hidx) > 1:
+                            _cur_all = _cur_maku = 0
+                        _prev_hidx = _hidx
+                        if _div == 8:
+                            _cur_all = _cur_maku = 0
+                            continue
+                        _is_cov = (_rid, _bid) in _covid_exempt
+                        if _w == 0 and _l == 0 and _ab == 0:
+                            _ongoing_unstarted = _latest_in_prog and str(_bid) == _latest_held and (not _hoshi or ("休" not in _hoshi and "■" not in _hoshi))
+                            if not _is_cov and not _ongoing_unstarted:
+                                _cur_all = _cur_maku = 0
+                            continue
+                        _fp = _hoshi.count("■") if _hoshi else 0
+                        _fought = max(0, _w + _l - _fp)
+                        _dec_lim = _w + _l + _ab
+                        if _is_cov or (_ab == 0 and _fp == 0):
+                            _cur_all += _fought
+                            if _cur_all > _best_all:
+                                _best_all = _cur_all
+                        elif _hoshi:
+                            if _div <= 2:
+                                _dpos = 0
+                                for _ch in _hoshi:
+                                    if _ch in _fought_chars:
+                                        _dpos += 1
+                                        _cur_all += 1
+                                        if _cur_all > _best_all:
+                                            _best_all = _cur_all
+                                    elif _ch in ("■", "休"):
+                                        _dpos += 1
+                                        _cur_all = 0
+                                    elif _ch == "-":
+                                        if _ab > 0 and _dpos < _dec_lim:
+                                            _cur_all = 0
+                                        _dpos += 1
+                            elif _fp > 0:
+                                for _ch in _hoshi.split("■", 1)[0]:
+                                    if _ch in _fought_chars:
+                                        _cur_all += 1
+                                        if _cur_all > _best_all:
+                                            _best_all = _cur_all
+                                _cur_all = 0
+                            else:
+                                _cur_all = 0
+                        else:
+                            _cur_all = 0
+                        if _div == 1:
+                            if _is_cov or (_ab == 0 and _fp == 0):
+                                _cur_maku += _fought
+                                if _cur_maku > _best_maku:
+                                    _best_maku = _cur_maku
+                            elif _hoshi:
+                                _dpos = 0
+                                for _ch in _hoshi:
+                                    if _ch in _fought_chars:
+                                        _dpos += 1
+                                        _cur_maku += 1
+                                        if _cur_maku > _best_maku:
+                                            _best_maku = _cur_maku
+                                    elif _ch in ("■", "休"):
+                                        _dpos += 1
+                                        _cur_maku = 0
+                                    elif _ch == "-":
+                                        if _ab > 0 and _dpos < _dec_lim:
+                                            _cur_maku = 0
+                                        _dpos += 1
+                            else:
+                                _cur_maku = 0
+                        else:
+                            _cur_maku = 0
+                    if _cur_rid is not None:
+                        _upd_s.append((_best_all or None, _best_maku or None, _cur_rid))
+                    if _upd_s:
+                        conn.executemany(
+                            "UPDATE rikishi SET max_consecutive_bouts = ?, max_makuuchi_consecutive_bouts = ? WHERE id = ?",
+                            _upd_s,
+                        )
+            _rebuild_fts_for_rids(conn, _sorted_rids)
     if replayed or missing:
         print(f"[CloudUpdate] Prior patch replay: replayed={replayed}, missing_files={missing}, fts_rebuilt={len(replayed_fts_rids)}", flush=True)
     return replayed

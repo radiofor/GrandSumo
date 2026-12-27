@@ -58,6 +58,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
+import com.grandsumo.app.ui.theme.LocalImageReloadTick
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
@@ -705,11 +706,17 @@ fun <T> SegmentedTabGrid(
                         useGoldActive -> SumoColors.AwardGold
                         else -> Color.White
                     }
-                    val fontSp = when {
+                    val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
+                    val baseFontSp = when {
                         columnsPerRow >= 7 && label.length >= 3 -> 10.sp
                         columnsPerRow >= 6 && label.length >= 4 -> 10.5.sp
                         columnsPerRow >= 5 && label.length >= 5 -> 10.5.sp
                         else -> 11.5.sp
+                    }
+                    val fontSp = if (columnsPerRow >= 5 && fontScale > 1.15f) {
+                        (baseFontSp.value * (1.12f / fontScale).coerceIn(0.80f, 0.94f)).sp
+                    } else {
+                        baseFontSp
                     }
                     Box(
                         modifier = Modifier
@@ -1676,20 +1683,34 @@ fun FullscreenLocalImageDialog(
                 .background(Color.Black.copy(alpha = 0.94f))
                 .clickable(onClick = onDismiss)
         ) {
-            LocalSumoImage(
-                db = db,
-                localPath = localPath,
-                contentDescription = title,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
-                    .padding(horizontal = 12.dp, vertical = 56.dp),
-                contentScale = ContentScale.Fit,
-                maxDecodePx = 2048,
-                placeholderBackground = Color.Transparent
-            )
+            val reloadTick = LocalImageReloadTick.current
+            val imagePresent = remember(localPath, reloadTick) {
+                db.hasImageSync(localPath) || !db.isImageFileCached(localPath)
+            }
+            if (imagePresent) {
+                LocalSumoImage(
+                    db = db,
+                    localPath = localPath,
+                    contentDescription = title,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .statusBarsPadding()
+                        .navigationBarsPadding()
+                        .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                        .padding(horizontal = 12.dp, vertical = 56.dp),
+                    contentScale = ContentScale.Fit,
+                    maxDecodePx = 2048,
+                    placeholderBackground = Color.Transparent
+                )
+            } else {
+                Text(
+                    text = "画像が見つかりませんでした",
+                    style = SumoTightTextStyle,
+                    color = Color.White.copy(alpha = 0.72f),
+                    fontSize = 13.5.sp,
+                    modifier = Modifier.align(Alignment.Center)
+                )
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()

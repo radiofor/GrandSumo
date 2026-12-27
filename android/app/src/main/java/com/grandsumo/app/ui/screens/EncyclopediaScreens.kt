@@ -58,6 +58,7 @@ import com.grandsumo.app.data.AllTimeSanshoRow
 import com.grandsumo.app.data.AllTimeYushoRow
 import com.grandsumo.app.data.DivisionNames
 import com.grandsumo.app.data.KimariteItem
+import com.grandsumo.app.ui.theme.LocalImageReloadTick
 import com.grandsumo.app.data.KimariteLeaderItem
 import com.grandsumo.app.data.KimariteRareItem
 import com.grandsumo.app.data.MakuuchiRunnerUp
@@ -430,6 +431,13 @@ fun KimariteDetailScreen(
             itemCount = recentBouts.size,
             alwaysFull = true
         )
+        val kimReloadTick = LocalImageReloadTick.current
+        val hasKimPhoto = remember(k.photoLocalPath, kimReloadTick) {
+            !k.photoLocalPath.isNullOrBlank() && (db.hasImageSync(k.photoLocalPath) || !db.isImageFileCached(k.photoLocalPath))
+        }
+        val hasKimIllust = remember(k.illustActionLocalPath, kimReloadTick) {
+            !k.illustActionLocalPath.isNullOrBlank() && (db.hasImageSync(k.illustActionLocalPath) || !db.isImageFileCached(k.illustActionLocalPath))
+        }
         Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
         Box(modifier = Modifier.widthIn(max = 920.dp).fillMaxSize()) {
             LazyColumn(
@@ -437,8 +445,8 @@ fun KimariteDetailScreen(
                 modifier = Modifier.fillMaxSize().captureViewport(kimDetailCaptureTarget),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                // Visual showcase (photo + animated GIF, both fullscreen tappable!)
-                if (!k.photoLocalPath.isNullOrBlank() || !k.illustActionLocalPath.isNullOrBlank()) {
+                // Visual showcase (photo + animated GIF, both fullscreen tappable when present on disk!)
+                if (hasKimPhoto || hasKimIllust) {
                     item {
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -446,14 +454,14 @@ fun KimariteDetailScreen(
                                 .fillMaxWidth()
                                 .padding(horizontal = 12.dp, vertical = 8.dp)
                         ) {
-                            if (!k.photoLocalPath.isNullOrBlank()) {
+                            if (hasKimPhoto) {
                                 Column(
                                     modifier = Modifier
                                         .weight(1f)
                                         .clip(RoundedCornerShape(12.dp))
                                         .background(SumoColors.CardBg)
                                         .border(1.dp, SumoColors.TableBorder, RoundedCornerShape(12.dp))
-                                        .clickable { fullscreenPhoto = k.photoLocalPath to "${k.name}（写真）" }
+                                        .clickable { fullscreenPhoto = k.photoLocalPath!! to "${k.name}（写真）" }
                                         .padding(8.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally
                                 ) {
@@ -478,14 +486,14 @@ fun KimariteDetailScreen(
                                     )
                                 }
                             }
-                            if (!k.illustActionLocalPath.isNullOrBlank()) {
+                            if (hasKimIllust) {
                                 Column(
                                     modifier = Modifier
                                         .weight(1f)
                                         .clip(RoundedCornerShape(12.dp))
                                         .background(SumoColors.CardBg)
                                         .border(1.dp, SumoColors.TableBorder, RoundedCornerShape(12.dp))
-                                        .clickable { fullscreenPhoto = k.illustActionLocalPath to "${k.name}（関取くん図解）" }
+                                        .clickable { fullscreenPhoto = k.illustActionLocalPath!! to "${k.name}（関取くん図解）" }
                                         .padding(8.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally
                                 ) {
@@ -1289,7 +1297,11 @@ fun RekidaiScreen(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    if (!sel.photoLocalPath.isNullOrBlank()) {
+                    val dlgReloadTick = LocalImageReloadTick.current
+                    val hasDialogPhoto = remember(sel.photoLocalPath, dlgReloadTick) {
+                        !sel.photoLocalPath.isNullOrBlank() && (db.hasImageSync(sel.photoLocalPath) || !db.isImageFileCached(sel.photoLocalPath))
+                    }
+                    if (hasDialogPhoto) {
                         LocalSumoImage(
                             db = db,
                             localPath = sel.photoLocalPath,
@@ -1300,7 +1312,7 @@ fun RekidaiScreen(
                                 .height(150.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .border(0.8.dp, SumoColors.TableBorder, RoundedCornerShape(8.dp))
-                                .clickable { fullscreenPhoto = sel.photoLocalPath to sel.shikona },
+                                .clickable { fullscreenPhoto = sel.photoLocalPath!! to sel.shikona },
                             contentScale = ContentScale.Crop,
                             alignment = Alignment.TopCenter,
                             maxDecodePx = 640
@@ -2276,7 +2288,7 @@ private fun SanshoGroupRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(IntrinsicSize.Min),
+            .height(IntrinsicSize.Max),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -2344,6 +2356,7 @@ private fun SanshoGroupRow(
                                 fontWeight = FontWeight.Medium,
                                 color = SumoColors.Link,
                                 maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 softWrap = false
                             )
                         }
@@ -2431,7 +2444,7 @@ fun RecordsScreen(
                     "makuuchi_win_rate" -> "幕内200番以上対象"
                     "makuuchi_bouts" -> "幕内出場回数・場所数"
                     "career_bouts" -> "通算出場回数・場所数"
-                    "consecutive_bouts" -> "初土俵からの連続出場"
+                    "consecutive_bouts" -> "通算最多連続出場（休場なし）"
                     else -> null
                 }
                 val recCaptureTarget = rememberLazyCaptureTarget(
@@ -2447,14 +2460,46 @@ fun RecordsScreen(
                     headerItemCount = if (modeTrailingNote != null) 1 else 0,
                     itemsPerRow = recCols
                 )
-                val rankedRows = remember(snapList, recCols) {
-                    snapList.mapIndexed { idx, entry -> idx to entry }.chunked(recCols)
+                val rankedRows = remember(snapList, activeMode, recCols) {
+                    fun metricKey(e: RikishiRankTierEntry): Long = when (activeMode) {
+                        "makuuchi" -> (e.summary.makuuchiWins ?: 0).toLong()
+                        "makuuchi_win_rate" -> kotlin.math.round((e.makuuchiWinRate ?: 0.0) * 100.0).toLong()
+                        "yusho" -> (e.summary.yushoMakuuchi ?: 0).toLong()
+                        "jun_yusho" -> (e.junYushoMakuuchi ?: 0).toLong()
+                        "sansho" -> (e.sanshoTotal ?: 0).toLong()
+                        "kinboshi" -> (e.kinboshiCount ?: 0).toLong()
+                        "makuuchi_bouts", "makuuchi_basho" -> ((e.summary.makuuchiWins ?: 0) + (e.makuuchiLosses ?: 0)).toLong()
+                        "career_bouts", "career_basho" -> ((e.summary.careerWins ?: 0) + (e.careerLosses ?: 0)).toLong()
+                        "consecutive_bouts" -> (e.maxConsecutiveBouts ?: 0).toLong()
+                        else -> (e.summary.careerWins ?: 0).toLong()
+                    }
+                    var lastRank = 1
+                    var prevVal: Long? = null
+                    snapList.mapIndexed { idx, entry ->
+                        val v = metricKey(entry)
+                        val rank = if (prevVal != null && v == prevVal) lastRank else (idx + 1)
+                        lastRank = rank
+                        prevVal = v
+                        rank to entry
+                    }.chunked(recCols)
                 }
                 Box(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
                 LazyColumn(state = pageListState, modifier = Modifier.fillMaxSize().captureViewport(recCaptureTarget), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (modeTrailingNote != null) {
                         item(key = "rec_banner_$activeMode", contentType = "rec_banner") {
                             SectionBanner("${modeTitle}ランキング", modeTrailingNote)
+                        }
+                    }
+                    if (rankedRows.isEmpty()) {
+                        item(key = "rec_empty_$activeMode") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 44.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("該当する記録がありません", fontSize = 13.sp, color = SumoColors.MutedText)
+                            }
                         }
                     }
                     items(
@@ -2468,25 +2513,25 @@ fun RecordsScreen(
                             horizontalSpacing = 8.dp,
                             modifier = Modifier.padding(horizontal = 12.dp)
                         ) { pair, itemMod ->
-                            val (idx, entry) = pair
+                            val (rank, entry) = pair
                             val r = entry.summary
                             val stat = when (activeMode) {
-                                "makuuchi" -> "${idx + 1}位 ${r.makuuchiWins ?: 0}勝"
-                                "makuuchi_win_rate" -> "${idx + 1}位 ${String.format(Locale.US, "%.1f%%", entry.makuuchiWinRate ?: 0.0)}"
-                                "yusho" -> "${idx + 1}位 ${r.yushoMakuuchi ?: 0}回"
-                                "jun_yusho" -> "${idx + 1}位 ${entry.junYushoMakuuchi ?: 0}回"
-                                "sansho" -> "${idx + 1}位 ${entry.sanshoTotal ?: 0}回"
-                                "kinboshi" -> "${idx + 1}位 ${entry.kinboshiCount ?: 0}個"
+                                "makuuchi" -> "${rank}位 ${r.makuuchiWins ?: 0}勝"
+                                "makuuchi_win_rate" -> "${rank}位 ${String.format(Locale.US, "%.2f%%", entry.makuuchiWinRate ?: 0.0)}"
+                                "yusho" -> "${rank}位 ${r.yushoMakuuchi ?: 0}回"
+                                "jun_yusho" -> "${rank}位 ${entry.junYushoMakuuchi ?: 0}回"
+                                "sansho" -> "${rank}位 ${entry.sanshoTotal ?: 0}回"
+                                "kinboshi" -> "${rank}位 ${entry.kinboshiCount ?: 0}個"
                                 "makuuchi_bouts", "makuuchi_basho" -> {
                                     val bouts = (r.makuuchiWins ?: 0) + (entry.makuuchiLosses ?: 0)
-                                    "${idx + 1}位 ${String.format(Locale.US, "%,d", bouts)}回"
+                                    "${rank}位 ${String.format(Locale.US, "%,d", bouts)}回"
                                 }
                                 "career_bouts", "career_basho" -> {
                                     val bouts = (r.careerWins ?: 0) + (entry.careerLosses ?: 0)
-                                    "${idx + 1}位 ${String.format(Locale.US, "%,d", bouts)}回"
+                                    "${rank}位 ${String.format(Locale.US, "%,d", bouts)}回"
                                 }
-                                "consecutive_bouts" -> "${idx + 1}位 ${String.format(Locale.US, "%,d", entry.maxConsecutiveBouts ?: 0)}回"
-                                else -> "${idx + 1}位 ${r.careerWins ?: 0}勝"
+                                "consecutive_bouts" -> "${rank}位 ${String.format(Locale.US, "%,d", entry.maxConsecutiveBouts ?: 0)}回"
+                                else -> "${rank}位 ${r.careerWins ?: 0}勝"
                             }
                             val subStat = when (activeMode) {
                                 "makuuchi_win_rate" -> "${r.makuuchiWins ?: 0}勝${entry.makuuchiLosses ?: 0}敗"

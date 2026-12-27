@@ -954,7 +954,7 @@ private fun HomeSyncControls(
                             .clip(HOME_PILL_SHAPE_18)
                             .background(bgColor)
                             .border(0.8.dp, borderColor, HOME_PILL_SHAPE_18)
-                            .clickable {
+                            .clickable(enabled = (curMode == mode && toast != null)) {
                                 app.dismissStatusToast()
                                 val jump = t.jumpTarget
                                 val jumpBz = t.jumpBanzukeBashoId

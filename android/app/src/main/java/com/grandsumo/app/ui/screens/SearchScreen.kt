@@ -258,13 +258,16 @@ fun SearchScreen(
     val isWideFilterBar = layout.contentWidthDp >= 780.dp
     val isCapturing = LocalIsCapturing.current
 
-    // Race-free infinite scroll: paused while LongCaptureEngine scrolls so capture respects current page batch
+    // Race-free infinite scroll: paused while LongCaptureEngine scrolls or while a new query debounce is pending
     LaunchedEffect(listState, gridCols, query, retiredFilter, selectedHeya, selectedBirthplace, selectedRankTier, selectedUni, sortMode, dataRevision, isCapturing) {
         if (isCapturing) return@LaunchedEffect
+        val currentSig = "$query|$retiredFilter|$selectedHeya|$selectedBirthplace|$selectedRankTier|$selectedUni|$sortMode"
         snapshotFlow {
             val loaded = results.size
             val total = totalCount
-            if (isInitialLoading || !hasMore || loaded == 0 || loaded >= total) {
+            if (isInitialLoading || !hasMore || loaded == 0 || loaded >= total ||
+                lastLoadedSignature != currentSig || lastLoadedRev != dataRevision
+            ) {
                 false
             } else {
                 val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
@@ -275,7 +278,9 @@ fun SearchScreen(
             .distinctUntilChanged()
             .filter { it }
             .collect {
-                if (!isInitialLoading && !loadingMore && hasMore && results.size < totalCount) {
+                if (!isInitialLoading && !loadingMore && hasMore && results.size < totalCount &&
+                    lastLoadedSignature == currentSig && lastLoadedRev == dataRevision
+                ) {
                     val genAtStart = searchGeneration
                     loadingMore = true
                     try {

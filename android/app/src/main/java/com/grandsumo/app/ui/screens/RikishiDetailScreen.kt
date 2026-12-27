@@ -58,6 +58,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import kotlin.math.roundToInt
 import androidx.compose.ui.text.font.FontWeight
+import com.grandsumo.app.ui.theme.LocalImageReloadTick
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
@@ -531,11 +532,11 @@ fun RikishiDetailScreen(
     onOpenHeya: (Int) -> Unit
 ) {
     val dataRevision = LocalDataRevision.current
-    val initialProfile = remember(rikishiId, dataRevision) { db.peekRikishiProfile(rikishiId) }
-    val initialBanzuke = remember(rikishiId, dataRevision) { db.peekRikishiBanzukeHistory(rikishiId) }
-    val initialH2H = remember(rikishiId, dataRevision) { db.peekRikishiH2HSummary(rikishiId) }
-    val initialKimPair = remember(rikishiId, dataRevision) { db.peekRikishiKimariteStatsPair(rikishiId) }
-    val initialMeasure = remember(rikishiId, dataRevision) { db.peekRikishiMeasurements(rikishiId) }
+    val initialProfile = remember(rikishiId) { db.peekRikishiProfile(rikishiId) }
+    val initialBanzuke = remember(rikishiId) { db.peekRikishiBanzukeHistory(rikishiId) }
+    val initialH2H = remember(rikishiId) { db.peekRikishiH2HSummary(rikishiId) }
+    val initialKimPair = remember(rikishiId) { db.peekRikishiKimariteStatsPair(rikishiId) }
+    val initialMeasure = remember(rikishiId) { db.peekRikishiMeasurements(rikishiId) }
 
     var profile by remember(rikishiId) { mutableStateOf(initialProfile) }
     var profileLoaded by remember(rikishiId) { mutableStateOf(initialProfile != null) }
@@ -577,9 +578,8 @@ fun RikishiDetailScreen(
     }
 
     LaunchedEffect(rikishiId, selectedTab, dataRevision) {
-        if (selectedTab != 0 && loadedTabRevs[selectedTab] != dataRevision) {
+        if (selectedTab >= 2 && loadedTabRevs[selectedTab] != dataRevision) {
             when (selectedTab) {
-                1 -> banzukeHist = db.getRikishiBanzukeHistory(rikishiId)
                 2 -> h2hList = db.getRikishiH2HSummary(rikishiId)
                 3 -> {
                     val pair = db.getRikishiKimariteStatsPair(rikishiId)
@@ -633,29 +633,49 @@ fun RikishiDetailScreen(
             modifier = Modifier.weight(1f)
         ) {
             val loadedProfile = p ?: return@AnimatedVisibility
-            val mainPhoto = loadedProfile.photoLocalPath ?: loadedProfile.sumodbPhotoLocalPath ?: loadedProfile.thumbLocalPath
+            val imageReloadTick = LocalImageReloadTick.current
+            val mainPhoto = remember(
+                loadedProfile.photoLocalPath,
+                loadedProfile.sumodbPhotoLocalPath,
+                loadedProfile.thumbLocalPath,
+                imageReloadTick
+            ) {
+                val candidates = listOfNotNull(
+                    loadedProfile.photoLocalPath?.takeIf { it.isNotBlank() },
+                    loadedProfile.sumodbPhotoLocalPath?.takeIf { it.isNotBlank() },
+                    loadedProfile.thumbLocalPath?.takeIf { it.isNotBlank() }
+                )
+                candidates.firstOrNull { db.hasImageSync(it) }
+                    ?: candidates.firstOrNull { !db.isImageFileCached(it) }
+            }
+            val mainPhotoExists = remember(mainPhoto, imageReloadTick) {
+                !mainPhoto.isNullOrBlank() && (db.hasImageSync(mainPhoto) || !db.isImageFileCached(mainPhoto))
+            }
             val isProfileActive = !loadedProfile.isRetired && !loadedProfile.currentRank.isNullOrBlank()
             val rankLine = if (isProfileActive) {
                 "現役：${loadedProfile.currentRank}"
             } else {
                 "最高位：${formatProfileHighestRankDisplay(loadedProfile) ?: "不明"}（引退）"
             }
-            val heroStats = buildList {
-                loadedProfile.careerWins?.let { add(Triple("通算", "${it}勝", false)) }
-                loadedProfile.makuuchiWins?.let { if (it > 0) add(Triple("幕内", "${it}勝", false)) }
-                loadedProfile.yushoMakuuchi?.let { if (it > 0) add(Triple("幕内優勝", "${it}回", true)) }
-                loadedProfile.junYushoMakuuchi?.let { if (it > 0) add(Triple("準優勝", "${it}回", false)) }
-                val cWr = loadedProfile.careerWinRate
-                val mWr = if ((loadedProfile.makuuchiWins ?: 0) > 0) loadedProfile.makuuchiWinRate else null
-                if (size == 1 && cWr != null) {
-                    add(Triple("通算勝率", String.format(Locale.US, "%.1f%%", cWr), false))
-                } else if (size == 2) {
-                    if (cWr != null) add(Triple("通算勝率", String.format(Locale.US, "%.1f%%", cWr), false))
-                    if (mWr != null) add(Triple("幕内勝率", String.format(Locale.US, "%.1f%%", mWr), false))
-                } else if (size == 3) {
-                    val wr = mWr ?: cWr
-                    val wrLabel = if (mWr != null) "幕内勝率" else "通算勝率"
-                    if (wr != null) add(Triple(wrLabel, String.format(Locale.US, "%.1f%%", wr), false))
+            val heroStats = remember(loadedProfile) {
+                buildList {
+                    loadedProfile.careerWins?.let { add(Triple("通算", "${it}勝", false)) }
+                    loadedProfile.makuuchiWins?.let { if (it > 0) add(Triple("幕内", "${it}勝", false)) }
+                    loadedProfile.yushoMakuuchi?.let { if (it > 0) add(Triple("幕内優勝", "${it}回", true)) }
+                    loadedProfile.junYushoMakuuchi?.let { if (it > 0) add(Triple("準優勝", "${it}回", false)) }
+                    val cWr = loadedProfile.careerWinRate
+                    val mBouts = (loadedProfile.makuuchiWins ?: 0) + (loadedProfile.makuuchiLosses ?: 0)
+                    val mWr = if (mBouts > 0) loadedProfile.makuuchiWinRate else null
+                    if (size == 1 && cWr != null) {
+                        add(Triple("通算勝率", String.format(Locale.US, "%.1f%%", cWr), false))
+                    } else if (size == 2) {
+                        if (cWr != null) add(Triple("通算勝率", String.format(Locale.US, "%.1f%%", cWr), false))
+                        if (mWr != null) add(Triple("幕内勝率", String.format(Locale.US, "%.1f%%", mWr), false))
+                    } else if (size == 3) {
+                        val wr = mWr ?: cWr
+                        val wrLabel = if (mWr != null) "幕内勝率" else "通算勝率"
+                        if (wr != null) add(Triple(wrLabel, String.format(Locale.US, "%.1f%%", wr), false))
+                    }
                 }
             }
 
@@ -733,6 +753,7 @@ fun RikishiDetailScreen(
                             0 -> ProfileBasicTab(
                                 db = db,
                                 p = loadedProfile,
+                                mainPhotoPath = mainPhoto,
                                 banzukeHist = banzukeHist,
                                 shikonaStages = shikonaStages,
                                 questionnaire = questionnaire,
@@ -795,26 +816,30 @@ fun RikishiDetailScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Box(modifier = Modifier.fillMaxWidth()) {
-                            LocalSumoImage(
-                                db = db,
-                                localPath = mainPhoto,
-                                contentDescription = loadedProfile.shikona,
-                                modifier = Modifier
-                                    .align(Alignment.TopCenter)
-                                    .width(photoW)
-                                    .height(photoH)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .border(1.6.dp, SumoColors.Gold.copy(alpha = 0.78f), RoundedCornerShape(12.dp))
-                                    .let { m -> if (!mainPhoto.isNullOrBlank()) m.clickable { fullscreenPhoto = mainPhoto to cleanShikonaDisplay(loadedProfile.shikona) } else m },
-                                contentScale = ContentScale.Crop,
-                                alignment = Alignment.TopCenter,
-                                placeholderText = cleanShikonaDisplay(loadedProfile.shikona),
-                                maxDecodePx = 960
-                            )
-                            heroAgeBadge(Modifier.align(Alignment.TopEnd))
+                        LocalSumoImage(
+                            db = db,
+                            localPath = mainPhoto,
+                            contentDescription = loadedProfile.shikona,
+                            modifier = Modifier
+                                .width(photoW)
+                                .height(photoH)
+                                .clip(RoundedCornerShape(12.dp))
+                                .border(1.6.dp, SumoColors.Gold.copy(alpha = 0.78f), RoundedCornerShape(12.dp))
+                                .let { m -> if (mainPhotoExists && !mainPhoto.isNullOrBlank()) m.clickable { fullscreenPhoto = mainPhoto to cleanShikonaDisplay(loadedProfile.shikona) } else m },
+                            contentScale = ContentScale.Crop,
+                            alignment = Alignment.TopCenter,
+                            placeholderText = cleanShikonaDisplay(loadedProfile.shikona),
+                            maxDecodePx = 960
+                        )
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                            itemVerticalAlignment = Alignment.CenterVertically
+                        ) {
+                            heroRankBadge()
+                            heroAgeBadge(Modifier)
                         }
-                        heroRankBadge()
                         if (heroStats.isNotEmpty()) {
                             HeroStatsBar(stats = heroStats, maxColumns = 2)
                         }
@@ -861,7 +886,7 @@ fun RikishiDetailScreen(
                                     .height(portraitH)
                                     .clip(RoundedCornerShape(10.dp))
                                     .border(1.5.dp, SumoColors.Gold.copy(alpha = 0.72f), RoundedCornerShape(10.dp))
-                                    .let { m -> if (!mainPhoto.isNullOrBlank()) m.clickable { fullscreenPhoto = mainPhoto to cleanShikonaDisplay(loadedProfile.shikona) } else m },
+                                    .let { m -> if (mainPhotoExists && !mainPhoto.isNullOrBlank()) m.clickable { fullscreenPhoto = mainPhoto to cleanShikonaDisplay(loadedProfile.shikona) } else m },
                                 contentScale = ContentScale.Crop,
                                 alignment = Alignment.TopCenter,
                                 placeholderText = cleanShikonaDisplay(loadedProfile.shikona),
@@ -992,18 +1017,21 @@ private fun HeroStatsBar(
                                 )
                             }
                         } else {
+                            val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
+                            val compactLabelSp = if (fontScale > 1.15f) 9.sp else 10.sp
+                            val compactValueSp = if (fontScale > 1.15f) 11.5.sp else 13.sp
                             Row(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .padding(horizontal = 8.dp),
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    .padding(horizontal = if (fontScale > 1.15f) 5.dp else 7.dp),
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
                                     text = label,
                                     style = SumoTightTextStyle,
-                                    fontSize = 10.sp,
-                                    lineHeight = 12.sp,
+                                    fontSize = compactLabelSp,
+                                    lineHeight = (compactLabelSp.value + 1.5f).sp,
                                     color = Color.White.copy(alpha = 0.68f),
                                     fontWeight = FontWeight.Medium,
                                     maxLines = 1,
@@ -1014,8 +1042,8 @@ private fun HeroStatsBar(
                                 Text(
                                     text = value,
                                     style = SumoTightTextStyle,
-                                    fontSize = 13.sp,
-                                    lineHeight = 15.sp,
+                                    fontSize = compactValueSp,
+                                    lineHeight = (compactValueSp.value + 2f).sp,
                                     color = if (highlightGold) SumoColors.Gold else Color.White,
                                     fontWeight = FontWeight.ExtraBold,
                                     maxLines = 1,
@@ -1131,6 +1159,7 @@ private class RikishiAwardBuckets(
 private fun ProfileBasicTab(
     db: SumoDatabase,
     p: RikishiProfile,
+    mainPhotoPath: String?,
     banzukeHist: List<BanzukeRow>,
     shikonaStages: List<ShikonaStageStats>,
     questionnaire: List<QuestionnaireItem>,
@@ -1365,6 +1394,15 @@ private fun ProfileBasicTab(
             try { JSONObject(raw).optString("没年月日", "").ifBlank { null } } catch (_: Exception) { null }
         }
     }
+    val galleryReloadTick = LocalImageReloadTick.current
+    val sumodbPath = p.sumodbPhotoLocalPath?.takeIf { it.isNotBlank() }
+    val tegataPath = p.tegataLocalPath?.takeIf { it.isNotBlank() }
+    val hasExtraHistPhoto = remember(sumodbPath, mainPhotoPath, galleryReloadTick) {
+        sumodbPath != null && sumodbPath != mainPhotoPath && (db.hasImageSync(sumodbPath) || !db.isImageFileCached(sumodbPath))
+    }
+    val hasTegata = remember(tegataPath, galleryReloadTick) {
+        tegataPath != null && (db.hasImageSync(tegataPath) || !db.isImageFileCached(tegataPath))
+    }
     val tokuiTokens = remember(p.tokuiwaza) {
         p.tokuiwaza?.trim()?.ifBlank { null }
             ?.split(TOKUIWAZA_SPLIT_REGEX)
@@ -1553,10 +1591,10 @@ private fun ProfileBasicTab(
                     remember(p.makuuchiRecordRaw) { formatRecordLineNoSplit(p.makuuchiRecordRaw) },
                     collapsibleMaxLines = 3
                 )
-                val winRateSummary = remember(p.careerWinRate, p.makuuchiWinRate, p.makuuchiWins) {
+                val winRateSummary = remember(p.careerWinRate, p.makuuchiWinRate, p.makuuchiWins, p.makuuchiLosses) {
                     val parts = ArrayList<String>(2)
                     p.careerWinRate?.let { parts.add("通算 ${String.format(Locale.US, "%.1f%%", it)}") }
-                    if ((p.makuuchiWins ?: 0) > 0) {
+                    if (((p.makuuchiWins ?: 0) + (p.makuuchiLosses ?: 0)) > 0) {
                         p.makuuchiWinRate?.let { parts.add("幕内 ${String.format(Locale.US, "%.1f%%", it)}") }
                     }
                     parts.joinToString(" ／ ").ifBlank { null }
@@ -1721,8 +1759,6 @@ private fun ProfileBasicTab(
                 }
             }
 
-            val hasExtraHistPhoto = !p.photoLocalPath.isNullOrBlank() && !p.sumodbPhotoLocalPath.isNullOrBlank()
-            val hasTegata = !p.tegataLocalPath.isNullOrBlank()
             if (hasExtraHistPhoto || hasTegata) {
                 val galleryTitle = when {
                     hasExtraHistPhoto && hasTegata -> "写真・手形アーカイブ"
@@ -1741,23 +1777,23 @@ private fun ProfileBasicTab(
                         ) {
                             ProfileGalleryImageCard(
                                 db = db,
-                                localPath = p.sumodbPhotoLocalPath!!,
+                                localPath = sumodbPath!!,
                                 caption = "歴史写真",
                                 modifier = Modifier.weight(1f)
                             ) {
-                                onOpenImage(p.sumodbPhotoLocalPath, "${cleanName}（歴史写真）")
+                                onOpenImage(sumodbPath, "${cleanName}（歴史写真）")
                             }
                             ProfileGalleryImageCard(
                                 db = db,
-                                localPath = p.tegataLocalPath!!,
+                                localPath = tegataPath!!,
                                 caption = "手形",
                                 modifier = Modifier.weight(1f)
                             ) {
-                                onOpenImage(p.tegataLocalPath, "${cleanName} 手形")
+                                onOpenImage(tegataPath, "${cleanName} 手形")
                             }
                         }
                     } else {
-                        val imgPath = if (hasTegata) p.tegataLocalPath!! else p.sumodbPhotoLocalPath!!
+                        val imgPath = if (hasTegata) tegataPath!! else sumodbPath!!
                         val caption = if (hasTegata) "手形" else "歴史写真"
                         val title = if (hasTegata) "${cleanName} 手形" else "${cleanName}（歴史写真）"
                         Box(

@@ -319,12 +319,13 @@ class MainActivity : ComponentActivity() {
                 val dataRevision by app.dataRevision.collectAsState()
                 val imageReloadTick by app.imageReloadTick.collectAsState()
 
+                val syncUiState by app.syncState.collectAsState()
                 var dataReady by remember { mutableStateOf(database.hasAllInitialDataQuick()) }
                 var latestBashoId by remember { mutableStateOf(database.peekAllBashos().firstOrNull()?.bashoId ?: "") }
-                var latestTorikumiBashoId by remember { mutableStateOf(database.peekLatestTorikumiBashoId() ?: latestBashoId) }
+                var latestTorikumiBashoId by remember { mutableStateOf(database.peekLatestTorikumiBashoId() ?: "") }
 
-                // Verify DB & warm caches off Main Thread so Frame 0 never stalls on SQLite open/WAL switch
-                LaunchedEffect(dataReady, dataRevision) {
+                // Verify DB readiness strictly on dataReady transitions (avoid redundant isReady() on every sync tick)
+                LaunchedEffect(dataReady) {
                     if (dataReady) {
                         val valid = withContext(Dispatchers.IO) {
                             database.isReady() && database.hasImagesReadyQuick()
@@ -334,15 +335,25 @@ class MainActivity : ComponentActivity() {
                             dataReady = false
                             return@LaunchedEffect
                         }
-                        runCatching { database.getLatestBashoId() }.getOrNull()?.let { latestBashoId = it }
-                        runCatching { database.getLatestTorikumiBashoId() }.getOrNull()?.let { latestTorikumiBashoId = it }
-                        database.warmUpCoreCaches()
+                        if (syncEngine.autoCheckOnLaunch && syncEngine.baseUrl.isNotBlank()) {
+                            app.startLaunchAutoSyncIfNeeded()
+                        }
                     }
                 }
 
-                LaunchedEffect(dataReady) {
-                    if (dataReady && syncEngine.autoCheckOnLaunch && syncEngine.baseUrl.isNotBlank()) {
-                        app.startLaunchAutoSyncIfNeeded()
+                // Resolve latestBashoId & latestTorikumiBashoId atomically and warm caches once sync settles
+                LaunchedEffect(dataReady, dataRevision, syncUiState.progress.busy) {
+                    if (dataReady) {
+                        val (newLatest, newLatestTori) = withContext(Dispatchers.IO) {
+                            val b = runCatching { database.getLatestBashoId() }.getOrNull()
+                            val t = runCatching { database.getLatestTorikumiBashoId() }.getOrNull()
+                            b to t
+                        }
+                        if (!newLatest.isNullOrBlank()) latestBashoId = newLatest
+                        if (!newLatestTori.isNullOrBlank()) latestTorikumiBashoId = newLatestTori
+                        if (!syncUiState.progress.busy) {
+                            database.warmUpCoreCaches()
+                        }
                     }
                 }
 

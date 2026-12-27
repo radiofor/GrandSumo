@@ -639,7 +639,8 @@ class SyncEngine(
 
     private data class ManifestFetchResult(
         val text: String,
-        val viaCdnMirror: Boolean
+        val viaCdnMirror: Boolean,
+        val fromAuthoritativeOrigin: Boolean
     )
 
     private fun normalizeRelPath(raw: String): String {
@@ -692,9 +693,11 @@ class SyncEngine(
         }
     }
 
-    private suspend fun fetchManifestFromCdnMirrors(): String {
+    private suspend fun fetchManifestFromJsDelivrMirrors(): String {
         var lastErr: Throwable? = null
-        for (cdnBase in MEDIA_CDN_BASES) {
+        // jsDelivr mirrors only (raw.githubusercontent.com is raced separately as an authoritative origin)
+        val jsdBases = MEDIA_CDN_BASES.filter { it.contains("jsdelivr.net") }
+        for (cdnBase in jsdBases) {
             currentCoroutineContext().ensureActive()
             try {
                 val txt = fetchTextCancellable(
@@ -716,7 +719,8 @@ class SyncEngine(
     }
 
     private suspend fun fetchManifestResilient(): ManifestFetchResult {
-        // Detached race scope ensures winning immediately never blocks on a blackholed losing TCP socket
+        // Detached race scope ensures winning immediately never blocks on a blackholed losing TCP socket.
+        // Prefer zero-lag authoritative origins (GitHub Release + raw.githubusercontent.com) over edge-cached jsDelivr.
         val raceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val parentHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
             if (cause != null) raceScope.cancel()
@@ -735,23 +739,54 @@ class SyncEngine(
                 txt
             }
         }
+        val rawJob = raceScope.async {
+            suspendCancellableCatching {
+                val txt = fetchTextCancellable(
+                    "https://raw.githubusercontent.com/radiofor/GrandSumo/media/sync/manifest.json",
+                    connectTimeoutMs = 5_000,
+                    readTimeoutMs = 8_000
+                )
+                val obj = JSONObject(txt)
+                if (!obj.has("patches") && !obj.has("artifacts")) {
+                    error("Invalid manifest JSON from raw.githubusercontent.com")
+                }
+                txt
+            }
+        }
         val cdnJob = raceScope.async {
-            suspendCancellableCatching { fetchManifestFromCdnMirrors() }
+            suspendCancellableCatching { fetchManifestFromJsDelivrMirrors() }
         }
         try {
+            // Give GitHub Release a 2.5s head start; if slow/blocked, check zero-lag raw.githubusercontent.com too
             val fastGh = withTimeoutOrNull(2_500L) { ghJob.await() }
             if (fastGh != null && fastGh.isSuccess) {
-                return ManifestFetchResult(fastGh.getOrThrow(), viaCdnMirror = false)
+                return ManifestFetchResult(fastGh.getOrThrow(), viaCdnMirror = false, fromAuthoritativeOrigin = true)
+            }
+            val fastRaw = withTimeoutOrNull(1_200L) { rawJob.await() }
+            if (fastRaw != null && fastRaw.isSuccess) {
+                return ManifestFetchResult(fastRaw.getOrThrow(), viaCdnMirror = true, fromAuthoritativeOrigin = true)
             }
             val cdnRes = cdnJob.await()
             if (cdnRes.isSuccess) {
-                return ManifestFetchResult(cdnRes.getOrThrow(), viaCdnMirror = true)
+                // If an authoritative origin also finished while waiting on CDN, pick the fresher manifest!
+                val originCandidate = listOfNotNull(
+                    if (ghJob.isCompleted) runCatching { ghJob.await().getOrNull() }.getOrNull()?.let { it to false } else null,
+                    if (rawJob.isCompleted) runCatching { rawJob.await().getOrNull() }.getOrNull()?.let { it to true } else null
+                ).firstOrNull()
+                if (originCandidate != null) {
+                    return ManifestFetchResult(originCandidate.first, viaCdnMirror = originCandidate.second, fromAuthoritativeOrigin = true)
+                }
+                return ManifestFetchResult(cdnRes.getOrThrow(), viaCdnMirror = true, fromAuthoritativeOrigin = false)
+            }
+            val slowRaw = fastRaw ?: rawJob.await()
+            if (slowRaw.isSuccess) {
+                return ManifestFetchResult(slowRaw.getOrThrow(), viaCdnMirror = true, fromAuthoritativeOrigin = true)
             }
             val slowGh = fastGh ?: ghJob.await()
             if (slowGh.isSuccess) {
-                return ManifestFetchResult(slowGh.getOrThrow(), viaCdnMirror = false)
+                return ManifestFetchResult(slowGh.getOrThrow(), viaCdnMirror = false, fromAuthoritativeOrigin = true)
             }
-            throw (slowGh.exceptionOrNull() ?: cdnRes.exceptionOrNull() ?: IllegalStateException("manifest取得失敗"))
+            throw (slowGh.exceptionOrNull() ?: slowRaw.exceptionOrNull() ?: cdnRes.exceptionOrNull() ?: IllegalStateException("manifest取得失敗"))
         } finally {
             parentHandle?.dispose()
             raceScope.cancel()
@@ -880,7 +915,11 @@ class SyncEngine(
         }
 
         if (patches.length() == 0) {
-            recordGitHubCheckNow()
+            if (mfFetched.fromAuthoritativeOrigin || replacedBase) {
+                recordGitHubCheckNow()
+            } else {
+                recordGitHubShortCooldown(3L * 60_000L)
+            }
             return if (replacedBase) {
                 CloudPatchResult(1, "最新データベース（${remoteLatestBasho ?: ""}）へ更新しました")
             } else {
@@ -966,7 +1005,13 @@ class SyncEngine(
             }
         }
         if (partialError == null) {
-            recordGitHubCheckNow()
+            if (mfFetched.fromAuthoritativeOrigin || appliedCount > 0) {
+                recordGitHubCheckNow()
+            } else {
+                // Short 3-minute cooldown for CDN-only fallback avoids 3.7s stalls on rapid pull-to-refresh
+                // while still picking up jsDelivr edge purges quickly.
+                recordGitHubShortCooldown(3L * 60_000L)
+            }
         }
         val patchOnlyCount = if (replacedBase) appliedCount - 1 else appliedCount
         val baseMsg = when {
@@ -1239,6 +1284,35 @@ class SyncEngine(
                     }
                     if (tbl == "torikumi") {
                         d.insert(tbl, null, cv)
+                    } else if (tbl == "rikishi" && cv.containsKey("id")) {
+                        // Partial-column upsert preserves columns absent from older patches (e.g. v9 win-rate/streak)
+                        // and never overwrites existing non-empty local portrait/tegata paths with null/blank.
+                        val ridVal = cv.getAsLong("id")
+                        val inserted = d.insertWithOnConflict(tbl, null, cv, SQLiteDatabase.CONFLICT_IGNORE)
+                        if (inserted == -1L && ridVal != null) {
+                            val updateCols = ArrayList<String>(cv.size())
+                            val updateArgs = ArrayList<Any?>(cv.size() + 1)
+                            for (col in cv.keySet()) {
+                                if (col == "id") continue
+                                val rawVal = cv.get(col)
+                                if (col == "photo_local_path" || col == "thumb_local_path" ||
+                                    col == "sumodb_photo_local_path" || col == "tegata_local_path"
+                                ) {
+                                    updateCols.add("$col = COALESCE(NULLIF(TRIM(?), ''), $col)")
+                                    updateArgs.add(rawVal?.toString())
+                                } else {
+                                    updateCols.add("$col = ?")
+                                    updateArgs.add(rawVal)
+                                }
+                            }
+                            if (updateCols.isNotEmpty()) {
+                                updateArgs.add(ridVal)
+                                d.execSQL(
+                                    "UPDATE rikishi SET ${updateCols.joinToString(", ")} WHERE id = ?",
+                                    updateArgs.toTypedArray()
+                                )
+                            }
+                        }
                     } else {
                         d.insertWithOnConflict(tbl, null, cv, SQLiteDatabase.CONFLICT_REPLACE)
                     }
@@ -1263,6 +1337,43 @@ class SyncEngine(
             for (bid in aggregateBashos) {
                 SumoDatabase.recomputeRikishiAggregatesForBasho(d, bid, skipCareerRikishiIds = emptySet())
                 SumoDatabase.reconcileBashoDerivedFields(d, bid, skipRoster = patchedHeyaRoster)
+            }
+            // Ensure patched rikishi (e.g. historical fixes outside aggregateBashos or older 82-col patches)
+            // never have stale/NULL win rates or consecutive bout streaks.
+            if (patchedRikishiIds.isNotEmpty()) {
+                val patchedList = patchedRikishiIds.toList()
+                val missingStreakIds = ArrayList<Int>()
+                for (start in patchedList.indices step 400) {
+                    val sub = patchedList.subList(start, (start + 400).coerceAtMost(patchedList.size))
+                    val ph = sub.joinToString(",") { "?" }
+                    val args = sub.map { it.toString() }.toTypedArray()
+                    d.execSQL(
+                        """
+                        UPDATE rikishi
+                        SET career_win_rate = CASE
+                                WHEN COALESCE(career_wins, 0) + COALESCE(career_losses, 0) > 0
+                                THEN ROUND(100.0 * COALESCE(career_wins, 0) / (COALESCE(career_wins, 0) + COALESCE(career_losses, 0)), 2)
+                                ELSE NULL
+                            END,
+                            makuuchi_win_rate = CASE
+                                WHEN COALESCE(makuuchi_wins, 0) + COALESCE(makuuchi_losses, 0) > 0
+                                THEN ROUND(100.0 * COALESCE(makuuchi_wins, 0) / (COALESCE(makuuchi_wins, 0) + COALESCE(makuuchi_losses, 0)), 2)
+                                ELSE NULL
+                            END
+                        WHERE id IN ($ph)
+                        """.trimIndent(),
+                        args
+                    )
+                    d.rawQuery(
+                        "SELECT id FROM rikishi WHERE id IN ($ph) AND max_consecutive_bouts IS NULL AND (COALESCE(career_wins, 0) + COALESCE(career_losses, 0)) > 0",
+                        args
+                    ).use { c ->
+                        while (c.moveToNext()) missingStreakIds.add(c.getInt(0))
+                    }
+                }
+                if (missingStreakIds.isNotEmpty()) {
+                    SumoDatabase.recomputeConsecutiveStreaksForRikishiIds(d, missingStreakIds)
+                }
             }
 
             // In-memory RikishiSearchIndex handles all searches; no FTS5 virtual-table rebuild needed.
@@ -1363,8 +1474,9 @@ class SyncEngine(
 
     /**
      * Self-healing portrait backfill: scans local DB image references (`ext/`, official `rikishi/`,
-     * `yokozuna/`, `sumodb/`) and downloads any files missing on disk using multi-mirror fallback.
-     * Returns immediately in <5ms with zero network I/O when all referenced files already exist.
+     * `yokozuna/`, `sumodb/rikishi/`, `sumodb/tegata/`, `heya_staff`) and downloads any files missing
+     * on disk using multi-mirror fallback.
+     * Fast-paths via SumoDatabase's in-memory image inventory (<2ms, zero disk syscalls when complete).
      */
     private suspend fun healMissingLocalImagesLocked(
         d: SQLiteDatabase,
@@ -1372,47 +1484,67 @@ class SyncEngine(
         skipCanonicalPaths: Set<String> = emptySet()
     ): Int {
         if (!database.imagesCompleteMarker.exists()) return 0
+        database.refreshImageInventory(force = false)
         val canonicalRootPrefix = database.imagesDir.canonicalPath.trimEnd(File.separatorChar) + File.separator
         val seenCanonical = HashSet<String>(512)
         val missing = ArrayList<Pair<String, File>>()
 
-        fun checkRel(raw: String?) {
+        fun checkRel(raw: String?, explicitUrl: String? = null) {
             if (raw.isNullOrBlank()) return
             val rel = normalizeRelPath(raw)
             if (rel.isBlank()) return
+            // O(1) memory check avoids ~10,000 blocking stat/realpath syscalls per sync when images are intact
+            if (database.hasImageSync(rel)) return
             val dest = File(database.imagesDir, rel)
             val canon = runCatching { dest.canonicalPath }.getOrNull() ?: return
             if (!canon.startsWith(canonicalRootPrefix)) return
             if (canon in skipCanonicalPaths || !seenCanonical.add(canon)) return
             if (dest.exists() && dest.length() > 0L) return
+            val cleanExplicit = explicitUrl?.trim()?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
             val url = when {
                 rel.startsWith("ext/") -> "${MEDIA_CDN_BASES[0]}/$rel"
-                rel.startsWith("rikishi/") || rel.startsWith("yokozuna/") -> "https://www.sumo.or.jp/img/sumo_data/$rel"
-                rel.startsWith("sumodb/rikishi/") -> "https://sumodb.sumogames.de/pics/${rel.substringAfterLast('/')}"
+                rel.startsWith("yokozuna/") -> cleanExplicit ?: "https://www.sumo.or.jp/images/$rel"
+                rel.startsWith("rikishi/") || rel.startsWith("oyakata/") || rel.startsWith("gyoji/") ||
+                    rel.startsWith("yobidashi/") || rel.startsWith("tokoyama/") ->
+                    cleanExplicit ?: "https://www.sumo.or.jp/img/sumo_data/$rel"
+                rel.startsWith("sumodb/rikishi/") || rel.startsWith("sumodb/tegata/") ->
+                    cleanExplicit ?: "https://sumodb.sumogames.de/pics/${rel.substringAfterLast('/')}"
                 else -> return
             }
             missing.add(url to dest)
         }
 
         d.rawQuery(
-            "SELECT photo_local_path, thumb_local_path, sumodb_photo_local_path FROM rikishi " +
-                "WHERE photo_local_path IS NOT NULL OR thumb_local_path IS NOT NULL OR sumodb_photo_local_path IS NOT NULL",
+            "SELECT photo_local_path, thumb_local_path, sumodb_photo_local_path, tegata_local_path, " +
+                "photo_url, thumb_url, sumodb_photo_url, tegata_url FROM rikishi " +
+                "WHERE photo_local_path IS NOT NULL OR thumb_local_path IS NOT NULL OR sumodb_photo_local_path IS NOT NULL OR tegata_local_path IS NOT NULL",
             null
         ).use { c ->
             while (c.moveToNext()) {
-                if (!c.isNull(0)) checkRel(c.getString(0))
-                if (!c.isNull(1)) checkRel(c.getString(1))
-                if (!c.isNull(2)) checkRel(c.getString(2))
+                if (!c.isNull(0)) checkRel(c.getString(0), if (c.isNull(4)) null else c.getString(4))
+                if (!c.isNull(1)) checkRel(c.getString(1), if (c.isNull(5)) null else c.getString(5))
+                if (!c.isNull(2)) checkRel(c.getString(2), if (c.isNull(6)) null else c.getString(6))
+                if (!c.isNull(3)) checkRel(c.getString(3), if (c.isNull(7)) null else c.getString(7))
             }
         }
         d.rawQuery(
-            "SELECT photo_local_path, thumb_local_path FROM rekidai_yokozuna_ozeki " +
+            "SELECT photo_local_path, thumb_local_path, photo_url, thumb_url FROM rekidai_yokozuna_ozeki " +
                 "WHERE photo_local_path IS NOT NULL OR thumb_local_path IS NOT NULL",
             null
         ).use { c ->
             while (c.moveToNext()) {
-                if (!c.isNull(0)) checkRel(c.getString(0))
-                if (!c.isNull(1)) checkRel(c.getString(1))
+                if (!c.isNull(0)) checkRel(c.getString(0), if (c.isNull(2)) null else c.getString(2))
+                if (!c.isNull(1)) checkRel(c.getString(1), if (c.isNull(3)) null else c.getString(3))
+            }
+        }
+        runCatching {
+            d.rawQuery(
+                "SELECT photo_local_path FROM heya_staff WHERE photo_local_path IS NOT NULL",
+                null
+            ).use { c ->
+                while (c.moveToNext()) {
+                    if (!c.isNull(0)) checkRel(c.getString(0))
+                }
             }
         }
         if (missing.isEmpty()) return 0
@@ -1664,6 +1796,12 @@ class SyncEngine(
 
     private fun recordGitHubCheckNow() {
         syncPrefs.edit().putLong(KEY_LAST_GITHUB_CHECK_MS, System.currentTimeMillis()).apply()
+    }
+
+    private fun recordGitHubShortCooldown(cooldownMs: Long) {
+        val effCooldown = cooldownMs.coerceIn(0L, GITHUB_COOLDOWN_MS)
+        val backdated = System.currentTimeMillis() - (GITHUB_COOLDOWN_MS - effCooldown)
+        syncPrefs.edit().putLong(KEY_LAST_GITHUB_CHECK_MS, backdated).apply()
     }
 
     private fun clearResultsHttpCache() {
@@ -4541,6 +4679,9 @@ class SyncEngine(
                     setRequestProperty("Range", "bytes=$existingBytes-")
                 }
             }
+            val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+                if (cause != null) runCatching { conn.disconnect() }
+            }
             try {
                 val code = conn.responseCode
                 if (code == 416 && existingBytes > 0L && attempt == 1) {
@@ -4609,6 +4750,7 @@ class SyncEngine(
                     sha256File(partFile)
                 }
             } finally {
+                cancelHandle?.dispose()
                 conn.disconnect()
             }
         }
@@ -4616,7 +4758,7 @@ class SyncEngine(
     }
 
     /** Streams remote file to disk while computing SHA-256 on the fly (used for small incremental patches & portraits). */
-    private fun downloadFile(
+    private suspend fun downloadFile(
         urlStr: String,
         dest: File,
         verifyImage: Boolean = false,
@@ -4631,7 +4773,11 @@ class SyncEngine(
             instanceFollowRedirects = true
             setRequestProperty("User-Agent", MOBILE_BROWSER_UA)
         }
+        val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+            if (cause != null) runCatching { conn.disconnect() }
+        }
         try {
+            currentCoroutineContext().ensureActive()
             if (conn.responseCode !in 200..299) {
                 error("HTTP ${conn.responseCode}: $urlStr")
             }
@@ -4644,6 +4790,7 @@ class SyncEngine(
                     val buf = ByteArray(64 * 1024)
                     var lastEmit = 0L
                     while (true) {
+                        currentCoroutineContext().ensureActive()
                         val n = input.read(buf)
                         if (n <= 0) break
                         if (headerLen < headerBytes.size) {
@@ -4674,6 +4821,7 @@ class SyncEngine(
             }
             return md.digest().joinToString("") { "%02x".format(it) }
         } finally {
+            cancelHandle?.dispose()
             if (tmp.exists()) tmp.delete()
             conn.disconnect()
         }

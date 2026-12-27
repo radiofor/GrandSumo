@@ -900,10 +900,17 @@ private fun BanzukeDivisionTab(
     modifier: Modifier,
     onClick: () -> Unit
 ) {
-    val fontSp = when {
+    val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
+    val baseFontSp = when {
+        label.length >= 7 -> 9.sp
         label.length >= 6 -> 9.5.sp
         label.length == 5 -> 10.5.sp
         else -> 11.5.sp
+    }
+    val fontSp = if (fontScale > 1.15f && label.length >= 4) {
+        (baseFontSp.value * (1.10f / fontScale).coerceIn(0.78f, 0.94f)).sp
+    } else {
+        baseFontSp
     }
     Box(
         modifier = modifier
@@ -1363,6 +1370,9 @@ private fun ModernBanzukeCard(
     val hasAnyHoshi = remember(pair, showHoshi) {
         showHoshi && (!pair.east?.hoshiStr.isNullOrBlank() || !pair.west?.hoshiStr.isNullOrBlank())
     }
+    val layout = LocalSumoWindowLayout.current
+    val isNarrowPhone = layout.contentWidthDp < 380.dp
+    val spineWidth = if (isNarrowPhone) 32.dp else 36.dp
     val spineHeight = if (hasAnyRecord) 82.dp else 74.dp
     // Exact deterministic row height matches ModernBanzukeSideSlot's fixed heights, eliminating IntrinsicSize.Max double-measure
     val cardRowHeight = spineHeight + (if (hasAnyHoshi) 22.dp else 6.dp) + 16.dp
@@ -1417,6 +1427,7 @@ private fun ModernBanzukeCard(
                     .weight(1f)
                     .fillMaxHeight(),
                 isEast = true,
+                isNarrowPhone = isNarrowPhone,
                 hasPhoto = eastHasPhoto,
                 reservePortraitSlot = reservePortraitSlot,
                 hasAnyRecord = hasAnyRecord,
@@ -1429,7 +1440,8 @@ private fun ModernBanzukeCard(
                 style = rankStyle,
                 verticalRank = verticalRank,
                 subLabel = spineSubLabel,
-                height = spineHeight
+                height = spineHeight,
+                width = spineWidth
             )
 
             ModernBanzukeSideSlot(
@@ -1440,6 +1452,7 @@ private fun ModernBanzukeCard(
                     .weight(1f)
                     .fillMaxHeight(),
                 isEast = false,
+                isNarrowPhone = isNarrowPhone,
                 hasPhoto = westHasPhoto,
                 reservePortraitSlot = reservePortraitSlot,
                 hasAnyRecord = hasAnyRecord,
@@ -1458,6 +1471,7 @@ private fun ModernBanzukeSideSlot(
     rankStyle: RankTierStyle,
     modifier: Modifier,
     isEast: Boolean,
+    isNarrowPhone: Boolean,
     hasPhoto: Boolean,
     reservePortraitSlot: Boolean,
     hasAnyRecord: Boolean,
@@ -1470,6 +1484,10 @@ private fun ModernBanzukeSideSlot(
         Box(modifier.heightIn(min = mainRowHeight + 6.dp))
         return
     }
+    val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
+    val denseScaleFactor = if (fontScale > 1.15f) (1.12f / fontScale).coerceIn(0.80f, 0.94f) else 1f
+    val portraitW = if (isNarrowPhone) 44.dp else 52.dp
+    val portraitH = if (isNarrowPhone) 55.dp else 65.dp
     val bg = when {
         r.isRetiredAtBasho -> SumoColors.Retired.copy(alpha = 0.72f)
         r.isDivisionDebut -> SumoColors.Debut.copy(alpha = 0.72f)
@@ -1506,8 +1524,8 @@ private fun ModernBanzukeSideSlot(
                     localPath = if (hasPhoto) r.thumbLocalPath else null,
                     contentDescription = r.shikona,
                     modifier = Modifier
-                        .width(52.dp)
-                        .height(65.dp)
+                        .width(portraitW)
+                        .height(portraitH)
                         .clip(BZ_SHAPE_8)
                         .border(rankStyle.portraitBorderWidth, rankStyle.portraitBorderColor, BZ_SHAPE_8)
                         .clickable { onOpenRikishi(r.rikishiId) },
@@ -1526,19 +1544,20 @@ private fun ModernBanzukeSideSlot(
             ) {
                 Row(
                     modifier = Modifier
-                        .height(22.dp)
+                        .heightIn(min = 20.dp)
                         .clip(BZ_SHAPE_5)
                         .clickable { onOpenRikishi(r.rikishiId) },
                     horizontalArrangement = Arrangement.spacedBy(2.5.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     val shortName = remember(r.shikona) { r.shikona.substringBefore(" ") }
-                    val nameFontSize = when {
-                        shortName.length >= 6 -> 10.5.sp
-                        shortName.length == 5 -> 12.sp
-                        shortName.length == 4 -> 13.5.sp
-                        else -> 15.sp
+                    val baseNameSp = when {
+                        shortName.length >= 6 -> 10.5f
+                        shortName.length == 5 -> 12f
+                        shortName.length == 4 -> 13.5f
+                        else -> 15f
                     }
+                    val nameFontSize = (baseNameSp * denseScaleFactor).sp
                     Text(
                         text = shortName,
                         style = SumoTightTextStyle,
@@ -1568,7 +1587,7 @@ private fun ModernBanzukeSideSlot(
                     }
                     Row(
                         modifier = Modifier
-                            .height(19.dp)
+                            .heightIn(min = 18.dp)
                             .let { m ->
                                 if (displayRec.isNotBlank() || awardLen > 0) {
                                     m.clip(BZ_SHAPE_5).clickable { onOpenRikishiBasho(r.rikishiId) }
@@ -1579,13 +1598,14 @@ private fun ModernBanzukeSideSlot(
                     ) {
                         if (displayRec.isNotBlank()) {
                             val isKachikoshi = (r.wins ?: 0) > (r.losses ?: 0)
-                            val recFontSize = when {
-                                displayRec.length >= 7 && awardLen >= 1 -> 8.5.sp
-                                displayRec.length >= 9 || awardLen >= 3 -> 9.5.sp
-                                displayRec.length >= 6 || awardLen >= 2 -> 10.sp
-                                awardLen == 1 -> 11.sp
-                                else -> 12.5.sp
+                            val baseRecSp = when {
+                                displayRec.length >= 7 && awardLen >= 1 -> 8.5f
+                                displayRec.length >= 9 || awardLen >= 3 -> 9.5f
+                                displayRec.length >= 6 || awardLen >= 2 -> 10f
+                                awardLen == 1 -> 11f
+                                else -> 12.5f
                             }
+                            val recFontSize = (baseRecSp * denseScaleFactor).sp
                             Text(
                                 displayRec,
                                 style = SumoTightTextStyle,
@@ -1610,7 +1630,7 @@ private fun ModernBanzukeSideSlot(
                     contentAlignment = Alignment.Center
                 ) {
                     if (!heyaLabel.isNullOrBlank()) {
-                        val heyaFont = if (heyaLabel.length >= 7) 9.5.sp else 10.5.sp
+                        val heyaFont = ((if (heyaLabel.length >= 7) 9.5f else 10.5f) * denseScaleFactor).sp
                         Text(
                             text = heyaLabel,
                             style = SumoTightTextStyle,
@@ -1666,8 +1686,8 @@ private fun ModernBanzukeSideSlot(
                     localPath = if (hasPhoto) r.thumbLocalPath else null,
                     contentDescription = r.shikona,
                     modifier = Modifier
-                        .width(52.dp)
-                        .height(65.dp)
+                        .width(portraitW)
+                        .height(portraitH)
                         .clip(BZ_SHAPE_8)
                         .border(rankStyle.portraitBorderWidth, rankStyle.portraitBorderColor, BZ_SHAPE_8)
                         .clickable { onOpenRikishi(r.rikishiId) },

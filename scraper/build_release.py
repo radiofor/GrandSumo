@@ -218,7 +218,11 @@ CREATE TABLE rikishi (
     sumodb_career_breakdown_json TEXT,
     special_pages_json TEXT,
     youtube_videos_json TEXT,
-    sumodb_extra_fields_json TEXT
+    sumodb_extra_fields_json TEXT,
+    career_win_rate REAL,
+    makuuchi_win_rate REAL,
+    max_consecutive_bouts INTEGER,
+    max_makuuchi_consecutive_bouts INTEGER
 );
 
 CREATE TABLE rikishi_questionnaire (
@@ -797,6 +801,145 @@ def build_release_db(src_path: Path, dst_path: Path) -> Dict[str, int]:
         )
     counts["banzuke"] = dst.execute("SELECT COUNT(*) FROM main.banzuke").fetchone()[0]
     print(f"  copied {'banzuke':<28s}: {counts['banzuke']:>10,d} (backfilled {len(bf_rows)} hoshi_str)", flush=True)
+
+    # Populate v10 win-rate and official JSA consecutive-bout streaks on main.rikishi
+    print("  computing rikishi win rates & consecutive bout streaks...", flush=True)
+    dst.execute(
+        """
+        UPDATE main.rikishi
+        SET career_win_rate = CASE
+                WHEN COALESCE(career_wins, 0) + COALESCE(career_losses, 0) > 0
+                THEN ROUND(100.0 * COALESCE(career_wins, 0) / (COALESCE(career_wins, 0) + COALESCE(career_losses, 0)), 2)
+                ELSE NULL
+            END,
+            makuuchi_win_rate = CASE
+                WHEN COALESCE(makuuchi_wins, 0) + COALESCE(makuuchi_losses, 0) > 0
+                THEN ROUND(100.0 * COALESCE(makuuchi_wins, 0) / (COALESCE(makuuchi_wins, 0) + COALESCE(makuuchi_losses, 0)), 2)
+                ELSE NULL
+            END
+        """
+    )
+    _held_rows = dst.execute(
+        "SELECT basho_id FROM main.banzuke GROUP BY basho_id HAVING SUM(COALESCE(wins, 0)) > 0 ORDER BY basho_id"
+    ).fetchall()
+    _held_idx = {str(r[0]): i for i, r in enumerate(_held_rows)}
+    _latest_held = str(_held_rows[-1][0]) if _held_rows else None
+    _latest_in_prog = bool(_latest_held) and (
+        dst.execute(
+            "SELECT COUNT(*) FROM main.banzuke WHERE basho_id = ? AND division_code = 1 AND (COALESCE(wins, 0) + COALESCE(losses, 0) + COALESCE(absences, 0)) >= 15",
+            (_latest_held,),
+        ).fetchone()[0]
+        == 0
+    )
+    _covid_exempt = {
+        (6, "202207"), (1782, "202207"), (2256, "202207"), (2497, "202207"),
+        (2098, "202101"), (381, "202009"), (381, "202207"), (405, "202103"),
+        (405, "202205"), (575, "202107"), (1335, "202103"), (1365, "202103"),
+        (1665, "202103"), (1665, "202105"),
+    }
+    _fought_chars = set("○●□★☆△◇")
+    _cur_rid = None
+    _cur_all = _best_all = _cur_maku = _best_maku = 0
+    _prev_hidx = -1
+    _upd_streaks = []
+    for _rid, _bid, _div, _w, _l, _ab, _hoshi in dst.execute(
+        """
+        SELECT rikishi_id, basho_id, division_code,
+               COALESCE(wins, 0), COALESCE(losses, 0), COALESCE(absences, 0), hoshi_str
+        FROM main.banzuke
+        WHERE division_code IN (1, 2, 3, 4, 5, 6, 8)
+        ORDER BY rikishi_id, basho_id
+        """
+    ):
+        if _rid != _cur_rid:
+            if _cur_rid is not None:
+                _upd_streaks.append((_best_all or None, _best_maku or None, _cur_rid))
+            _cur_rid = _rid
+            _cur_all = _best_all = _cur_maku = _best_maku = 0
+            _prev_hidx = -1
+        _hidx = _held_idx.get(str(_bid))
+        if _hidx is None:
+            continue
+        if _prev_hidx >= 0 and (_hidx - _prev_hidx) > 1:
+            _cur_all = _cur_maku = 0
+        _prev_hidx = _hidx
+        if _div == 8:
+            _cur_all = _cur_maku = 0
+            continue
+        _is_cov = (_rid, _bid) in _covid_exempt
+        if _w == 0 and _l == 0 and _ab == 0:
+            _ongoing_unstarted = _latest_in_prog and str(_bid) == _latest_held and (not _hoshi or ("休" not in _hoshi and "■" not in _hoshi))
+            if not _is_cov and not _ongoing_unstarted:
+                _cur_all = _cur_maku = 0
+            continue
+        _fp = _hoshi.count("■") if _hoshi else 0
+        _fought = max(0, _w + _l - _fp)
+        _dec_lim = _w + _l + _ab
+        if _is_cov or (_ab == 0 and _fp == 0):
+            _cur_all += _fought
+            if _cur_all > _best_all:
+                _best_all = _cur_all
+        elif _hoshi:
+            if _div <= 2:
+                _dpos = 0
+                for _ch in _hoshi:
+                    if _ch in _fought_chars:
+                        _dpos += 1
+                        _cur_all += 1
+                        if _cur_all > _best_all:
+                            _best_all = _cur_all
+                    elif _ch in ("■", "休"):
+                        _dpos += 1
+                        _cur_all = 0
+                    elif _ch == "-":
+                        if _ab > 0 and _dpos < _dec_lim:
+                            _cur_all = 0
+                        _dpos += 1
+            elif _fp > 0:
+                for _ch in _hoshi.split("■", 1)[0]:
+                    if _ch in _fought_chars:
+                        _cur_all += 1
+                        if _cur_all > _best_all:
+                            _best_all = _cur_all
+                _cur_all = 0
+            else:
+                _cur_all = 0
+        else:
+            _cur_all = 0
+        if _div == 1:
+            if _is_cov or (_ab == 0 and _fp == 0):
+                _cur_maku += _fought
+                if _cur_maku > _best_maku:
+                    _best_maku = _cur_maku
+            elif _hoshi:
+                _dpos = 0
+                for _ch in _hoshi:
+                    if _ch in _fought_chars:
+                        _dpos += 1
+                        _cur_maku += 1
+                        if _cur_maku > _best_maku:
+                            _best_maku = _cur_maku
+                    elif _ch in ("■", "休"):
+                        _dpos += 1
+                        _cur_maku = 0
+                    elif _ch == "-":
+                        if _ab > 0 and _dpos < _dec_lim:
+                            _cur_maku = 0
+                        _dpos += 1
+            else:
+                _cur_maku = 0
+        else:
+            _cur_maku = 0
+    if _cur_rid is not None:
+        _upd_streaks.append((_best_all or None, _best_maku or None, _cur_rid))
+    if _upd_streaks:
+        dst.executemany(
+            "UPDATE main.rikishi SET max_consecutive_bouts = ?, max_makuuchi_consecutive_bouts = ? WHERE id = ?",
+            _upd_streaks,
+        )
+    dst.execute(
+        "INSERT OR REPLACE INTO main.scrape_meta (key, value, updated_at) VALUES ('client_db_metrics_v10', 'done', datetime('now'))"
+    )
 
     # Lean torikumi copy
     print("  building lean torikumi...", flush=True)
