@@ -38,15 +38,15 @@
   },
   "artifacts": {
     "sumo_release.db": {
-      "size_bytes": 334487552,
-      "size_mb": 318.99,
-      "sha256": "177ed19ae2c48c57bbdd161a891b187f83f38c5d69aaa5ceeca9b025cd8de14e"
+      "size_bytes": 343568384,
+      "size_mb": 327.65,
+      "sha256": "f64a2ab2bf1c6a9d0d8b9e1d64134ee0a5af242fc7238bada660502f7d20019f"
     },
     "sumo_release.db.gz": {
       "file": "sumo_release.db.gz",
-      "size_bytes": 80207063,
-      "size_mb": 76.49,
-      "sha256": "28844cb43bb385916b855f796a986794906ef16b2fe0579bfeb611dfa47b3aa1"
+      "size_bytes": 81013135,
+      "size_mb": 77.26,
+      "sha256": "2bcdd618df16d6ae29e63cd9c6c638a08c6603199fdca90062c12f9ccbefbc39"
     },
     "images_pack.zip": {
       "file": "images_pack.zip",
@@ -329,11 +329,23 @@
         "heya_staff": 252,
         "heya_rikishi_roster": 593
       }
+    },
+    {
+      "patch_id": "202701_20261227T044236Z",
+      "basho_id": "202701",
+      "file": "patch_202701_20261227T044236Z.json.gz",
+      "size_bytes": 438049,
+      "size_kb": 427.8,
+      "sha256": "727b70b167f82d5301c6c63edaaf6194327ce8501f9bbbb895b5584919407c72",
+      "created_at": "2026-12-27T04:42:36Z",
+      "row_summary": {
+        "rikishi": 1140
+      }
     }
   ],
-  "latest_patch_id": "202701_20261226T011134Z",
-  "updated_at": "2026-12-26T01:11:34Z",
-  "base_db_patch_id": "202701_20261225T133015Z",
+  "latest_patch_id": "202701_20261227T044236Z",
+  "updated_at": "2026-12-27T04:42:36Z",
+  "base_db_patch_id": "202701_20261227T044236Z",
   "image_etags": {
     "images/rikishi/270x474/20040005.jpg": "etag:19e55-64b381d5a55be",
     "images/rikishi/270x474/20160019.jpg": "etag:1c443-64b381dd054bb",
@@ -940,5 +952,5 @@
       "heya_rikishi_roster": "d92e096202e694b443890231e734a272592f3117f2582018b1e0cf272834911a"
     }
   },
-  "base_db_rebuilt_at": "2026-12-25T13:30:15Z"
+  "base_db_rebuilt_at": "2026-12-27T04:42:36Z"
 }
