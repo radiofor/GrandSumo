@@ -352,10 +352,28 @@
       "row_counts": {
         "rikishi": 744
       }
+    },
+    {
+      "patch_id": "202701_20261227T181303Z",
+      "basho_id": "202701",
+      "file": "patch_202701_20261227T181303Z.json.gz",
+      "size_bytes": 284956,
+      "size_kb": 278.3,
+      "sha256": "8657a69d35e9a3df7d4194ebaafa5fceb645c0ee92b01f92e22c40e90aaf43fd",
+      "created_at": "2026-12-27T18:13:03Z",
+      "row_summary": {
+        "basho": 1,
+        "basho_kaimei": 5,
+        "basho_shindeshi": 6,
+        "banzuke": 601,
+        "rikishi_measurements": 595,
+        "rikishi_shikona_history": 5,
+        "rikishi": 601
+      }
     }
   ],
-  "latest_patch_id": "202701_20261227T053257Z",
-  "updated_at": "2026-12-27T05:32:57Z",
+  "latest_patch_id": "202701_20261227T181303Z",
+  "updated_at": "2026-12-27T18:13:03Z",
   "base_db_patch_id": "202701_20261227T053257Z",
   "image_etags": {
     "images/rikishi/270x474/20040005.jpg": "etag:19e55-64b381d5a55be",
@@ -954,13 +972,14 @@
     "202701": {
       "basho": "9b692bfec0d12089c73e6f686398fa5cd634c7155328fce4857fd15217604ddb",
       "basho_kaimei": "6213054ebf0fc8966cb8dd7f26589e021b72b1c9b84ad85238d1adced2a1a9e3",
-      "banzuke": "e9cbe595a605ec54a58b8bcffb36fc7319165275b53a5ed29605e812fe4f3049",
+      "banzuke": "31b467991699b8dd23153cf290d866d1657cd511a1789ab37976a5c083ceac1d",
       "rikishi_measurements": "18fff4b2f3f0cc2788c3e0f076c295a0354b78af3ac8730da1e150a3d6e671c0",
       "rikishi_shikona_history": "67fe71d73d25f94008003359f5c5bc5bff7be1851268e411b515edf1f1aef1b3",
-      "rikishi": "bfe524f49cb2b171e5a25b8a483fb261ab75e951c5d0d42c499f1bf46376e8d0",
+      "rikishi": "54bf4f79d0af7972c750a033540d771a31f5b7b2f4031a6c5f7d218c6d7134b2",
       "heya": "d93dfb8633a46b9abb93052d450e68ca4fc4d0310cfada9e0c48eeddc563b7e8",
       "heya_staff": "f6ee71668a9f47c8ca75ef60b8d8c9cfef7db633067895c86f3a00fc61d2b3d8",
-      "heya_rikishi_roster": "d92e096202e694b443890231e734a272592f3117f2582018b1e0cf272834911a"
+      "heya_rikishi_roster": "d92e096202e694b443890231e734a272592f3117f2582018b1e0cf272834911a",
+      "basho_shindeshi": "5c90eba2f657739198c2e136329da7932ff173206647e1fb3138cab3d7e12d6f"
     }
   },
   "base_db_rebuilt_at": "2026-12-27T04:42:36Z"
