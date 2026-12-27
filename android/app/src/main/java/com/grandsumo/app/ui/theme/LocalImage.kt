@@ -20,6 +20,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -42,6 +43,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -63,7 +66,7 @@ fun hasPendingLocalImageDecodes(): Boolean =
     activeImageLoadCount.get() > 0 || LocalBitmapCache.hasInFlight()
 
 @OptIn(ExperimentalCoroutinesApi::class)
-private val ImageDecodeDispatcher = Dispatchers.IO.limitedParallelism(3)
+private val ImageDecodeDispatcher = Dispatchers.IO.limitedParallelism(4)
 
 /**
  * App-scoped supervisor scope for local bitmap decodes.
@@ -98,6 +101,10 @@ private object LocalBitmapCache {
         cacheEpoch.incrementAndGet()
         inFlight.clear()
         cache.evictAll()
+    }
+
+    fun trimToSize(maxSizeKb: Int) {
+        cache.trimToSize(maxSizeKb.coerceAtLeast(0))
     }
 
     suspend fun getOrDecode(key: String, file: File, maxDimPx: Int): ImageBitmap? {
@@ -136,6 +143,33 @@ fun clearLocalBitmapCache() {
     LocalBitmapCache.clear()
 }
 
+/** Gently trims decoded bitmap LRU cache on routine backgrounding while keeping hottest portraits warm. */
+fun trimLocalBitmapCache(maxSizeKb: Int) {
+    LocalBitmapCache.trimToSize(maxSizeKb)
+}
+
+/**
+ * Concurrently resolves and pre-decodes high-priority local portraits (e.g. Home hero & Sanyaku)
+ * into [LocalBitmapCache] during cold startup so Frame 0 renders immediately with zero placeholder flash.
+ */
+suspend fun preloadLocalImages(
+    db: SumoDatabase,
+    localPaths: List<String>,
+    maxDecodePx: Int = 180
+) {
+    if (localPaths.isEmpty()) return
+    coroutineScope {
+        localPaths.map { path ->
+            async(ImageDecodeDispatcher) {
+                val f = db.resolveImageFile(path) ?: return@async
+                if (isAnimatedGifSupported(f)) return@async
+                val key = "${f.absolutePath}@$maxDecodePx"
+                LocalBitmapCache.getOrDecode(key, f, maxDecodePx)
+            }
+        }.awaitAll()
+    }
+}
+
 private fun isAnimatedGifSupported(f: File): Boolean =
     f.name.endsWith(".gif", ignoreCase = true) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
 
@@ -167,33 +201,56 @@ fun LocalSumoImage(
     }
 
     val cachedAtStart = initialPair.second
-    var resolvedFile by remember(localPath, maxDecodePx, reloadTick, animateGif) { mutableStateOf(initialPair.first) }
-    var bitmap by remember(localPath, maxDecodePx, reloadTick, animateGif) { mutableStateOf(cachedAtStart) }
-    var fileResolved by remember(localPath, maxDecodePx, reloadTick, animateGif) { mutableStateOf(initialPair.third) }
-    var decodeFailed by remember(localPath, maxDecodePx, reloadTick, animateGif) { mutableStateOf(false) }
+    // Keep decoded bitmap across reloadTick bumps so background inventory completion or sync refreshes
+    // atomically swap in updated bitmaps with ZERO blank-placeholder flash.
+    var resolvedFile by remember(localPath, maxDecodePx, animateGif) { mutableStateOf(initialPair.first) }
+    var bitmap by remember(localPath, maxDecodePx, animateGif) { mutableStateOf(cachedAtStart) }
+    var fileResolved by remember(localPath, maxDecodePx, animateGif) { mutableStateOf(initialPair.third) }
+    var decodeFailed by remember(localPath, maxDecodePx, animateGif) { mutableStateOf(false) }
+    var lastAppliedTick by remember(localPath, maxDecodePx, animateGif) {
+        mutableIntStateOf(if (cachedAtStart != null) reloadTick else -1)
+    }
+    val hadBitmapInitially = remember(localPath, maxDecodePx, animateGif) { cachedAtStart != null }
 
-    // Single combined IO hop only on cache miss (resolves file if needed + decodes on app-scoped bounded pool)
-    if (cachedAtStart == null && !localPath.isNullOrBlank()) {
+    // Single combined IO hop only on cache miss or reloadTick invalidation
+    if (!localPath.isNullOrBlank() && (cachedAtStart == null || bitmap == null || lastAppliedTick != reloadTick)) {
         LaunchedEffect(localPath, maxDecodePx, reloadTick, animateGif) {
+            if (cachedAtStart != null) {
+                resolvedFile = initialPair.first
+                bitmap = cachedAtStart
+                fileResolved = true
+                decodeFailed = false
+                lastAppliedTick = reloadTick
+                return@LaunchedEffect
+            }
             activeImageLoadCount.incrementAndGet()
             try {
-                val f = if (fileResolved) {
+                val needReResolve = !fileResolved || resolvedFile == null || lastAppliedTick != reloadTick
+                val f = if (!needReResolve) {
                     resolvedFile
                 } else {
-                    val found = withContext(ImageDecodeDispatcher) { db.resolveImageFile(localPath) }
+                    val fastPeek = db.peekImageFile(localPath)
+                    val found = fastPeek ?: withContext(ImageDecodeDispatcher) { db.resolveImageFile(localPath) }
                     resolvedFile = found
                     fileResolved = true
                     found
                 }
-                if (f != null && !(animateGif && isAnimatedGifSupported(f))) {
+                if (f == null) {
+                    bitmap = null
+                    decodeFailed = false
+                    lastAppliedTick = reloadTick
+                } else if (!(animateGif && isAnimatedGifSupported(f))) {
                     val cacheKey = "${f.absolutePath}@$maxDecodePx"
                     val loaded = LocalBitmapCache.getOrDecode(cacheKey, f, maxDecodePx)
                     if (loaded != null) {
                         bitmap = loaded
                         decodeFailed = false
-                    } else {
+                    } else if (bitmap == null) {
                         decodeFailed = true
                     }
+                    lastAppliedTick = reloadTick
+                } else {
+                    lastAppliedTick = reloadTick
                 }
             } finally {
                 activeImageLoadCount.decrementAndGet()
@@ -224,8 +281,8 @@ fun LocalSumoImage(
     }
 
     if (animateGif && isAnimatedGifSupported(file)) {
-        var gifDrawable by remember(file.absolutePath, maxDecodePx, reloadTick) { mutableStateOf<Drawable?>(null) }
-        var gifFailed by remember(file.absolutePath, maxDecodePx, reloadTick) { mutableStateOf(false) }
+        var gifDrawable by remember(file.absolutePath, maxDecodePx) { mutableStateOf<Drawable?>(null) }
+        var gifFailed by remember(file.absolutePath, maxDecodePx) { mutableStateOf(false) }
         LaunchedEffect(file.absolutePath, maxDecodePx, reloadTick) {
             activeImageLoadCount.incrementAndGet()
             try {
@@ -248,8 +305,12 @@ fun LocalSumoImage(
                         null
                     }
                 }
-                gifDrawable = decoded
-                gifFailed = decoded == null
+                if (decoded != null) {
+                    gifDrawable = decoded
+                    gifFailed = false
+                } else if (gifDrawable == null) {
+                    gifFailed = true
+                }
             } finally {
                 activeImageLoadCount.decrementAndGet()
             }
@@ -319,7 +380,8 @@ fun LocalSumoImage(
     val bmp = bitmap
     val isCapturing = LocalIsCapturing.current
     // Skip creating an Animatable + Channel + LaunchedEffect coroutine pipeline for cached thumbnails & capture mode
-    val revealAlpha = if (cachedAtStart != null || isCapturing) {
+    val skipFade = hadBitmapInitially || cachedAtStart != null || isCapturing
+    val revealAlpha = if (skipFade) {
         1f
     } else {
         val animated by animateFloatAsState(
@@ -345,7 +407,7 @@ fun LocalSumoImage(
             Image(
                 bitmap = bmp,
                 contentDescription = contentDescription,
-                modifier = if (cachedAtStart != null || isCapturing || revealAlpha >= 0.999f) {
+                modifier = if (skipFade || revealAlpha >= 0.999f) {
                     Modifier.fillMaxSize()
                 } else {
                     Modifier.fillMaxSize().graphicsLayer { alpha = revealAlpha }

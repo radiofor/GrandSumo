@@ -280,7 +280,8 @@ fun HomeScreen(
                                 .border(1.2.dp, SumoColors.Gold, RoundedCornerShape(8.dp)),
                             contentScale = ContentScale.Crop,
                             alignment = Alignment.TopCenter,
-                            placeholderText = ch.shikona
+                            placeholderText = ch.shikona,
+                            maxDecodePx = 180
                         )
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
@@ -519,7 +520,8 @@ fun HomeScreen(
                                 .border(rankStyle.portraitBorderWidth, rankStyle.portraitBorderColor, HOME_CARD_SHAPE_8),
                             contentScale = ContentScale.Crop,
                             alignment = Alignment.TopCenter,
-                            placeholderText = r.shikona
+                            placeholderText = r.shikona,
+                            maxDecodePx = 180
                         )
                         val rankFont = if (r.rankShortJp.length >= 5) 9.sp else 10.sp
                         Text(

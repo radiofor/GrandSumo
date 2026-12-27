@@ -45,6 +45,7 @@ class SumoDatabase(private val context: Context) {
     private val imageInventoryLock = Any()
     private val lruLock = Any()
     private val warmUpMutex = Mutex()
+    private val homeDigestMutex = Mutex()
 
     private class BoundedLru<K, V>(private val maxEntries: Int) : LinkedHashMap<K, V>(maxEntries + 2, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, V>?): Boolean = size > maxEntries
@@ -328,15 +329,8 @@ class SumoDatabase(private val context: Context) {
                 // Open DB handle & ensure runtime indexes once upfront before fanning out parallel WAL readers
                 val d = open()
                 ensureRuntimeIndexes(d)
-                // Phase 1: Frame-0 visible tabs (Home / Banzuke / Torikumi), image inventory & lightweight metadata
+                // Phase 1: Frame-0 visible tabs (Home / Banzuke / Torikumi) & lightweight metadata (zero disk walk contention)
                 coroutineScope {
-                    val imgJob = async(Dispatchers.IO) {
-                        runCatching {
-                            if (existingImagesSet == null && imagesCompleteMarker.exists()) {
-                                refreshImageInventory(force = false)
-                            }
-                        }
-                    }
                     val coreTabsJob = async(Dispatchers.IO) {
                         runCatching {
                             val bashos = getAllBashos()
@@ -391,12 +385,18 @@ class SumoDatabase(private val context: Context) {
                             }
                         }
                     }
-                    imgJob.await()
                     coreTabsJob.await()
                     metaCoreJob.await()
                 }
-                // Phase 2: Background warmup for Search index, Records & Home archive cards (zero contention with Frame 0)
+                // Phase 2: Background warmup for image inventory, Search index, Records & Home archive cards
                 coroutineScope {
+                    val imgJob = async(Dispatchers.IO) {
+                        runCatching {
+                            if (existingImagesSet == null && imagesCompleteMarker.exists()) {
+                                refreshImageInventory(force = false)
+                            }
+                        }
+                    }
                     val searchJob = async(Dispatchers.IO) {
                         runCatching {
                             ensureSearchIndex()
@@ -410,6 +410,7 @@ class SumoDatabase(private val context: Context) {
                             getAllTimeSansho()
                         }
                     }
+                    imgJob.await()
                     searchJob.await()
                     archivesJob.await()
                 }
@@ -1815,8 +1816,12 @@ class SumoDatabase(private val context: Context) {
         homeDigestCache?.let { (cachedId, cachedDigest) ->
             if (cachedId == bashoId) return@withContext cachedDigest
         }
+        homeDigestMutex.withLock {
+        homeDigestCache?.let { (cachedId, cachedDigest) ->
+            if (cachedId == bashoId) return@withLock cachedDigest
+        }
         val gen = cacheGeneration.get()
-        val basho = getBasho(bashoId) ?: return@withContext null
+        val basho = getBasho(bashoId) ?: return@withLock null
         val d = open()
 
         var champ: AllTimeYushoRow? = null
@@ -1976,6 +1981,7 @@ class SumoDatabase(private val context: Context) {
 
         HomeBashoDigest(basho, champ, champThumb, sansho, sanyaku, latestTorikumiDay, prevChampion).also {
             if (cacheGeneration.get() == gen) homeDigestCache = bashoId to it
+        }
         }
     }
 

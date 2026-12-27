@@ -16,6 +16,8 @@ import com.grandsumo.app.data.SumoDatabase
 import com.grandsumo.app.data.SyncEngine
 import com.grandsumo.app.data.SyncProgress
 import com.grandsumo.app.ui.theme.clearLocalBitmapCache
+import com.grandsumo.app.ui.theme.preloadLocalImages
+import com.grandsumo.app.ui.theme.trimLocalBitmapCache
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -137,18 +139,32 @@ class GrandSumoApp : Application() {
                 }
             }
         }
-        // Pre-warm Home hero digest in parallel with the 3,759-file image directory walk (never block TTFD behind disk walk!)
+        // Stage 1 (Frame-0 critical path): load Home hero digest & pre-decode its visible portraits into RAM
+        // FIRST, then run the 3,945-file image directory walk in Stage 2 so flash I/O never stalls top cards!
         if (database.hasAllInitialDataQuick()) {
             appScope.launch(Dispatchers.IO) {
                 runCatching {
                     val latest = database.getLatestBashoId()
                     if (!latest.isNullOrBlank()) {
-                        database.getHomeBashoDigest(latest)
+                        val digest = database.getHomeBashoDigest(latest)
+                        if (digest != null) {
+                            val heroPaths = buildList(12) {
+                                digest.championThumbPath?.takeIf { it.isNotBlank() }?.let { add(it) }
+                                digest.sanyakuList.forEach { s ->
+                                    s.thumbLocalPath?.takeIf { it.isNotBlank() }?.let { add(it) }
+                                }
+                            }.distinct()
+                            preloadLocalImages(database, heroPaths, maxDecodePx = 180)
+                        }
+                    }
+                }
+                if (database.hasImagesReadyQuick()) {
+                    if (database.refreshImageInventory(force = false) > 0) {
+                        _imageReloadTick.update { it + 1 }
                     }
                 }
             }
-        }
-        if (database.hasImagesReadyQuick()) {
+        } else if (database.hasImagesReadyQuick()) {
             appScope.launch(Dispatchers.IO) {
                 if (database.refreshImageInventory(force = false) > 0) {
                     _imageReloadTick.update { it + 1 }
@@ -160,17 +176,19 @@ class GrandSumoApp : Application() {
     @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        // Do NOT wipe caches on TRIM_MEMORY_UI_HIDDEN (fires every time user glances at another app or locks screen).
-        // Only shed memory under genuine system pressure so returning to the app stays instant.
+        // Do NOT wipe caches on TRIM_MEMORY_UI_HIDDEN; on routine TRIM_MEMORY_BACKGROUND keep hottest ~4 MB
+        // of decoded thumbnails warm so returning to the app renders Home & Banzuke portraits instantaneously.
         when {
             level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE ||
                 level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> {
                 clearLocalBitmapCache()
                 database.trimMemoryCaches()
             }
-            level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
-                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> {
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> {
                 clearLocalBitmapCache()
+            }
+            level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> {
+                trimLocalBitmapCache(4 * 1024)
             }
         }
     }
