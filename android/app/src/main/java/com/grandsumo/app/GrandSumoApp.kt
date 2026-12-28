@@ -67,6 +67,8 @@ data class SyncUiState(
     val progress: SyncProgress = SyncProgress(),
     val lastSyncEpochMs: Long = 0L,
     val lastCheckHadChanges: Boolean? = null,
+    val lastOutcomeKind: SyncFeedbackKind? = null,
+    val lastOutcomeMessage: String? = null,
     val statusToast: SyncStatusToastData? = null
 )
 
@@ -124,6 +126,7 @@ class GrandSumoApp : Application() {
     private var bootstrapInitialized = false
 
     private val syncInFlight = AtomicBoolean(false)
+    private val manualFeedbackRequested = AtomicBoolean(false)
     private val launchSyncTriggered = AtomicBoolean(false)
     private var toastDismissJob: Job? = null
 
@@ -135,11 +138,18 @@ class GrandSumoApp : Application() {
         appScope.launch(Dispatchers.IO) {
             val summary = runCatching { syncEngine.getLastCheckSummary() }.getOrNull()
             if (summary != null && summary.checkedAtMs > 0L) {
+                val initKind = when {
+                    summary.hadChanges -> SyncFeedbackKind.UPDATED
+                    summary.statusMessage.contains("失敗") || summary.statusMessage.contains("エラー") -> SyncFeedbackKind.WARNING
+                    else -> SyncFeedbackKind.UP_TO_DATE
+                }
                 _syncState.update { st ->
                     if (st.lastSyncEpochMs == 0L) {
                         st.copy(
                             lastSyncEpochMs = summary.checkedAtMs,
-                            lastCheckHadChanges = summary.hadChanges
+                            lastCheckHadChanges = summary.hadChanges,
+                            lastOutcomeKind = initKind,
+                            lastOutcomeMessage = summary.statusMessage.ifBlank { null }
                         )
                     } else st
                 }
@@ -249,9 +259,9 @@ class GrandSumoApp : Application() {
     private fun scheduleToastAutoDismiss(toastId: Long, kind: SyncFeedbackKind) {
         toastDismissJob?.cancel()
         val durationMs = when (kind) {
-            SyncFeedbackKind.UP_TO_DATE -> 2_600L
-            SyncFeedbackKind.UPDATED -> 3_600L
-            SyncFeedbackKind.WARNING, SyncFeedbackKind.ERROR -> 5_200L
+            SyncFeedbackKind.UP_TO_DATE -> 3_400L
+            SyncFeedbackKind.UPDATED -> 4_200L
+            SyncFeedbackKind.WARNING, SyncFeedbackKind.ERROR -> 6_500L
         }
         toastDismissJob = appScope.launch {
             delay(durationMs)
@@ -279,7 +289,12 @@ class GrandSumoApp : Application() {
     }
 
     fun startUnifiedRefresh() {
-        if (!syncInFlight.compareAndSet(false, true)) return
+        if (!syncInFlight.compareAndSet(false, true)) {
+            // If cold-launch auto-sync is already running, promote it so completion ALWAYS shows feedback!
+            manualFeedbackRequested.set(true)
+            return
+        }
+        manualFeedbackRequested.set(true)
         _syncState.update {
             it.copy(
                 progress = SyncProgress(true, "最新データを確認中..."),
@@ -301,9 +316,11 @@ class GrandSumoApp : Application() {
      */
     suspend fun runFastLiveRefresh() {
         if (!syncInFlight.compareAndSet(false, true)) {
+            manualFeedbackRequested.set(true)
             _syncState.first { !it.progress.busy }
             return
         }
+        manualFeedbackRequested.set(true)
         _syncState.update {
             it.copy(
                 progress = SyncProgress(true, "最新データを確認中..."),
@@ -370,6 +387,7 @@ class GrandSumoApp : Application() {
                 }
             )
             res.onSuccess { live ->
+                val effectiveShowErrors = showErrors || manualFeedbackRequested.getAndSet(false)
                 val syncedAt = syncEngine.getLastSyncCompletedEpochMs()
                 val newBanzukeBid = live.banzukeUpdatedBashoId?.takeIf { it.isNotBlank() }
                 // Only attach Torikumi jump target when live bouts actually changed (not on patch/image-only heals)
@@ -407,6 +425,8 @@ class GrandSumoApp : Application() {
                             progress = SyncProgress(),
                             lastSyncEpochMs = syncedAt,
                             lastCheckHadChanges = true,
+                            lastOutcomeKind = kind,
+                            lastOutcomeMessage = fullMsg,
                             statusToast = SyncStatusToastData(
                                 id = toastId,
                                 message = fullMsg,
@@ -419,34 +439,54 @@ class GrandSumoApp : Application() {
                         )
                     }
                     scheduleToastAutoDismiss(toastId, kind)
-                } else if (live.cloudWarning != null && showErrors) {
+                } else if (live.cloudWarning != null && effectiveShowErrors) {
                     val toastId = System.currentTimeMillis()
+                    syncEngine.recordSyncCheckLog(
+                        kind = "warning",
+                        title = "クラウド通信失敗（ネットワーク問題）",
+                        details = listOf(live.cloudWarning),
+                        hadChanges = false,
+                        statusMessage = live.cloudWarning
+                    )
+                    val loggedAt = syncEngine.getLastSyncCompletedEpochMs()
                     _syncState.update {
                         SyncUiState(
                             progress = SyncProgress(),
-                            lastSyncEpochMs = syncedAt,
+                            lastSyncEpochMs = loggedAt,
                             lastCheckHadChanges = false,
+                            lastOutcomeKind = SyncFeedbackKind.WARNING,
+                            lastOutcomeMessage = live.cloudWarning,
                             statusToast = SyncStatusToastData(
                                 id = toastId,
                                 message = live.cloudWarning,
-                                shortMessage = "クラウド接続失敗",
+                                shortMessage = "クラウド通信失敗",
                                 kind = SyncFeedbackKind.WARNING,
                                 isError = false
                             )
                         )
                     }
                     scheduleToastAutoDismiss(toastId, SyncFeedbackKind.WARNING)
-                } else if (showErrors) {
+                } else if (effectiveShowErrors) {
                     val toastId = System.currentTimeMillis()
+                    syncEngine.recordSyncCheckLog(
+                        kind = "up_to_date",
+                        title = "確認成功（更新内容なし）",
+                        details = listOf("クラウド・取組ともに最新状態です"),
+                        hadChanges = false,
+                        statusMessage = "確認成功（更新内容なし・最新状態です）"
+                    )
+                    val loggedAt = syncEngine.getLastSyncCompletedEpochMs()
                     _syncState.update {
                         SyncUiState(
                             progress = SyncProgress(),
-                            lastSyncEpochMs = syncedAt,
+                            lastSyncEpochMs = loggedAt,
                             lastCheckHadChanges = false,
+                            lastOutcomeKind = SyncFeedbackKind.UP_TO_DATE,
+                            lastOutcomeMessage = "確認成功（更新内容なし・最新状態です）",
                             statusToast = SyncStatusToastData(
                                 id = toastId,
-                                message = "すでに最新状態です",
-                                shortMessage = "最新です",
+                                message = "確認成功（更新内容なし・最新状態です）",
+                                shortMessage = "最新・更新なし",
                                 kind = SyncFeedbackKind.UP_TO_DATE,
                                 isError = false
                             )
@@ -454,34 +494,72 @@ class GrandSumoApp : Application() {
                     }
                     scheduleToastAutoDismiss(toastId, SyncFeedbackKind.UP_TO_DATE)
                 } else {
+                    val bgKind = if (live.cloudWarning != null) SyncFeedbackKind.WARNING else SyncFeedbackKind.UP_TO_DATE
+                    if (live.cloudWarning != null) {
+                        syncEngine.recordSyncCheckLog(
+                            kind = "warning",
+                            title = "クラウド通信失敗（ネットワーク問題）",
+                            details = listOf(live.cloudWarning),
+                            hadChanges = false,
+                            statusMessage = live.cloudWarning
+                        )
+                    }
                     _syncState.update {
                         it.copy(
                             progress = SyncProgress(),
                             lastSyncEpochMs = syncedAt,
-                            lastCheckHadChanges = false
+                            lastCheckHadChanges = false,
+                            lastOutcomeKind = bgKind,
+                            lastOutcomeMessage = live.cloudWarning ?: "確認成功（更新内容なし・最新状態です）"
                         )
                     }
                 }
             }.onFailure { err ->
                 if (err is CancellationException) throw err
-                if (showErrors) {
+                val effectiveShowErrors = showErrors || manualFeedbackRequested.getAndSet(false)
+                val brief = syncEngine.formatNetworkFailureDetail(err)
+                val errMsg = "更新失敗（ネットワーク問題）: $brief"
+                syncEngine.recordSyncCheckLog(
+                    kind = "error",
+                    title = "更新失敗（ネットワーク問題）",
+                    details = listOf(brief, "ネットワーク接続や回線状況をご確認のうえ再試行してください"),
+                    hadChanges = false,
+                    statusMessage = errMsg
+                )
+                val loggedAt = syncEngine.getLastSyncCompletedEpochMs()
+                if (effectiveShowErrors) {
                     val toastId = System.currentTimeMillis()
                     _syncState.update {
                         it.copy(
                             progress = SyncProgress(),
+                            lastSyncEpochMs = loggedAt,
+                            lastCheckHadChanges = false,
+                            lastOutcomeKind = SyncFeedbackKind.ERROR,
+                            lastOutcomeMessage = errMsg,
                             statusToast = SyncStatusToastData(
                                 id = toastId,
-                                message = "更新失敗: ${err.message ?: "通信エラー"}",
-                                shortMessage = "更新失敗・再試行",
+                                message = errMsg,
+                                shortMessage = "通信失敗・再試行",
                                 kind = SyncFeedbackKind.ERROR,
                                 isError = true
                             )
                         )
                     }
                     scheduleToastAutoDismiss(toastId, SyncFeedbackKind.ERROR)
+                } else {
+                    _syncState.update {
+                        it.copy(
+                            progress = SyncProgress(),
+                            lastSyncEpochMs = loggedAt,
+                            lastCheckHadChanges = false,
+                            lastOutcomeKind = SyncFeedbackKind.ERROR,
+                            lastOutcomeMessage = errMsg
+                        )
+                    }
                 }
             }
         } finally {
+            manualFeedbackRequested.set(false)
             _syncState.update { it.copy(progress = SyncProgress()) }
             syncInFlight.set(false)
         }

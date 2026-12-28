@@ -1168,37 +1168,55 @@ private fun HomeSyncControls(
 
             HomeSyncBarMode.IDLE -> {
                 val hideTightSyncLabel = compactTime && LocalDensity.current.fontScale > 1.15f
+                val lastFailed = syncState.lastOutcomeKind == SyncFeedbackKind.ERROR ||
+                    syncState.lastOutcomeKind == SyncFeedbackKind.WARNING
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
-                    if (!hideTightSyncLabel && !lastSyncLabel.isNullOrBlank()) {
+                    if (!hideTightSyncLabel && (lastFailed || !lastSyncLabel.isNullOrBlank())) {
+                        val statusHintText = when (syncState.lastOutcomeKind) {
+                            SyncFeedbackKind.ERROR -> "通信失敗"
+                            SyncFeedbackKind.WARNING -> "クラウド失敗"
+                            else -> lastSyncLabel.orEmpty()
+                        }
+                        val statusHintColor = when (syncState.lastOutcomeKind) {
+                            SyncFeedbackKind.ERROR -> Color(0xFFFFB4B4)
+                            SyncFeedbackKind.WARNING -> Color(0xFFFFD68A)
+                            else -> Color.White.copy(alpha = 0.78f)
+                        }
                         Text(
-                            text = lastSyncLabel,
+                            text = statusHintText,
                             style = SumoTightTextStyle,
-                            color = Color.White.copy(alpha = 0.78f),
+                            color = statusHintColor,
                             fontSize = 10.sp,
                             lineHeight = 12.sp,
-                            fontWeight = FontWeight.Medium,
+                            fontWeight = if (lastFailed) FontWeight.Bold else FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             softWrap = false,
                             modifier = Modifier.widthIn(max = if (compactTime) 96.dp else 132.dp)
                         )
                     }
+                    val btnBg = when (syncState.lastOutcomeKind) {
+                        SyncFeedbackKind.ERROR -> SumoColors.Crimson
+                        SyncFeedbackKind.WARNING -> Color(0xFFB7791F)
+                        else -> SumoColors.RefreshGreen
+                    }
+                    val btnLabel = if (lastFailed) "再試行" else "最新取得"
                     Row(
                         modifier = Modifier
                             .heightIn(min = 28.dp)
                             .clip(HOME_PILL_SHAPE_18)
-                            .background(SumoColors.RefreshGreen)
-                            .border(0.8.dp, Color.White.copy(alpha = 0.25f), HOME_PILL_SHAPE_18)
+                            .background(btnBg)
+                            .border(0.8.dp, Color.White.copy(alpha = 0.28f), HOME_PILL_SHAPE_18)
                             .clickable { app.startUnifiedRefresh() }
                             .padding(horizontal = 11.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Text(
-                            "最新取得",
+                            btnLabel,
                             style = SumoTightTextStyle,
                             color = Color.White,
                             fontSize = 11.5.sp,

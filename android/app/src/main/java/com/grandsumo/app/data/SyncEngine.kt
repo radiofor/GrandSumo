@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -14,6 +15,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
@@ -60,6 +62,9 @@ class SyncEngine(
         private val MEDIA_CDN_BASES = listOf(
             "https://fastly.jsdelivr.net/gh/radiofor/GrandSumo@media",
             "https://gcore.jsdelivr.net/gh/radiofor/GrandSumo@media",
+            "https://quantil.jsdelivr.net/gh/radiofor/GrandSumo@media",
+            "https://testingcf.jsdelivr.net/gh/radiofor/GrandSumo@media",
+            "https://gh-proxy.com/https://raw.githubusercontent.com/radiofor/GrandSumo/media",
             "https://cdn.jsdelivr.net/gh/radiofor/GrandSumo@media",
             "https://raw.githubusercontent.com/radiofor/GrandSumo/media"
         )
@@ -716,34 +721,70 @@ class SyncEngine(
         }
     }
 
-    private suspend fun fetchManifestFromJsDelivrMirrors(): String {
-        var lastErr: Throwable? = null
-        // jsDelivr mirrors only (raw.githubusercontent.com is raced separately as an authoritative origin)
-        val jsdBases = MEDIA_CDN_BASES.filter { it.contains("jsdelivr.net") }
-        for (cdnBase in jsdBases) {
-            currentCoroutineContext().ensureActive()
-            try {
-                val txt = fetchTextCancellable(
-                    "$cdnBase/sync/manifest.json",
-                    connectTimeoutMs = 4_000,
-                    readTimeoutMs = 6_000
-                )
-                val obj = JSONObject(txt)
-                if (obj.has("patches") || obj.has("artifacts")) {
-                    return txt
-                }
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (t: Throwable) {
-                lastErr = t
-            }
+    private fun extractManifestPatchId(jsonText: String): String =
+        runCatching { JSONObject(jsonText).optString("latest_patch_id", "").trim() }.getOrDefault("")
+
+    private fun pickFresherManifest(a: ManifestFetchResult?, b: ManifestFetchResult?): ManifestFetchResult? {
+        if (a == null) return b
+        if (b == null) return a
+        val pidA = extractManifestPatchId(a.text)
+        val pidB = extractManifestPatchId(b.text)
+        return when {
+            pidA != pidB && pidA.isNotBlank() && pidB.isNotBlank() -> if (pidA > pidB) a else b
+            a.fromAuthoritativeOrigin && !b.fromAuthoritativeOrigin -> a
+            else -> b
         }
-        throw (lastErr ?: IllegalStateException("CDNミラーからmanifest取得失敗"))
+    }
+
+    /** Races all mainland-friendly CDN & proxy mirrors in parallel so any single working route succeeds in <1s. */
+    private suspend fun fetchManifestFromCdnMirrors(): ManifestFetchResult {
+        val mirrorBases = MEDIA_CDN_BASES.filter { !it.startsWith("https://raw.githubusercontent.com/") }
+        val raceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val parentHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+            if (cause != null) raceScope.cancel()
+        }
+        val winner = CompletableDeferred<ManifestFetchResult>()
+        val remaining = AtomicInteger(mirrorBases.size)
+        try {
+            for (cdnBase in mirrorBases) {
+                val isZeroCacheProxy = cdnBase.contains("gh-proxy.com")
+                raceScope.launch {
+                    try {
+                        val txt = fetchTextCancellable(
+                            "$cdnBase/sync/manifest.json",
+                            connectTimeoutMs = 5_000,
+                            readTimeoutMs = 7_000
+                        )
+                        val obj = JSONObject(txt)
+                        if (!obj.has("patches") && !obj.has("artifacts")) {
+                            error("Invalid manifest JSON from $cdnBase")
+                        }
+                        winner.complete(
+                            ManifestFetchResult(
+                                text = txt,
+                                viaCdnMirror = true,
+                                fromAuthoritativeOrigin = isZeroCacheProxy
+                            )
+                        )
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (t: Throwable) {
+                        if (remaining.decrementAndGet() == 0) {
+                            winner.completeExceptionally(t)
+                        }
+                    }
+                }
+            }
+            return winner.await()
+        } finally {
+            parentHandle?.dispose()
+            raceScope.cancel()
+        }
     }
 
     private suspend fun fetchManifestResilient(): ManifestFetchResult {
         // Detached race scope ensures winning immediately never blocks on a blackholed losing TCP socket.
-        // Prefer zero-lag authoritative origins (GitHub Release + raw.githubusercontent.com) over edge-cached jsDelivr.
+        // Races authoritative origins (GitHub Release + raw.githubusercontent.com) alongside parallel China-friendly mirrors.
         val raceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val parentHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
             if (cause != null) raceScope.cancel()
@@ -759,7 +800,7 @@ class SyncEngine(
                 if (!obj.has("patches") && !obj.has("artifacts")) {
                     error("Invalid manifest JSON from GitHub")
                 }
-                txt
+                ManifestFetchResult(txt, viaCdnMirror = false, fromAuthoritativeOrigin = true)
             }
         }
         val rawJob = raceScope.async {
@@ -773,43 +814,46 @@ class SyncEngine(
                 if (!obj.has("patches") && !obj.has("artifacts")) {
                     error("Invalid manifest JSON from raw.githubusercontent.com")
                 }
-                txt
+                ManifestFetchResult(txt, viaCdnMirror = true, fromAuthoritativeOrigin = true)
             }
         }
         val cdnJob = raceScope.async {
-            suspendCancellableCatching { fetchManifestFromJsDelivrMirrors() }
+            suspendCancellableCatching { fetchManifestFromCdnMirrors() }
         }
         try {
-            // Give GitHub Release a 2.5s head start; if slow/blocked, check zero-lag raw.githubusercontent.com too
-            val fastGh = withTimeoutOrNull(2_500L) { ghJob.await() }
+            // Give GitHub Release a brief 1.5s head start (instant outside GFW/VPN); never stall mainland users
+            val fastGh = withTimeoutOrNull(1_500L) { ghJob.await() }
             if (fastGh != null && fastGh.isSuccess) {
-                return ManifestFetchResult(fastGh.getOrThrow(), viaCdnMirror = false, fromAuthoritativeOrigin = true)
+                return fastGh.getOrThrow()
             }
-            val fastRaw = withTimeoutOrNull(1_200L) { rawJob.await() }
+            // If China-friendly parallel mirrors already succeeded, return immediately (merging fresher origin if also done)
+            val cdnRes = if (cdnJob.isCompleted) cdnJob.await() else null
+            if (cdnRes != null && cdnRes.isSuccess) {
+                var best: ManifestFetchResult = cdnRes.getOrThrow()
+                if (ghJob.isCompleted) pickFresherManifest(best, runCatching { ghJob.await().getOrNull() }.getOrNull())?.let { best = it }
+                if (rawJob.isCompleted) pickFresherManifest(best, runCatching { rawJob.await().getOrNull() }.getOrNull())?.let { best = it }
+                return best
+            }
+            val fastRaw = withTimeoutOrNull(800L) { rawJob.await() }
             if (fastRaw != null && fastRaw.isSuccess) {
-                return ManifestFetchResult(fastRaw.getOrThrow(), viaCdnMirror = true, fromAuthoritativeOrigin = true)
+                return fastRaw.getOrThrow()
             }
-            val cdnRes = cdnJob.await()
-            if (cdnRes.isSuccess) {
-                // If an authoritative origin also finished while waiting on CDN, pick the fresher manifest!
-                val originCandidate = listOfNotNull(
-                    if (ghJob.isCompleted) runCatching { ghJob.await().getOrNull() }.getOrNull()?.let { it to false } else null,
-                    if (rawJob.isCompleted) runCatching { rawJob.await().getOrNull() }.getOrNull()?.let { it to true } else null
-                ).firstOrNull()
-                if (originCandidate != null) {
-                    return ManifestFetchResult(originCandidate.first, viaCdnMirror = originCandidate.second, fromAuthoritativeOrigin = true)
-                }
-                return ManifestFetchResult(cdnRes.getOrThrow(), viaCdnMirror = true, fromAuthoritativeOrigin = false)
+            val waitedCdn = cdnRes ?: cdnJob.await()
+            if (waitedCdn.isSuccess) {
+                var best: ManifestFetchResult = waitedCdn.getOrThrow()
+                if (ghJob.isCompleted) pickFresherManifest(best, runCatching { ghJob.await().getOrNull() }.getOrNull())?.let { best = it }
+                if (rawJob.isCompleted) pickFresherManifest(best, runCatching { rawJob.await().getOrNull() }.getOrNull())?.let { best = it }
+                return best
             }
             val slowRaw = fastRaw ?: rawJob.await()
             if (slowRaw.isSuccess) {
-                return ManifestFetchResult(slowRaw.getOrThrow(), viaCdnMirror = true, fromAuthoritativeOrigin = true)
+                return slowRaw.getOrThrow()
             }
             val slowGh = fastGh ?: ghJob.await()
             if (slowGh.isSuccess) {
-                return ManifestFetchResult(slowGh.getOrThrow(), viaCdnMirror = false, fromAuthoritativeOrigin = true)
+                return slowGh.getOrThrow()
             }
-            throw (slowGh.exceptionOrNull() ?: slowRaw.exceptionOrNull() ?: cdnRes.exceptionOrNull() ?: IllegalStateException("manifest取得失敗"))
+            throw (slowGh.exceptionOrNull() ?: slowRaw.exceptionOrNull() ?: waitedCdn.exceptionOrNull() ?: IllegalStateException("manifest取得失敗"))
         } finally {
             parentHandle?.dispose()
             raceScope.cancel()
@@ -2036,10 +2080,57 @@ class SyncEngine(
         return out
     }
 
+    private fun formatNetworkErrorBrief(err: Throwable?): String {
+        if (err == null) return "ネットワーク接続エラー"
+        val cls = err::class.java.simpleName
+        val raw = err.message?.trim().orEmpty()
+        val hint = when {
+            cls.contains("UnknownHost", ignoreCase = true) || raw.contains("Unable to resolve host", ignoreCase = true) ->
+                "DNS解決失敗（オフラインまたは接続制限）"
+            cls.contains("SocketTimeout", ignoreCase = true) || raw.contains("timed out", ignoreCase = true) ->
+                "接続タイムアウト"
+            cls.contains("ConnectException", ignoreCase = true) || raw.contains("ECONNREFUSED", ignoreCase = true) ->
+                "接続拒否（サーバーに到達できません）"
+            cls.contains("SSL", ignoreCase = true) || cls.contains("Cert", ignoreCase = true) ->
+                "SSL/TLS接続エラー"
+            raw.contains("reset", ignoreCase = true) || raw.contains("EOF", ignoreCase = true) ->
+                "接続が途中で切断されました"
+            raw.startsWith("HTTP ") -> raw.take(48)
+            raw.isNotBlank() -> raw.take(48)
+            else -> cls.ifBlank { "通信エラー" }
+        }
+        return hint
+    }
+
+    fun recordSyncCheckLog(
+        kind: String,
+        title: String,
+        details: List<String>,
+        hadChanges: Boolean,
+        statusMessage: String
+    ) {
+        val nowMs = System.currentTimeMillis()
+        recordSyncCompletedNow(hadChanges = hadChanges, statusMessage = statusMessage)
+        recordSyncHistoryEntries(
+            listOf(
+                SyncHistoryEntry(
+                    id = "check:${kind}_$nowMs",
+                    timestampMs = nowMs,
+                    kind = kind,
+                    bashoId = null,
+                    title = title,
+                    details = details
+                )
+            )
+        )
+    }
+
+    fun formatNetworkFailureDetail(err: Throwable?): String = formatNetworkErrorBrief(err)
+
     private fun recordSyncHistoryEntries(newEntries: List<SyncHistoryEntry>) {
         if (newEntries.isEmpty()) return
         synchronized(syncPrefs) {
-            val merged = LinkedHashMap<String, SyncHistoryEntry>(32)
+            val merged = LinkedHashMap<String, SyncHistoryEntry>(40)
             for (e in getSyncHistory()) {
                 merged[e.id] = e
             }
@@ -2057,7 +2148,7 @@ class SyncEngine(
             }
             val sorted = merged.values
                 .sortedByDescending { it.timestampMs }
-                .take(20)
+                .take(30)
             val arr = JSONArray()
             for (e in sorted) {
                 arr.put(
@@ -2317,7 +2408,7 @@ class SyncEngine(
                 } else 0
                 val healedNote = if (healedImages > 0) "画像${healedImages}枚を補完" else null
                 val cloudWarn = if (patchFailure != null && patchApplied == 0) {
-                    "クラウド接続失敗（取組のみ確認済）"
+                    "クラウド通信失敗: ${formatNetworkErrorBrief(patchFailure)}（取組のみ確認済）"
                 } else null
 
                 if (!shouldCheckSite) {
@@ -5244,9 +5335,11 @@ class SyncEngine(
         val tmp = File(dest.parentFile, "${dest.name}.part")
         val md = MessageDigest.getInstance("SHA-256")
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-            connectTimeout = if (verifyImage) 5_000 else 15_000
+            connectTimeout = if (verifyImage) 5_000 else 6_000
             readTimeout = readTimeoutMs
             instanceFollowRedirects = true
+            useCaches = false
+            setRequestProperty("Cache-Control", "no-cache")
             setRequestProperty("User-Agent", MOBILE_BROWSER_UA)
         }
         val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->

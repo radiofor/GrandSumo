@@ -40,6 +40,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grandsumo.app.GrandSumoApp
+import com.grandsumo.app.SyncFeedbackKind
 import com.grandsumo.app.data.DbOverviewStats
 import com.grandsumo.app.data.LastSyncCheckSummary
 import com.grandsumo.app.data.SumoDatabase
@@ -162,13 +163,18 @@ private data class KindBadgeStyle(
     val fg: Color
 )
 
+private val NON_DATA_LOG_KINDS = setOf("up_to_date", "warning", "error")
+
 private fun styleForUpdateKind(kind: String): KindBadgeStyle = when (kind) {
-    "live" -> KindBadgeStyle("取組速報", SumoColors.RankUpSoft, SumoColors.RankUp)
-    "banzuke" -> KindBadgeStyle("新番付", SumoColors.GoldSoft, SumoColors.AwardGold)
-    "awards" -> KindBadgeStyle("優勝・三賞", SumoColors.GoldSoft, SumoColors.AwardGold)
-    "images" -> KindBadgeStyle("画像補完", Color(0xFFEAF4FB), Color(0xFF1D4ED8))
-    "base_db" -> KindBadgeStyle("ベースDB", SumoColors.IndigoSoft, SumoColors.IndigoMid)
-    else -> KindBadgeStyle("クラウド", SumoColors.IndigoSoft, SumoColors.IndigoMid)
+    "live" -> KindBadgeStyle("成功・取組速報", SumoColors.RankUpSoft, SumoColors.RankUp)
+    "banzuke" -> KindBadgeStyle("成功・新番付", SumoColors.GoldSoft, SumoColors.AwardGold)
+    "awards" -> KindBadgeStyle("成功・優勝三賞", SumoColors.GoldSoft, SumoColors.AwardGold)
+    "images" -> KindBadgeStyle("成功・画像補完", Color(0xFFEAF4FB), Color(0xFF1D4ED8))
+    "base_db" -> KindBadgeStyle("成功・ベースDB", SumoColors.IndigoSoft, SumoColors.IndigoMid)
+    "up_to_date" -> KindBadgeStyle("成功・更新なし", Color(0xFFE8F5EE), Color(0xFF1F6F4A))
+    "warning" -> KindBadgeStyle("通信一部失敗", Color(0xFFFFF4E5), Color(0xFFB7791F))
+    "error" -> KindBadgeStyle("通信失敗", Color(0xFFFDECEC), SumoColors.Crimson)
+    else -> KindBadgeStyle("成功・クラウド", SumoColors.IndigoSoft, SumoColors.IndigoMid)
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -206,7 +212,10 @@ fun DataSyncScreen(
     val mergedHistory = remember(prefsHistory, stats) {
         mergeUpdateHistory(prefsHistory, stats)
     }
-    val latestUpdate = mergedHistory.firstOrNull()
+    // Highlight box always shows the latest REAL data update; the full log timeline shows every check (success / no-change / error)
+    val latestUpdate = remember(mergedHistory) {
+        mergedHistory.firstOrNull { it.kind !in NON_DATA_LOG_KINDS } ?: mergedHistory.firstOrNull()
+    }
 
     val layout = LocalSumoWindowLayout.current
     Column(
@@ -301,6 +310,11 @@ fun DataSyncScreen(
                             syncState.lastCheckHadChanges != null -> syncState.lastCheckHadChanges == true
                             else -> lastCheck.hadChanges
                         }
+                        val activeKind = syncState.statusToast?.kind ?: syncState.lastOutcomeKind
+                        val persistedErr = lastCheck.statusMessage.contains("更新失敗") || lastCheck.statusMessage.contains("エラー")
+                        val persistedWarn = lastCheck.statusMessage.contains("クラウド") && lastCheck.statusMessage.contains("失敗")
+                        val isErrorState = !isBusy && (activeKind == SyncFeedbackKind.ERROR || (!resolvedHadChanges && persistedErr && activeKind == null))
+                        val isWarnState = !isBusy && !isErrorState && (activeKind == SyncFeedbackKind.WARNING || (!resolvedHadChanges && persistedWarn))
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -329,15 +343,25 @@ fun DataSyncScreen(
                                             SumoColors.IndigoSoft,
                                             SumoColors.IndigoMid
                                         )
+                                        isErrorState -> Triple(
+                                            "更新失敗（通信）",
+                                            Color(0xFFFDECEC),
+                                            SumoColors.Crimson
+                                        )
+                                        isWarnState -> Triple(
+                                            "クラウド通信失敗",
+                                            Color(0xFFFFF4E5),
+                                            Color(0xFFB7791F)
+                                        )
                                         checkedMs > 0L && resolvedHadChanges -> Triple(
-                                            "更新反映済",
+                                            "更新成功・反映済",
                                             SumoColors.RankUpSoft,
                                             SumoColors.RankUp
                                         )
                                         checkedMs > 0L -> Triple(
-                                            "最新・更新なし",
-                                            SumoColors.ChipBg,
-                                            SumoColors.IndigoMid
+                                            "確認成功・更新なし",
+                                            Color(0xFFE8F5EE),
+                                            Color(0xFF1F6F4A)
                                         )
                                         else -> Triple(
                                             "未確認",
@@ -368,25 +392,67 @@ fun DataSyncScreen(
                                     fontWeight = FontWeight.Bold,
                                     color = SumoColors.Heading
                                 )
+                                val rawDetail = (syncState.statusToast?.message ?: syncState.lastOutcomeMessage ?: lastCheck.statusMessage).trim()
+                                val detailNote = when {
+                                    isBusy -> null
+                                    isErrorState || isWarnState -> rawDetail.ifBlank { "ネットワーク接続をご確認のうえ再試行してください" }
+                                    checkedMs > 0L && resolvedHadChanges -> rawDetail.ifBlank { "最新データを反映しました" }
+                                    checkedMs > 0L -> rawDetail.ifBlank { "最新データを確認済（更新内容なし）" }
+                                    else -> null
+                                }
+                                if (detailNote != null) {
+                                    Text(
+                                        text = detailNote,
+                                        fontSize = 11.5.sp,
+                                        lineHeight = 15.sp,
+                                        color = when {
+                                            isErrorState -> SumoColors.Crimson
+                                            isWarnState -> Color(0xFFB7791F)
+                                            resolvedHadChanges -> SumoColors.RankUp
+                                            else -> SumoColors.MutedText
+                                        },
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                             Spacer(Modifier.width(8.dp))
+                            val actionBtnBg = when {
+                                isBusy -> SumoColors.TrayBg
+                                isErrorState -> SumoColors.Crimson
+                                isWarnState -> Color(0xFFB7791F)
+                                else -> SumoColors.Indigo
+                            }
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(999.dp))
-                                    .background(if (isBusy) SumoColors.TrayBg else SumoColors.Indigo)
+                                    .background(actionBtnBg)
                                     .clickable(enabled = !isBusy) { app.startUnifiedRefresh() }
                                     .padding(horizontal = 12.dp, vertical = 7.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 if (isBusy) {
-                                    CircularProgressIndicator(
-                                        color = SumoColors.Indigo,
-                                        strokeWidth = 2.dp,
-                                        modifier = Modifier.size(14.dp)
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        CircularProgressIndicator(
+                                            color = SumoColors.Indigo,
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                        Text(
+                                            text = "確認中",
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = SumoColors.Indigo,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
                                 } else {
                                     Text(
-                                        text = "今すぐ確認",
+                                        text = if (isErrorState || isWarnState) "再試行" else "今すぐ確認",
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = Color.White,
@@ -601,16 +667,16 @@ fun DataSyncScreen(
                         )
                     }
 
-                    // 4. Past Update History Timeline (deduplicated against Section 2's latestUpdate)
-                    val olderHistory = remember(mergedHistory) { mergedHistory.drop(1) }
-                    if (olderHistory.isNotEmpty()) {
+                    // 4. Full Update Log & History Timeline (shows every check: updated / up-to-date / cloud warning / network failure)
+                    val logHistory = remember(mergedHistory) { mergedHistory }
+                    if (logHistory.isNotEmpty()) {
                         SectionBanner(
-                            title = "過去の更新履歴",
+                            title = "更新ログ・履歴",
                             trailing = if (st.appliedPatchCount > 0) "適用パッチ計 ${st.appliedPatchCount} 件" else null,
                             horizontalPadding = 2.dp,
                             topPadding = 6.dp
                         )
-                        val visibleItems = if (historyExpanded) olderHistory else olderHistory.take(4)
+                        val visibleItems = if (historyExpanded) logHistory else logHistory.take(5)
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -626,11 +692,11 @@ fun DataSyncScreen(
                                     }
                                 }
                                 UpdateHistoryRow(entry = entry, onClick = rowClick)
-                                if (idx < visibleItems.lastIndex || olderHistory.size > 4) {
+                                if (idx < visibleItems.lastIndex || logHistory.size > 5) {
                                     HorizontalDivider(color = SumoColors.TableBorder, thickness = 0.6.dp)
                                 }
                             }
-                            if (olderHistory.size > 4) {
+                            if (logHistory.size > 5) {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -639,7 +705,7 @@ fun DataSyncScreen(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
-                                        text = if (historyExpanded) "履歴を折りたたむ" else "過去の更新をすべて表示（全${olderHistory.size}件）",
+                                        text = if (historyExpanded) "履歴を折りたたむ" else "更新ログをすべて表示（全${logHistory.size}件）",
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = SumoColors.Link
