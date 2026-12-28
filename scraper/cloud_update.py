@@ -3972,6 +3972,9 @@ def export_patch_from_release_db(
 
     # Update manifest.json cleanly (including per-table hashes & image_etags)
     patches_list = mf.get("patches") or []
+    row_summary = {k: len(v) for k, v in tables_payload.items() if v}
+    if new_images:
+        row_summary["new_images"] = len(new_images)
     entry = {
         "patch_id": patch_id,
         "basho_id": primary_basho,
@@ -3980,7 +3983,7 @@ def export_patch_from_release_db(
         "size_kb": round(patch_file.stat().st_size / 1024.0, 1),
         "sha256": sha256_file(patch_file),
         "created_at": patch_doc["created_at"],
-        "row_summary": {k: len(v) for k, v in tables_payload.items() if v},
+        "row_summary": row_summary,
     }
     patches_list = [p for p in patches_list if p.get("patch_id") != patch_id]
     patches_list.append(entry)

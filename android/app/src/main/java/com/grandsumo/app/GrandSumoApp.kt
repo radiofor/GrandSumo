@@ -66,6 +66,7 @@ data class SyncStatusToastData(
 data class SyncUiState(
     val progress: SyncProgress = SyncProgress(),
     val lastSyncEpochMs: Long = 0L,
+    val lastCheckHadChanges: Boolean? = null,
     val statusToast: SyncStatusToastData? = null
 )
 
@@ -132,10 +133,15 @@ class GrandSumoApp : Application() {
         syncEngine = SyncEngine(applicationContext, database)
         // Load SharedPreferences off Main Thread so Application.onCreate() never blocks TTID on disk I/O
         appScope.launch(Dispatchers.IO) {
-            val savedMs = runCatching { syncEngine.getLastSyncCompletedEpochMs() }.getOrDefault(0L)
-            if (savedMs > 0L) {
+            val summary = runCatching { syncEngine.getLastCheckSummary() }.getOrNull()
+            if (summary != null && summary.checkedAtMs > 0L) {
                 _syncState.update { st ->
-                    if (st.lastSyncEpochMs == 0L) st.copy(lastSyncEpochMs = savedMs) else st
+                    if (st.lastSyncEpochMs == 0L) {
+                        st.copy(
+                            lastSyncEpochMs = summary.checkedAtMs,
+                            lastCheckHadChanges = summary.hadChanges
+                        )
+                    } else st
                 }
             }
         }
@@ -400,6 +406,7 @@ class GrandSumoApp : Application() {
                         SyncUiState(
                             progress = SyncProgress(),
                             lastSyncEpochMs = syncedAt,
+                            lastCheckHadChanges = true,
                             statusToast = SyncStatusToastData(
                                 id = toastId,
                                 message = fullMsg,
@@ -418,6 +425,7 @@ class GrandSumoApp : Application() {
                         SyncUiState(
                             progress = SyncProgress(),
                             lastSyncEpochMs = syncedAt,
+                            lastCheckHadChanges = false,
                             statusToast = SyncStatusToastData(
                                 id = toastId,
                                 message = live.cloudWarning,
@@ -434,6 +442,7 @@ class GrandSumoApp : Application() {
                         SyncUiState(
                             progress = SyncProgress(),
                             lastSyncEpochMs = syncedAt,
+                            lastCheckHadChanges = false,
                             statusToast = SyncStatusToastData(
                                 id = toastId,
                                 message = "すでに最新状態です",
@@ -448,7 +457,8 @@ class GrandSumoApp : Application() {
                     _syncState.update {
                         it.copy(
                             progress = SyncProgress(),
-                            lastSyncEpochMs = syncedAt
+                            lastSyncEpochMs = syncedAt,
+                            lastCheckHadChanges = false
                         )
                     }
                 }

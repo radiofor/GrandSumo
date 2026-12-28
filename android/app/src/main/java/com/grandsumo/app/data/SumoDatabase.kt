@@ -52,7 +52,12 @@ class SumoDatabase(private val context: Context) {
     }
 
     private val rankTierCache = ConcurrentHashMap<Int, List<RikishiRankTierEntry>>()
-    private val recordsCache = ConcurrentHashMap<String, List<RikishiRankTierEntry>>()
+    private class CachedRecordList(
+        val items: List<IndexedRikishi>,
+        val ranks: IntArray,
+        val doJunMap: Map<Int, Pair<Int, Int>> = emptyMap()
+    )
+    private val recordsCache = ConcurrentHashMap<String, CachedRecordList>()
     private val rekidaiCache = ConcurrentHashMap<String, List<RekidaiItem>>()
     private val allTimeYushoCache = ConcurrentHashMap<Int, List<AllTimeYushoRow>>()
     private val hasPlayoffsCache = ConcurrentHashMap<String, Boolean>()
@@ -78,8 +83,10 @@ class SumoDatabase(private val context: Context) {
     @Volatile
     private var allTimeSanshoGroupedCache: List<Map.Entry<String, List<AllTimeSanshoRow>>>? = null
 
+    private class ImageInventory(val paths: Set<String>, val totalBytes: Long)
     @Volatile
-    private var existingImagesSet: Set<String>? = null
+    private var imageInventory: ImageInventory? = null
+    private val overviewStatsGeneration = AtomicLong(0L)
 
     @Volatile
     private var searchFilterCache: SearchFilterOptions? = null
@@ -175,39 +182,54 @@ class SumoDatabase(private val context: Context) {
     fun peekHeyaDetail(heyaId: Int): Triple<HeyaItem?, List<HeyaStaffItem>, List<HeyaRosterItem>>? =
         synchronized(lruLock) { heyaDetailCache[heyaId] }
 
-    fun peekRecordsLeaderboard(mode: String): List<RikishiRankTierEntry> = recordsCache[mode].orEmpty()
+    fun peekRecordsPage(
+        mode: String,
+        ascending: Boolean = false,
+        limit: Int = 80,
+        offset: Int = 0
+    ): RecordsLeaderboardPage? {
+        val cached = recordsCache[mode] ?: return null
+        return sliceRecordsPage(cached, ascending, limit, offset)
+    }
 
     /** Scans imagesDir once in background into an O(1) HashSet (~250KB) to eliminate per-row File.exists() syscalls. */
     fun refreshImageInventory(force: Boolean = false): Int {
         if (!force) {
-            existingImagesSet?.let { return it.size }
+            imageInventory?.let { return it.paths.size }
         }
         synchronized(imageInventoryLock) {
             if (!force) {
-                existingImagesSet?.let { return it.size }
+                imageInventory?.let { return it.paths.size }
             }
             val root = imagesDir
             if (!root.exists()) {
-                existingImagesSet = emptySet()
+                imageInventory = ImageInventory(emptySet(), 0L)
                 imageFileCache.clear()
+                overviewStatsGeneration.incrementAndGet()
                 overviewStatsCache = null
                 return 0
             }
             val rootPrefix = root.absolutePath.replace('\\', '/').trimEnd('/') + "/"
             val found = HashSet<String>(4096)
+            var totalBytes = 0L
             try {
                 root.walkTopDown().forEach { f ->
-                    if (f.isFile && !f.name.startsWith(".") && f.length() > 0L) {
-                        val abs = f.absolutePath.replace('\\', '/')
-                        if (abs.startsWith(rootPrefix)) {
-                            found.add(abs.substring(rootPrefix.length))
+                    if (f.isFile && !f.name.startsWith(".")) {
+                        val len = f.length()
+                        if (len > 0L) {
+                            val abs = f.absolutePath.replace('\\', '/')
+                            if (abs.startsWith(rootPrefix)) {
+                                found.add(abs.substring(rootPrefix.length))
+                                totalBytes += len
+                            }
                         }
                     }
                 }
             } catch (_: Exception) {
             }
-            existingImagesSet = found
+            imageInventory = ImageInventory(found, totalBytes)
             imageFileCache.clear()
+            overviewStatsGeneration.incrementAndGet()
             overviewStatsCache = null
             return found.size
         }
@@ -250,6 +272,7 @@ class SumoDatabase(private val context: Context) {
             allBashosSince1958Cache = null
         }
         homeDigestCache = null
+        overviewStatsGeneration.incrementAndGet()
         overviewStatsCache = null
         latestTorikumiBashoCache = null
         hasPlayoffsCache.clear()
@@ -282,6 +305,7 @@ class SumoDatabase(private val context: Context) {
         allBashosByIdCache = null
         allBashosSince1958Cache = null
         homeDigestCache = null
+        overviewStatsGeneration.incrementAndGet()
         overviewStatsCache = null
         latestTorikumiBashoCache = null
         heyaListCache = null
@@ -302,8 +326,10 @@ class SumoDatabase(private val context: Context) {
         hasPlayoffsCache.clear()
         availableDaysCache.clear()
         if (!preserveImageInventory) {
-            imageFileCache.clear()
-            existingImagesSet = null
+            synchronized(imageInventoryLock) {
+                imageFileCache.clear()
+                imageInventory = null
+            }
         }
         synchronized(lruLock) {
             banzukeCache.clear()
@@ -392,7 +418,7 @@ class SumoDatabase(private val context: Context) {
                 coroutineScope {
                     val imgJob = async(Dispatchers.IO) {
                         runCatching {
-                            if (existingImagesSet == null && imagesCompleteMarker.exists()) {
+                            if (imageInventory == null && imagesCompleteMarker.exists()) {
                                 refreshImageInventory(force = false)
                             }
                         }
@@ -400,7 +426,7 @@ class SumoDatabase(private val context: Context) {
                     val searchJob = async(Dispatchers.IO) {
                         runCatching {
                             ensureSearchIndex()
-                            getRecordsLeaderboard("makuuchi")
+                            getRecordsPage("makuuchi", ascending = false, limit = 80, offset = 0)
                         }
                     }
                     val archivesJob = async(Dispatchers.IO) {
@@ -550,7 +576,7 @@ class SumoDatabase(private val context: Context) {
 
     fun isImageFileCached(localPath: String?): Boolean {
         if (localPath.isNullOrBlank()) return true
-        if (existingImagesSet != null) return true
+        if (imageInventory != null) return true
         return imageFileCache.containsKey(normalizeImageRel(localPath))
     }
 
@@ -558,7 +584,7 @@ class SumoDatabase(private val context: Context) {
     fun hasImageSync(localPath: String?): Boolean {
         if (localPath.isNullOrBlank()) return false
         val rel = normalizeImageRel(localPath)
-        existingImagesSet?.let { return rel in it }
+        imageInventory?.paths?.let { return rel in it }
         val cached = imageFileCache[rel] ?: return false
         return cached !== missingImageSentinel
     }
@@ -566,7 +592,7 @@ class SumoDatabase(private val context: Context) {
     fun peekImageFile(localPath: String?): File? {
         if (localPath.isNullOrBlank()) return null
         val rel = normalizeImageRel(localPath)
-        existingImagesSet?.let { inv ->
+        imageInventory?.paths?.let { inv ->
             return if (rel in inv) File(imagesDir, rel) else null
         }
         val cached = imageFileCache[rel] ?: return null
@@ -576,7 +602,7 @@ class SumoDatabase(private val context: Context) {
     fun resolveImageFile(localPath: String?): File? {
         if (localPath.isNullOrBlank()) return null
         val rel = normalizeImageRel(localPath)
-        existingImagesSet?.let { inv ->
+        imageInventory?.paths?.let { inv ->
             return if (rel in inv) File(imagesDir, rel) else null
         }
         val cached = imageFileCache[rel]
@@ -1987,45 +2013,180 @@ class SumoDatabase(private val context: Context) {
 
     suspend fun getOverviewStats(): DbOverviewStats = withContext(Dispatchers.IO) {
         overviewStatsCache?.let { return@withContext it }
+        if (imageInventory == null) {
+            refreshImageInventory(force = false)
+        }
         val gen = cacheGeneration.get()
+        val ovGen = overviewStatsGeneration.get()
+        val inv = imageInventory
         val d = open()
         fun countOf(tbl: String): Int =
-            d.rawQuery("SELECT COUNT(*) FROM $tbl", null).use { if (it.moveToFirst()) it.getInt(0) else 0 }
-
-        val latest = d.rawQuery("SELECT MAX(basho_id) FROM basho", null).use {
-            if (it.moveToFirst()) it.getString(0) else null
+            runCatching {
+                d.rawQuery("SELECT COUNT(*) FROM $tbl", null).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+            }.getOrDefault(0)
+        fun parseIsoEpochMs(raw: String?): Long? {
+            val s = raw?.trim().orEmpty()
+            if (s.isBlank()) return null
+            return runCatching { java.time.OffsetDateTime.parse(s).toInstant().toEpochMilli() }.getOrNull()
         }
-        var lastPatch: String? = null
-        var lastPatchUpdatedAt: String? = null
+        fun parsePatchIdEpochMs(patchId: String): Long? {
+            val stamp = patchId.substringAfter('_', "")
+            if (stamp.length != 16 || !stamp.endsWith("Z") || stamp[8] != 'T') return null
+            val iso = "${stamp.substring(0, 4)}-${stamp.substring(4, 6)}-${stamp.substring(6, 8)}T" +
+                "${stamp.substring(9, 11)}:${stamp.substring(11, 13)}:${stamp.substring(13, 15)}Z"
+            return parseIsoEpochMs(iso)
+        }
+
+        var earliestBasho: String? = null
+        var latestBasho: String? = null
+        d.rawQuery("SELECT MIN(basho_id), MAX(basho_id) FROM basho", null).use {
+            if (it.moveToFirst()) {
+                earliestBasho = if (it.isNull(0)) null else it.getString(0)
+                latestBasho = if (it.isNull(1)) null else it.getString(1)
+            }
+        }
+
+        var earliestToriBasho: String? = null
+        var latestToriBasho: String? = null
+        d.rawQuery("SELECT MIN(basho_id), MAX(basho_id) FROM torikumi", null).use {
+            if (it.moveToFirst()) {
+                earliestToriBasho = if (it.isNull(0)) null else it.getString(0)
+                latestToriBasho = if (it.isNull(1)) null else it.getString(1)
+            }
+        }
+        var latestToriDay = 0
+        if (!latestToriBasho.isNullOrBlank()) {
+            d.rawQuery(
+                "SELECT COALESCE(MAX(CASE WHEN (winner_side IS NOT NULL AND winner_side != '' AND winner_side != 'none') OR is_fusensho = 1 THEN day END), MAX(day), 0) " +
+                    "FROM torikumi WHERE basho_id = ? AND is_playoff = 0",
+                arrayOf(latestToriBasho)
+            ).use {
+                if (it.moveToFirst() && !it.isNull(0)) latestToriDay = it.getInt(0)
+            }
+        }
+
+        var totalRikishi = 0
+        var activeRikishi = 0
+        var photoRikishi = 0
+        var tegataCount = 0
         d.rawQuery(
-            "SELECT key, updated_at FROM scrape_meta WHERE key LIKE 'patch_applied:%' ORDER BY updated_at DESC, key DESC LIMIT 1",
+            """
+            SELECT COUNT(*),
+                   COALESCE(SUM(CASE WHEN is_retired = 0 THEN 1 ELSE 0 END), 0),
+                   COALESCE(SUM(CASE WHEN COALESCE(NULLIF(photo_local_path, ''), NULLIF(thumb_local_path, ''), NULLIF(sumodb_photo_local_path, '')) IS NOT NULL THEN 1 ELSE 0 END), 0),
+                   COALESCE(SUM(CASE WHEN tegata_local_path IS NOT NULL AND tegata_local_path != '' THEN 1 ELSE 0 END), 0)
+            FROM rikishi
+            """,
             null
         ).use {
             if (it.moveToFirst()) {
-                lastPatch = it.getString(0)?.removePrefix("patch_applied:")
-                lastPatchUpdatedAt = if (it.isNull(1)) null else it.getString(1)
+                totalRikishi = it.getInt(0)
+                activeRikishi = it.getInt(1)
+                photoRikishi = it.getInt(2)
+                tegataCount = it.getInt(3)
             }
         }
+
+        var totalYokozuna = 0
+        var totalOzeki = 0
+        runCatching {
+            d.rawQuery("SELECT role_type, COUNT(*) FROM rekidai_yokozuna_ozeki GROUP BY role_type", null).use { c ->
+                while (c.moveToNext()) {
+                    when (c.getString(0)?.lowercase()) {
+                        "yokozuna" -> totalYokozuna = c.getInt(1)
+                        "ozeki" -> totalOzeki = c.getInt(1)
+                    }
+                }
+            }
+        }
+
+        val appliedPatchCount = runCatching {
+            d.rawQuery("SELECT COUNT(*) FROM scrape_meta WHERE key LIKE 'patch_applied:%'", null).use {
+                if (it.moveToFirst()) it.getInt(0) else 0
+            }
+        }.getOrDefault(0)
+
+        var lastPatch: String? = null
+        var lastPatchUpdatedAt: String? = null
+        val fallbackHistory = ArrayList<SyncHistoryEntry>(12)
+        d.rawQuery(
+            "SELECT key, value, updated_at FROM scrape_meta WHERE key LIKE 'patch_applied:%' ORDER BY updated_at DESC, key DESC LIMIT 12",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                val pid = c.getString(0)?.removePrefix("patch_applied:")?.trim().orEmpty()
+                if (pid.isBlank()) continue
+                val bid = if (c.isNull(1)) null else c.getString(1)?.trim()?.ifBlank { null }
+                val updatedAt = if (c.isNull(2)) null else c.getString(2)?.trim()?.ifBlank { null }
+                if (lastPatch == null) {
+                    lastPatch = pid
+                    lastPatchUpdatedAt = updatedAt
+                }
+                val ts = parsePatchIdEpochMs(pid) ?: parseIsoEpochMs(updatedAt) ?: 0L
+                val bidLabel = if (bid != null && bid.length == 6) {
+                    "${bid.substring(0, 4)}年${bid.substring(4, 6).toIntOrNull() ?: bid.substring(4, 6)}月"
+                } else null
+                fallbackHistory.add(
+                    SyncHistoryEntry(
+                        id = "patch:$pid",
+                        timestampMs = ts,
+                        kind = "patch",
+                        bashoId = bid,
+                        title = if (bidLabel != null) "$bidLabel クラウド更新" else "クラウド更新",
+                        details = listOf("増分パッチ適用済（$pid）")
+                    )
+                )
+            }
+        }
+
         val lastLive = d.rawQuery(
             "SELECT value FROM scrape_meta WHERE key = 'last_live_sync_at'",
             null
         ).use {
             if (it.moveToFirst()) it.getString(0) else null
         }
-        val imgCount = existingImagesSet?.size ?: refreshImageInventory()
+        val dbBuiltAt = d.rawQuery(
+            "SELECT value FROM scrape_meta WHERE key = 'release_built_at'",
+            null
+        ).use {
+            if (it.moveToFirst()) it.getString(0) else null
+        }
+
+        val imgCount = inv?.paths?.size ?: 0
+        val imgBytes = inv?.totalBytes ?: 0L
 
         DbOverviewStats(
             dbSizeMb = dbFile.length() / (1024.0 * 1024.0),
+            imagesSizeMb = imgBytes / (1024.0 * 1024.0),
             imageFileCount = imgCount,
-            latestBashoId = latest,
+            earliestBashoId = earliestBasho,
+            latestBashoId = latestBasho,
+            earliestTorikumiBashoId = earliestToriBasho,
+            latestTorikumiBashoId = latestToriBasho,
+            latestTorikumiDay = latestToriDay,
             totalBasho = countOf("basho"),
-            totalRikishi = countOf("rikishi"),
+            totalRikishi = totalRikishi,
+            activeRikishiCount = activeRikishi,
+            photoRikishiCount = photoRikishi,
+            tegataCount = tegataCount,
             totalBanzuke = countOf("banzuke"),
             totalTorikumi = countOf("torikumi"),
+            totalHeya = countOf("heya"),
+            totalHeyaStaff = countOf("heya_staff"),
+            totalYusho = countOf("all_time_yusho"),
+            totalSansho = countOf("all_time_sansho"),
+            totalKimarite = countOf("kimarite"),
+            totalYokozuna = totalYokozuna,
+            totalOzeki = totalOzeki,
+            totalMeasurements = countOf("rikishi_measurements"),
+            totalShikonaHistory = countOf("rikishi_shikona_history"),
+            appliedPatchCount = appliedPatchCount,
             lastPatchId = lastPatch,
             lastPatchUpdatedAt = lastPatchUpdatedAt,
-            lastLiveSyncAt = lastLive
-        ).also { if (cacheGeneration.get() == gen) overviewStatsCache = it }
+            lastLiveSyncAt = lastLive,
+            dbBuiltAt = dbBuiltAt,
+            fallbackHistory = fallbackHistory
+        ).also { if (cacheGeneration.get() == gen && overviewStatsGeneration.get() == ovGen) overviewStatsCache = it }
     }
 
     suspend fun getAllBashos(): List<BashoItem> = withContext(Dispatchers.IO) {
@@ -7044,13 +7205,38 @@ class SumoDatabase(private val context: Context) {
         }
     }
 
-    private fun computeRecordsFromIndex(
+    private fun metricKeyForRecordMode(e: IndexedRikishi, mode: String): Long = when (mode) {
+        "makuuchi" -> (e.summary.makuuchiWins ?: 0).toLong()
+        "makuuchi_win_rate" -> {
+            val r = e.makuuchiWinRate?.takeIf { it.isFinite() } ?: 0.0
+            kotlin.math.round(r * 100.0).toLong()
+        }
+        "career_win_rate" -> {
+            val r = e.careerWinRate?.takeIf { it.isFinite() } ?: 0.0
+            kotlin.math.round(r * 100.0).toLong()
+        }
+        "yusho" -> (e.summary.yushoMakuuchi ?: 0).toLong()
+        "jun_yusho" -> (e.junYushoMakuuchi ?: 0).toLong()
+        "sansho" -> e.sanshoTotal.toLong()
+        "kinboshi" -> (e.kinboshiCount ?: 0).toLong()
+        "makuuchi_bouts", "makuuchi_basho" -> ((e.summary.makuuchiWins ?: 0) + (e.makuuchiLosses ?: 0)).toLong()
+        "career_bouts", "career_basho" -> ((e.summary.careerWins ?: 0) + (e.careerLosses ?: 0)).toLong()
+        "makuuchi_consecutive_bouts" -> (e.maxMakuuchiConsecutiveBouts ?: 0).toLong()
+        "consecutive_bouts" -> (e.maxConsecutiveBouts ?: 0).toLong()
+        else -> (e.summary.careerWins ?: 0).toLong()
+    }
+
+    private fun computeCachedRecordList(
         index: RikishiSearchIndex,
         mode: String,
         doJunMap: Map<Int, Pair<Int, Int>> = emptyMap()
-    ): List<RikishiRankTierEntry> {
-        // Filter positive entries BEFORE sorting so Top-100 leaderboards never trigger unnecessary full 12,794-item sorts
-        return when (mode) {
+    ): CachedRecordList {
+        // Include EVERY qualifying rikishi (paginated 80/page in UI, O(1) slice in both desc & asc order):
+        //  - Award records (yusho / jun_yusho / sansho / kinboshi): >= 1
+        //  - Win rate (makuuchi_win_rate): >= 200 Makuuchi bouts (prevents small-sample distortion)
+        //  - Win / bout counts (makuuchi / career / makuuchi_bouts / career_bouts): >= 1
+        //  - Consecutive streak (consecutive_bouts): >= 2 (1 bout is not a streak)
+        val sorted: List<IndexedRikishi> = when (mode) {
             "makuuchi" -> index.defaultSorted
                 .filter { (it.summary.makuuchiWins ?: 0) > 0 }
                 .sortedWith(
@@ -7058,8 +7244,6 @@ class SumoDatabase(private val context: Context) {
                         .thenByDescending { it.summary.careerWins ?: 0 }
                         .thenBy { it.summary.id }
                 )
-                .take(100)
-                .map { it.toRankTierEntry() }
             "yusho" -> index.defaultSorted
                 .filter { (it.summary.yushoMakuuchi ?: 0) > 0 }
                 .sortedWith(
@@ -7067,14 +7251,8 @@ class SumoDatabase(private val context: Context) {
                         .thenByDescending { it.summary.makuuchiWins ?: 0 }
                         .thenBy { it.summary.id }
                 )
-                .take(100)
-                .map { it.toRankTierEntry() }
             "career" -> index.careerSorted
-                .asSequence()
                 .filter { (it.summary.careerWins ?: 0) > 0 }
-                .take(100)
-                .map { it.toRankTierEntry() }
-                .toList()
             "jun_yusho" -> index.defaultSorted
                 .filter { (it.junYushoMakuuchi ?: 0) > 0 }
                 .sortedWith(
@@ -7084,12 +7262,6 @@ class SumoDatabase(private val context: Context) {
                         .thenByDescending { it.summary.makuuchiWins ?: 0 }
                         .thenBy { it.summary.id }
                 )
-                .take(100)
-                .map { idxItem ->
-                    val pair = doJunMap[idxItem.summary.id]
-                    val base = idxItem.toRankTierEntry()
-                    if (pair != null) base.copy(junYushoDoCount = pair.first, junYushoJunCount = pair.second) else base
-                }
             "sansho" -> index.defaultSorted
                 .filter { it.sanshoTotal > 0 }
                 .sortedWith(
@@ -7097,8 +7269,6 @@ class SumoDatabase(private val context: Context) {
                         .thenByDescending { it.summary.makuuchiWins ?: 0 }
                         .thenBy { it.summary.id }
                 )
-                .take(100)
-                .map { it.toRankTierEntry() }
             "kinboshi" -> index.defaultSorted
                 .filter { (it.kinboshiCount ?: 0) > 0 }
                 .sortedWith(
@@ -7106,20 +7276,26 @@ class SumoDatabase(private val context: Context) {
                         .thenByDescending { it.summary.makuuchiWins ?: 0 }
                         .thenBy { it.summary.id }
                 )
-                .take(100)
-                .map { it.toRankTierEntry() }
             "makuuchi_win_rate" -> index.defaultSorted
                 .filter {
                     val bouts = (it.summary.makuuchiWins ?: 0) + (it.makuuchiLosses ?: 0)
-                    bouts >= 200 && it.makuuchiWinRate != null
+                    bouts >= 200 && it.makuuchiWinRate != null && it.makuuchiWinRate.isFinite()
                 }
                 .sortedWith(
-                    compareByDescending<IndexedRikishi> { it.makuuchiWinRate ?: -1.0 }
+                    compareByDescending<IndexedRikishi> { metricKeyForRecordMode(it, mode) }
                         .thenByDescending { it.summary.makuuchiWins ?: 0 }
                         .thenBy { it.summary.id }
                 )
-                .take(100)
-                .map { it.toRankTierEntry() }
+            "career_win_rate" -> index.defaultSorted
+                .filter {
+                    val bouts = (it.summary.careerWins ?: 0) + (it.careerLosses ?: 0)
+                    bouts >= 200 && it.careerWinRate != null && it.careerWinRate.isFinite()
+                }
+                .sortedWith(
+                    compareByDescending<IndexedRikishi> { metricKeyForRecordMode(it, mode) }
+                        .thenByDescending { it.summary.careerWins ?: 0 }
+                        .thenBy { it.summary.id }
+                )
             "makuuchi_bouts", "makuuchi_basho" -> index.defaultSorted
                 .filter { ((it.summary.makuuchiWins ?: 0) + (it.makuuchiLosses ?: 0)) > 0 }
                 .sortedWith(
@@ -7128,8 +7304,6 @@ class SumoDatabase(private val context: Context) {
                         .thenByDescending { it.summary.makuuchiWins ?: 0 }
                         .thenBy { it.summary.id }
                 )
-                .take(100)
-                .map { it.toRankTierEntry() }
             "career_bouts", "career_basho" -> index.defaultSorted
                 .filter { ((it.summary.careerWins ?: 0) + (it.careerLosses ?: 0)) > 0 }
                 .sortedWith(
@@ -7138,33 +7312,77 @@ class SumoDatabase(private val context: Context) {
                         .thenByDescending { it.summary.careerWins ?: 0 }
                         .thenBy { it.summary.id }
                 )
-                .take(100)
-                .map { it.toRankTierEntry() }
+            "makuuchi_consecutive_bouts" -> index.defaultSorted
+                .filter { (it.maxMakuuchiConsecutiveBouts ?: 0) >= 2 }
+                .sortedWith(
+                    compareByDescending<IndexedRikishi> { it.maxMakuuchiConsecutiveBouts ?: 0 }
+                        .thenByDescending { it.summary.makuuchiWins ?: 0 }
+                        .thenBy { it.summary.id }
+                )
             "consecutive_bouts" -> index.defaultSorted
-                .filter { (it.maxConsecutiveBouts ?: 0) > 0 }
+                .filter { (it.maxConsecutiveBouts ?: 0) >= 2 }
                 .sortedWith(
                     compareByDescending<IndexedRikishi> { it.maxConsecutiveBouts ?: 0 }
                         .thenByDescending { it.summary.careerWins ?: 0 }
                         .thenBy { it.summary.id }
                 )
-                .take(100)
-                .map { it.toRankTierEntry() }
             else -> index.careerSorted
-                .asSequence()
                 .filter { (it.summary.careerWins ?: 0) > 0 }
-                .take(100)
-                .map { it.toRankTierEntry() }
-                .toList()
         }
+        val ranks = IntArray(sorted.size)
+        var lastRank = 1
+        var prevVal = Long.MIN_VALUE
+        for (i in sorted.indices) {
+            val v = metricKeyForRecordMode(sorted[i], mode)
+            val r = if (i > 0 && v == prevVal) lastRank else (i + 1)
+            ranks[i] = r
+            lastRank = r
+            prevVal = v
+        }
+        return CachedRecordList(sorted, ranks, doJunMap)
     }
 
-    /** Serves all 8 records leaderboards directly from the in-memory RikishiSearchIndex (<1ms, zero SQL!). */
-    suspend fun getRecordsLeaderboard(mode: String): List<RikishiRankTierEntry> = withContext(Dispatchers.IO) {
-        recordsCache[mode]?.let { return@withContext it }
-        val gen = cacheGeneration.get()
-        val idx = ensureSearchIndex()
-        val doJunMap = if (mode == "jun_yusho") getMakuuchiDoJunCounts() else emptyMap()
-        computeRecordsFromIndex(idx, mode, doJunMap)
-            .also { if (cacheGeneration.get() == gen) recordsCache[mode] = it }
+    private fun sliceRecordsPage(
+        cached: CachedRecordList,
+        ascending: Boolean,
+        limit: Int,
+        offset: Int
+    ): RecordsLeaderboardPage {
+        val total = cached.items.size
+        if (offset < 0 || offset >= total || limit <= 0) {
+            return RecordsLeaderboardPage(emptyList(), total)
+        }
+        val count = minOf(limit, total - offset)
+        val out = ArrayList<RankedRecordItem>(count)
+        for (k in 0 until count) {
+            val srcIdx = if (ascending) (total - 1 - offset - k) else (offset + k)
+            val idxItem = cached.items[srcIdx]
+            val base = idxItem.toRankTierEntry()
+            val pair = cached.doJunMap[idxItem.summary.id]
+            val entry = if (pair != null) {
+                base.copy(junYushoDoCount = pair.first, junYushoJunCount = pair.second)
+            } else {
+                base
+            }
+            out.add(RankedRecordItem(rank = cached.ranks[srcIdx], entry = entry))
+        }
+        return RecordsLeaderboardPage(out, total)
+    }
+
+    /** Serves paginated records leaderboards directly from the in-memory RikishiSearchIndex with O(limit) slicing. */
+    suspend fun getRecordsPage(
+        mode: String,
+        ascending: Boolean = false,
+        limit: Int = 80,
+        offset: Int = 0
+    ): RecordsLeaderboardPage = withContext(Dispatchers.IO) {
+        val cached = recordsCache[mode] ?: run {
+            val gen = cacheGeneration.get()
+            val idx = ensureSearchIndex()
+            val doJunMap = if (mode == "jun_yusho") getMakuuchiDoJunCounts() else emptyMap()
+            computeCachedRecordList(idx, mode, doJunMap)
+                .also { if (cacheGeneration.get() == gen) recordsCache[mode] = it }
+        }
+        sliceRecordsPage(cached, ascending, limit, offset)
     }
 }

@@ -1516,7 +1516,7 @@ private fun ProfileBasicTab(
                             )
                         }
                     }
-                    ProfileActionChipRow(label = "得意技", chips = tokuiChips)
+                    ProfileActionChipRow(label = "得意技", chips = tokuiChips, columns = 2)
                 }
                 val displayShikonaHistory = remember(p.shikonaHistory, p.shikonaHistorySumodb, displayFullShikona, shikonaStages) {
                     formatArrowChainNoSplit(chooseBestShikonaHistoryDisplay(p.shikonaHistory, p.shikonaHistorySumodb, displayFullShikona, shikonaStages))
@@ -3207,7 +3207,23 @@ private fun KimariteStatBarRow(
 }
 
 @Composable
-private fun ProfileActionChipRow(label: String, chips: List<ProfileActionChip>) {
+private fun ProfileActionChipRow(
+    label: String,
+    chips: List<ProfileActionChip>,
+    columns: Int = 1
+) {
+    val safeCols = columns.coerceAtLeast(1)
+    val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
+    val chipFontSp = if (fontScale > 1.15f) {
+        (11.5f * (1.12f / fontScale).coerceIn(0.82f, 0.94f)).sp
+    } else {
+        11.5.sp
+    }
+    val chipHorizontalPad = if (safeCols >= 2) {
+        if (fontScale > 1.15f) 6.5.dp else 8.dp
+    } else {
+        9.dp
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -3232,53 +3248,65 @@ private fun ProfileActionChipRow(label: String, chips: List<ProfileActionChip>) 
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-            chips.forEach { chip ->
-                val bg = when (chip.tone) {
-                    ProfileChipTone.GOLD, ProfileChipTone.GINO -> SumoColors.GoldSoft
-                    ProfileChipTone.PLAYOFF_TIE, ProfileChipTone.SHUKUN -> SumoColors.CrimsonSoft
-                    ProfileChipTone.RUNNER_UP, ProfileChipTone.KANTO -> Color(0xFFF0F3FA)
-                    ProfileChipTone.INDIGO -> SumoColors.IndigoSoft
-                    ProfileChipTone.NEUTRAL -> SumoColors.ChipBg
-                }
-                val borderCol = when (chip.tone) {
-                    ProfileChipTone.GOLD, ProfileChipTone.GINO -> SumoColors.Gold.copy(alpha = 0.65f)
-                    ProfileChipTone.PLAYOFF_TIE, ProfileChipTone.SHUKUN -> SumoColors.Crimson.copy(alpha = 0.42f)
-                    ProfileChipTone.RUNNER_UP, ProfileChipTone.KANTO -> SumoColors.IndigoMid.copy(alpha = 0.32f)
-                    ProfileChipTone.INDIGO -> SumoColors.Indigo.copy(alpha = 0.22f)
-                    ProfileChipTone.NEUTRAL -> SumoColors.TableBorder
-                }
-                val fg = when (chip.tone) {
-                    ProfileChipTone.GOLD, ProfileChipTone.GINO -> SumoColors.AwardGold
-                    ProfileChipTone.PLAYOFF_TIE, ProfileChipTone.SHUKUN -> SumoColors.Crimson
-                    ProfileChipTone.RUNNER_UP, ProfileChipTone.KANTO -> SumoColors.IndigoMid
-                    ProfileChipTone.INDIGO -> if (chip.onClick != null) SumoColors.Link else SumoColors.Indigo
-                    ProfileChipTone.NEUTRAL -> SumoColors.Heading
-                }
+            val rows = remember(chips, safeCols) { chips.chunked(safeCols) }
+            rows.forEach { rowChips ->
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(bg)
-                        .border(0.6.dp, borderCol, RoundedCornerShape(6.dp))
-                        .let { m -> if (chip.onClick != null) m.clickable(onClick = chip.onClick) else m }
-                        .padding(horizontal = 9.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = chip.label,
-                        style = SumoTightTextStyle,
-                        fontSize = 11.5.sp,
-                        lineHeight = 14.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = fg,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (chip.onClick != null) {
-                        ChevronGlyph(isLeft = false, color = fg.copy(alpha = 0.72f), size = 8.5.dp)
+                    rowChips.forEach { chip ->
+                        val bg = when (chip.tone) {
+                            ProfileChipTone.GOLD, ProfileChipTone.GINO -> SumoColors.GoldSoft
+                            ProfileChipTone.PLAYOFF_TIE, ProfileChipTone.SHUKUN -> SumoColors.CrimsonSoft
+                            ProfileChipTone.RUNNER_UP, ProfileChipTone.KANTO -> Color(0xFFF0F3FA)
+                            ProfileChipTone.INDIGO -> SumoColors.IndigoSoft
+                            ProfileChipTone.NEUTRAL -> SumoColors.ChipBg
+                        }
+                        val borderCol = when (chip.tone) {
+                            ProfileChipTone.GOLD, ProfileChipTone.GINO -> SumoColors.Gold.copy(alpha = 0.65f)
+                            ProfileChipTone.PLAYOFF_TIE, ProfileChipTone.SHUKUN -> SumoColors.Crimson.copy(alpha = 0.42f)
+                            ProfileChipTone.RUNNER_UP, ProfileChipTone.KANTO -> SumoColors.IndigoMid.copy(alpha = 0.32f)
+                            ProfileChipTone.INDIGO -> SumoColors.Indigo.copy(alpha = 0.22f)
+                            ProfileChipTone.NEUTRAL -> SumoColors.TableBorder
+                        }
+                        val fg = when (chip.tone) {
+                            ProfileChipTone.GOLD, ProfileChipTone.GINO -> SumoColors.AwardGold
+                            ProfileChipTone.PLAYOFF_TIE, ProfileChipTone.SHUKUN -> SumoColors.Crimson
+                            ProfileChipTone.RUNNER_UP, ProfileChipTone.KANTO -> SumoColors.IndigoMid
+                            ProfileChipTone.INDIGO -> if (chip.onClick != null) SumoColors.Link else SumoColors.Indigo
+                            ProfileChipTone.NEUTRAL -> SumoColors.Heading
+                        }
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(bg)
+                                .border(0.6.dp, borderCol, RoundedCornerShape(6.dp))
+                                .let { m -> if (chip.onClick != null) m.clickable(onClick = chip.onClick) else m }
+                                .padding(horizontal = chipHorizontalPad, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = chip.label,
+                                style = SumoTightTextStyle,
+                                fontSize = chipFontSp,
+                                lineHeight = (chipFontSp.value + 2.5f).sp,
+                                fontWeight = FontWeight.Bold,
+                                color = fg,
+                                maxLines = if (safeCols == 1) 2 else 1,
+                                softWrap = safeCols == 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (chip.onClick != null) {
+                                ChevronGlyph(isLeft = false, color = fg.copy(alpha = 0.72f), size = 8.5.dp)
+                            }
+                        }
+                    }
+                    repeat(safeCols - rowChips.size) {
+                        Spacer(Modifier.weight(1f))
                     }
                 }
             }

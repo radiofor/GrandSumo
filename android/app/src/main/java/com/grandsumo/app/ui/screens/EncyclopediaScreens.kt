@@ -36,12 +36,18 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -2379,35 +2385,62 @@ fun RecordsScreen(
             "makuuchi" to "幕内勝利",
             "career" to "通算勝利",
             "makuuchi_win_rate" to "幕内勝率",
+            "career_win_rate" to "通算勝率",
             "yusho" to "幕内優勝",
             "jun_yusho" to "幕内準優勝",
             "sansho" to "三賞合計",
             "kinboshi" to "金星獲得",
             "makuuchi_bouts" to "幕内出場",
             "career_bouts" to "生涯出場",
-            "consecutive_bouts" to "連続出場"
+            "makuuchi_consecutive_bouts" to "幕内連続",
+            "consecutive_bouts" to "通算連続"
         )
     }
+    val pageSize = 80
     var rawMode by rememberSaveable { mutableStateOf("makuuchi") }
+    var ascending by rememberSaveable { mutableStateOf(false) }
     val mode = when (rawMode) {
         "makuuchi_basho" -> "makuuchi_bouts"
         "career_basho" -> "career_bouts"
         else -> rawMode
     }
-    val initialPeek = remember { db.peekRecordsLeaderboard(mode) }
-    var recordsByMode by remember {
-        mutableStateOf<Map<String, List<RikishiRankTierEntry>>>(if (initialPeek.isNotEmpty()) mapOf(mode to initialPeek) else emptyMap())
+    val initialPeek = remember { db.peekRecordsPage(mode, ascending, pageSize, 0) }
+    var pagesByMode by remember {
+        mutableStateOf<Map<String, Pair<Boolean, com.grandsumo.app.data.RecordsLeaderboardPage>>>(
+            if (initialPeek != null) mapOf(mode to (ascending to initialPeek)) else emptyMap()
+        )
     }
-    var activeModeKey by remember { mutableStateOf(if (initialPeek.isNotEmpty()) mode else null) }
+    var activeModeKey by remember { mutableStateOf(if (initialPeek != null) mode else null) }
+    var loadedRevision by remember { mutableIntStateOf(dataRevision) }
+    var loadGen by remember { mutableIntStateOf(0) }
+    var isLoadingMore by remember { mutableStateOf(false) }
 
-    LaunchedEffect(mode, dataRevision) {
-        val loaded = db.getRecordsLeaderboard(mode)
-        val keepPrev = activeModeKey?.takeIf { it != mode }
-        recordsByMode = buildMap(2) {
-            if (keepPrev != null) recordsByMode[keepPrev]?.let { put(keepPrev, it) }
-            put(mode, loaded)
+    fun applyPageImmediate(targetMode: String, targetAsc: Boolean, page: com.grandsumo.app.data.RecordsLeaderboardPage) {
+        val keepPrev = activeModeKey?.takeIf { it != targetMode }
+        pagesByMode = buildMap(2) {
+            if (keepPrev != null) pagesByMode[keepPrev]?.let { put(keepPrev, it) }
+            put(targetMode, targetAsc to page)
         }
-        activeModeKey = mode
+        activeModeKey = targetMode
+        loadedRevision = dataRevision
+    }
+
+    LaunchedEffect(mode, ascending, dataRevision) {
+        val cur = pagesByMode[mode]
+        if (loadedRevision == dataRevision && activeModeKey == mode && cur != null && cur.first == ascending) {
+            return@LaunchedEffect
+        }
+        val gen = ++loadGen
+        isLoadingMore = false
+        val instant = db.peekRecordsPage(mode, ascending, pageSize, 0)
+        if (instant != null) {
+            applyPageImmediate(mode, ascending, instant)
+            return@LaunchedEffect
+        }
+        val loaded = db.getRecordsPage(mode, ascending, pageSize, 0)
+        if (gen == loadGen) {
+            applyPageImmediate(mode, ascending, loaded)
+        }
     }
 
     val layout = LocalSumoWindowLayout.current
@@ -2423,76 +2456,235 @@ fun RecordsScreen(
         SegmentedTabGrid(
             items = modes,
             selected = mode,
-            columnsPerRow = if (layout.contentWidthDp >= 960.dp) 10 else 5,
+            columnsPerRow = if (layout.contentWidthDp >= 720.dp) 6 else 4,
             modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 7.dp, bottom = 6.dp),
-            onSelect = { rawMode = it }
+            onSelect = { nextMode ->
+                if (rawMode != nextMode) {
+                    rawMode = nextMode
+                    ascending = false
+                    loadGen++
+                    isLoadingMore = false
+                    db.peekRecordsPage(nextMode, false, pageSize, 0)?.let { instant ->
+                        applyPageImmediate(nextMode, false, instant)
+                    }
+                }
+            }
         )
         AnimatedContent(
             targetState = activeModeKey,
-            transitionSpec = { sumoOpaqueCrossfade(185) },
+            transitionSpec = { sumoOpaqueCrossfade(160) },
             modifier = Modifier.weight(1f),
             label = "recordsMode"
         ) { activeMode ->
-            val snapList = activeMode?.let { recordsByMode[it] }
-            if (activeMode == null || snapList == null) {
+            val snapEntry = activeMode?.let { pagesByMode[it] }
+            if (activeMode == null || snapEntry == null) {
                 Box(Modifier.fillMaxSize().background(SumoColors.Page))
             } else {
+                val activeAsc = snapEntry.first
+                val snapPage = snapEntry.second
+                val snapItems = snapPage.items
+                val snapTotal = snapPage.totalCount
                 val pageListState = rememberLazyListState()
+                val listScope = rememberCoroutineScope()
+                val isCapturing = com.grandsumo.app.ui.theme.LocalIsCapturing.current
                 BindTabReselectScrollToTop(pageListState)
+
+                // Race-free infinite scroll driven by snapshotFlow (keeps isLoadingMore out of effect restart keys
+                // and pauses while LongCaptureEngine scrolls)
+                LaunchedEffect(pageListState, activeMode, activeAsc, recCols, dataRevision, isCapturing) {
+                    if (isCapturing) return@LaunchedEffect
+                    snapshotFlow {
+                        val cur = pagesByMode[activeMode]
+                        if (activeMode != mode || cur == null || cur.first != activeAsc ||
+                            cur.second.items.size >= cur.second.totalCount
+                        ) {
+                            false
+                        } else {
+                            val lastVisible = pageListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+                            val rowCount = (cur.second.items.size + recCols - 1) / recCols
+                            rowCount > 0 && lastVisible >= (rowCount - 6).coerceAtLeast(0)
+                        }
+                    }
+                        .distinctUntilChanged()
+                        .filter { it }
+                        .collect {
+                            val curBefore = pagesByMode[activeMode] ?: return@collect
+                            if (activeMode != mode || curBefore.first != activeAsc ||
+                                isLoadingMore || curBefore.second.items.size >= curBefore.second.totalCount
+                            ) {
+                                return@collect
+                            }
+                            val genAtStart = loadGen
+                            isLoadingMore = true
+                            try {
+                                val next = db.getRecordsPage(activeMode, activeAsc, pageSize, curBefore.second.items.size)
+                                val latest = pagesByMode[activeMode]
+                                if (genAtStart == loadGen && activeMode == mode && latest != null && latest.first == activeAsc) {
+                                    if (next.items.isNotEmpty()) {
+                                        val seenIds = latest.second.items.mapTo(HashSet(latest.second.items.size + next.items.size)) { it.entry.summary.id }
+                                        val merged = ArrayList<com.grandsumo.app.data.RankedRecordItem>(latest.second.items.size + next.items.size)
+                                        merged.addAll(latest.second.items)
+                                        for (it in next.items) {
+                                            if (seenIds.add(it.entry.summary.id)) merged.add(it)
+                                        }
+                                        pagesByMode = pagesByMode + (activeMode to (activeAsc to com.grandsumo.app.data.RecordsLeaderboardPage(merged, next.totalCount)))
+                                    } else {
+                                        pagesByMode = pagesByMode + (activeMode to (activeAsc to com.grandsumo.app.data.RecordsLeaderboardPage(latest.second.items, latest.second.items.size)))
+                                    }
+                                }
+                            } finally {
+                                if (genAtStart == loadGen) isLoadingMore = false
+                            }
+                        }
+                }
+
                 val modeTitle = modes.firstOrNull { it.first == activeMode }?.second ?: "記録"
-                val modeTrailingNote = when (activeMode) {
-                    "makuuchi" -> "幕内通算白星数"
-                    "career" -> "全階級通算白星数"
-                    "makuuchi_win_rate" -> "幕内200番以上対象"
-                    "yusho" -> "幕内最高優勝回数"
-                    "jun_yusho" -> "同点・次点合計"
-                    "sansho" -> "殊勲・敢闘・技能合計"
-                    "kinboshi" -> "平幕の横綱撃破数"
-                    "makuuchi_bouts", "makuuchi_basho" -> "幕内出場回数・場所数"
-                    "career_bouts", "career_basho" -> "通算出場回数・場所数"
-                    "consecutive_bouts" -> "通算最多連続出場・休場なし"
-                    else -> "歴代上位100名"
+                val countLabel = "全${String.format(Locale.US, "%,d", snapTotal)}名"
+                val modeSubtitle = when (activeMode) {
+                    "makuuchi" -> "${countLabel}・幕内白星あり全員"
+                    "career" -> "${countLabel}・通算白星あり全員"
+                    "makuuchi_win_rate" -> "${countLabel}・幕内200番以上対象"
+                    "career_win_rate" -> "${countLabel}・通算200番以上対象"
+                    "yusho" -> "${countLabel}・幕内優勝経験者全員"
+                    "jun_yusho" -> "${countLabel}・同点/次点合計"
+                    "sansho" -> "${countLabel}・殊勲/敢闘/技能獲得者全員"
+                    "kinboshi" -> "${countLabel}・平幕の横綱撃破経験者全員"
+                    "makuuchi_bouts", "makuuchi_basho" -> "${countLabel}・幕内出場あり全員"
+                    "career_bouts", "career_basho" -> "${countLabel}・通算出場あり全員"
+                    "makuuchi_consecutive_bouts" -> "${countLabel}・幕内2番以上連続出場（休場なし）"
+                    "consecutive_bouts" -> "${countLabel}・通算2番以上連続出場（休場なし）"
+                    else -> countLabel
                 }
                 val recCaptureTarget = rememberLazyCaptureTarget(
                     listState = pageListState,
-                    title = "通算記録_$modeTitle",
-                    itemCount = snapList.size,
+                    title = "通算記録_${modeTitle}${if (activeAsc) "_昇順" else ""}",
+                    itemCount = snapTotal,
+                    loadedCount = snapItems.size,
                     alwaysFull = false,
                     largeListThreshold = 20,
-                    maxSelectableCount = 150,
+                    maxSelectableCount = snapTotal.coerceIn(30, 150),
                     countUnit = "名",
                     countPresets = LongCaptureController.RANKING_COUNT_PRESETS,
                     defaultCount = 30,
                     headerItemCount = 1,
-                    itemsPerRow = recCols
-                )
-                val rankedRows = remember(snapList, activeMode, recCols) {
-                    fun metricKey(e: RikishiRankTierEntry): Long = when (activeMode) {
-                        "makuuchi" -> (e.summary.makuuchiWins ?: 0).toLong()
-                        "makuuchi_win_rate" -> kotlin.math.round((e.makuuchiWinRate ?: 0.0) * 100.0).toLong()
-                        "yusho" -> (e.summary.yushoMakuuchi ?: 0).toLong()
-                        "jun_yusho" -> (e.junYushoMakuuchi ?: 0).toLong()
-                        "sansho" -> (e.sanshoTotal ?: 0).toLong()
-                        "kinboshi" -> (e.kinboshiCount ?: 0).toLong()
-                        "makuuchi_bouts", "makuuchi_basho" -> ((e.summary.makuuchiWins ?: 0) + (e.makuuchiLosses ?: 0)).toLong()
-                        "career_bouts", "career_basho" -> ((e.summary.careerWins ?: 0) + (e.careerLosses ?: 0)).toLong()
-                        "consecutive_bouts" -> (e.maxConsecutiveBouts ?: 0).toLong()
-                        else -> (e.summary.careerWins ?: 0).toLong()
+                    itemsPerRow = recCols,
+                    ensureLoadedCount = { needed ->
+                        val cur = pagesByMode[activeMode]
+                        if (cur != null && cur.first == activeAsc) {
+                            val targetCap = needed.coerceAtMost(cur.second.totalCount)
+                            if (cur.second.items.size < targetCap) {
+                                val extraNeeded = (targetCap - cur.second.items.size).coerceAtMost(240)
+                                val extra = db.getRecordsPage(activeMode, activeAsc, extraNeeded, cur.second.items.size)
+                                val latest = pagesByMode[activeMode]
+                                if (latest != null && latest.first == activeAsc && extra.items.isNotEmpty()) {
+                                    val seenIds = latest.second.items.mapTo(HashSet(latest.second.items.size + extra.items.size)) { it.entry.summary.id }
+                                    val merged = ArrayList<com.grandsumo.app.data.RankedRecordItem>(latest.second.items.size + extra.items.size)
+                                    merged.addAll(latest.second.items)
+                                    for (it in extra.items) {
+                                        if (seenIds.add(it.entry.summary.id)) merged.add(it)
+                                    }
+                                    pagesByMode = pagesByMode + (activeMode to (activeAsc to com.grandsumo.app.data.RecordsLeaderboardPage(merged, extra.totalCount)))
+                                }
+                            }
+                        }
                     }
-                    var lastRank = 1
-                    var prevVal: Long? = null
-                    snapList.mapIndexed { idx, entry ->
-                        val v = metricKey(entry)
-                        val rank = if (prevVal != null && v == prevVal) lastRank else (idx + 1)
-                        lastRank = rank
-                        prevVal = v
-                        rank to entry
-                    }.chunked(recCols)
+                )
+                val rankedRows = remember(snapItems, recCols) {
+                    snapItems.chunked(recCols)
                 }
+                val dirKey = if (activeAsc) "a" else "d"
                 Box(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
                 LazyColumn(state = pageListState, modifier = Modifier.fillMaxSize().captureViewport(recCaptureTarget), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     item(key = "rec_banner_$activeMode", contentType = "rec_banner") {
-                        SectionBanner("${modeTitle}ランキング", modeTrailingNote)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(3.5.dp)
+                                            .height(14.dp)
+                                            .clip(RoundedCornerShape(2.dp))
+                                            .background(SumoColors.Gold)
+                                    )
+                                    Text(
+                                        text = "${modeTitle}ランキング",
+                                        style = SumoTightTextStyle,
+                                        color = SumoColors.Heading,
+                                        fontSize = 14.5.sp,
+                                        lineHeight = 17.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Text(
+                                    text = modeSubtitle,
+                                    style = SumoTightTextStyle,
+                                    color = SumoColors.MutedText,
+                                    fontSize = 11.sp,
+                                    lineHeight = 14.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(start = 10.5.dp)
+                                )
+                            }
+                            if (snapTotal > 1) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(if (activeAsc) SumoColors.Indigo else SumoColors.CardBg)
+                                        .border(
+                                            width = 0.8.dp,
+                                            color = if (activeAsc) SumoColors.Indigo else SumoColors.TableBorder,
+                                            shape = RoundedCornerShape(999.dp)
+                                        )
+                                        .clickable {
+                                            if (activeMode != mode) return@clickable
+                                            val nextAsc = !activeAsc
+                                            ascending = nextAsc
+                                            loadGen++
+                                            isLoadingMore = false
+                                            db.peekRecordsPage(activeMode, nextAsc, pageSize, 0)?.let { instant ->
+                                                applyPageImmediate(activeMode, nextAsc, instant)
+                                            }
+                                            if (pageListState.firstVisibleItemIndex > 0 || pageListState.firstVisibleItemScrollOffset > 0) {
+                                                listScope.launch { pageListState.scrollToItem(0) }
+                                            }
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    com.grandsumo.app.ui.components.ArrowIconGlyph(
+                                        up = activeAsc,
+                                        color = if (activeAsc) SumoColors.Gold else SumoColors.Indigo,
+                                        size = 10.dp
+                                    )
+                                    Text(
+                                        text = if (activeAsc) "昇順" else "降順",
+                                        style = SumoTightTextStyle,
+                                        fontSize = 11.5.sp,
+                                        lineHeight = 14.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (activeAsc) Color.White else SumoColors.Indigo,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                        }
                     }
                     if (rankedRows.isEmpty()) {
                         item(key = "rec_empty_$activeMode") {
@@ -2508,7 +2700,7 @@ fun RecordsScreen(
                     }
                     items(
                         items = rankedRows,
-                        key = { row -> row.first().second.summary.id },
+                        key = { row -> "${activeMode}_${dirKey}_${row.first().entry.summary.id}" },
                         contentType = { "rec_row_$recCols" }
                     ) { rowItems ->
                         AdaptiveGridRow(
@@ -2516,12 +2708,14 @@ fun RecordsScreen(
                             columns = recCols,
                             horizontalSpacing = 8.dp,
                             modifier = Modifier.padding(horizontal = 12.dp)
-                        ) { pair, itemMod ->
-                            val (rank, entry) = pair
+                        ) { rankedItem, itemMod ->
+                            val rank = rankedItem.rank
+                            val entry = rankedItem.entry
                             val r = entry.summary
                             val stat = when (activeMode) {
                                 "makuuchi" -> "${rank}位 ${r.makuuchiWins ?: 0}勝"
                                 "makuuchi_win_rate" -> "${rank}位 ${String.format(Locale.US, "%.2f%%", entry.makuuchiWinRate ?: 0.0)}"
+                                "career_win_rate" -> "${rank}位 ${String.format(Locale.US, "%.2f%%", entry.careerWinRate ?: 0.0)}"
                                 "yusho" -> "${rank}位 ${r.yushoMakuuchi ?: 0}回"
                                 "jun_yusho" -> "${rank}位 ${entry.junYushoMakuuchi ?: 0}回"
                                 "sansho" -> "${rank}位 ${entry.sanshoTotal ?: 0}回"
@@ -2534,15 +2728,18 @@ fun RecordsScreen(
                                     val bouts = (r.careerWins ?: 0) + (entry.careerLosses ?: 0)
                                     "${rank}位 ${String.format(Locale.US, "%,d", bouts)}回"
                                 }
+                                "makuuchi_consecutive_bouts" -> "${rank}位 ${String.format(Locale.US, "%,d", entry.maxMakuuchiConsecutiveBouts ?: 0)}回"
                                 "consecutive_bouts" -> "${rank}位 ${String.format(Locale.US, "%,d", entry.maxConsecutiveBouts ?: 0)}回"
                                 else -> "${rank}位 ${r.careerWins ?: 0}勝"
                             }
                             val subStat = when (activeMode) {
                                 "makuuchi_win_rate" -> "${r.makuuchiWins ?: 0}勝${entry.makuuchiLosses ?: 0}敗"
+                                "career_win_rate" -> "${r.careerWins ?: 0}勝${entry.careerLosses ?: 0}敗"
                                 "jun_yusho" -> formatJunYushoSubLabel(entry.junYushoDoCount, entry.junYushoJunCount)
                                 "sansho" -> formatSanshoSubLabel(entry.shukunCount, entry.kantoCount, entry.ginoCount)
                                 "makuuchi_bouts", "makuuchi_basho" -> entry.makuuchiBashoCount?.takeIf { it > 0 }?.let { "${it}場所" }
                                 "career_bouts", "career_basho" -> entry.careerBashoCount?.takeIf { it > 0 }?.let { "${it}場所" }
+                                "makuuchi_consecutive_bouts" -> entry.makuuchiBashoCount?.takeIf { it > 0 }?.let { "幕内${it}場所" }
                                 "consecutive_bouts" -> entry.careerBashoCount?.takeIf { it > 0 }?.let { "通算${it}場所" }
                                 else -> null
                             }
@@ -2556,7 +2753,39 @@ fun RecordsScreen(
                             ) { onOpenRikishi(r.id) }
                         }
                     }
-                    item { Spacer(Modifier.height(20.dp)) }
+                    if (snapItems.size < snapTotal) {
+                        item(key = "rec_more_${activeMode}_$dirKey") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 14.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "読み込み中…（${String.format(Locale.US, "%,d", snapItems.size)} / ${String.format(Locale.US, "%,d", snapTotal)}名）",
+                                    fontSize = 11.5.sp,
+                                    color = SumoColors.MutedText
+                                )
+                            }
+                        }
+                    } else if (snapTotal > 0) {
+                        item(key = "rec_end_${activeMode}_$dirKey") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 8.dp, bottom = 20.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "全 ${String.format(Locale.US, "%,d", snapTotal)} 名を表示済",
+                                    fontSize = 11.sp,
+                                    color = SumoColors.MutedText
+                                )
+                            }
+                        }
+                    } else {
+                        item { Spacer(Modifier.height(20.dp)) }
+                    }
                 }
                 ScrollToTopFab(pageListState)
                 }

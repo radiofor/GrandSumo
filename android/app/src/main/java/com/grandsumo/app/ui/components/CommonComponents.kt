@@ -215,6 +215,341 @@ fun CaptureIconGlyph(color: Color, modifier: Modifier = Modifier.size(16.dp)) {
     )
 }
 
+/** Crisp two-column East/West Banzuke ranking sheet vector icon for navigation bar. */
+@Composable
+fun BanzukeIconGlyph(color: Color, modifier: Modifier = Modifier.size(16.dp)) {
+    Spacer(
+        modifier = modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
+            val sw = (w * 0.115f).coerceAtLeast(1.4.dp.toPx())
+            val stroke = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            val thinSw = (w * 0.085f).coerceAtLeast(1.1.dp.toPx())
+            val cr = androidx.compose.ui.geometry.CornerRadius(w * 0.13f, w * 0.13f)
+            val tl = androidx.compose.ui.geometry.Offset(w * 0.13f, h * 0.12f)
+            val sz = androidx.compose.ui.geometry.Size(w * 0.74f, h * 0.76f)
+            onDrawBehind {
+                drawRoundRect(color = color, topLeft = tl, size = sz, cornerRadius = cr, style = stroke)
+                // Center vertical spine separating East & West
+                drawLine(color, androidx.compose.ui.geometry.Offset(w * 0.50f, h * 0.27f), androidx.compose.ui.geometry.Offset(w * 0.50f, h * 0.75f), strokeWidth = thinSw, cap = StrokeCap.Round)
+                // East & West rank rows (clear separation from center spine at 16dp)
+                for (yFrac in floatArrayOf(0.34f, 0.52f, 0.70f)) {
+                    drawLine(color, androidx.compose.ui.geometry.Offset(w * 0.26f, h * yFrac), androidx.compose.ui.geometry.Offset(w * 0.38f, h * yFrac), strokeWidth = thinSw, cap = StrokeCap.Round)
+                    drawLine(color, androidx.compose.ui.geometry.Offset(w * 0.62f, h * yFrac), androidx.compose.ui.geometry.Offset(w * 0.74f, h * yFrac), strokeWidth = thinSw, cap = StrokeCap.Round)
+                }
+            }
+        }
+    )
+}
+
+/** Iconic Sumo Dohyo ring + twin Shikiri-sen starting lines vector icon for Torikumi tab. */
+@Composable
+fun TorikumiIconGlyph(color: Color, modifier: Modifier = Modifier.size(16.dp)) {
+    Spacer(
+        modifier = modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
+            val sw = (w * 0.12f).coerceAtLeast(1.45.dp.toPx())
+            val stroke = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            val center = androidx.compose.ui.geometry.Offset(w * 0.50f, h * 0.50f)
+            val r = w * 0.38f
+            val lineSw = (w * 0.125f).coerceAtLeast(1.5.dp.toPx())
+            onDrawBehind {
+                drawCircle(color = color, radius = r, center = center, style = stroke)
+                // Twin Shikiri-sen (仕切り線) in center of Dohyo
+                drawLine(color, androidx.compose.ui.geometry.Offset(w * 0.39f, h * 0.34f), androidx.compose.ui.geometry.Offset(w * 0.39f, h * 0.66f), strokeWidth = lineSw, cap = StrokeCap.Round)
+                drawLine(color, androidx.compose.ui.geometry.Offset(w * 0.61f, h * 0.34f), androidx.compose.ui.geometry.Offset(w * 0.61f, h * 0.66f), strokeWidth = lineSw, cap = StrokeCap.Round)
+            }
+        }
+    )
+}
+
+/** Crisp magnifying glass vector icon for Search tab. */
+@Composable
+fun SearchIconGlyph(color: Color, modifier: Modifier = Modifier.size(16.dp)) {
+    Spacer(
+        modifier = modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
+            val sw = (w * 0.125f).coerceAtLeast(1.5.dp.toPx())
+            val stroke = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            val lensCenter = androidx.compose.ui.geometry.Offset(w * 0.44f, h * 0.44f)
+            val lensR = w * 0.28f
+            onDrawBehind {
+                drawCircle(color = color, radius = lensR, center = lensCenter, style = stroke)
+                drawLine(
+                    color = color,
+                    start = androidx.compose.ui.geometry.Offset(w * 0.65f, h * 0.65f),
+                    end = androidx.compose.ui.geometry.Offset(w * 0.86f, h * 0.86f),
+                    strokeWidth = (sw * 1.1f),
+                    cap = StrokeCap.Round
+                )
+            }
+        }
+    )
+}
+
+/** Clean 3-column ranking podium / chart vector icon for Records tab. */
+@Composable
+fun RecordsIconGlyph(color: Color, modifier: Modifier = Modifier.size(16.dp)) {
+    Spacer(
+        modifier = modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
+            val sw = (w * 0.115f).coerceAtLeast(1.4.dp.toPx())
+            val stroke = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            val podium = Path().apply {
+                // Left (2nd place)
+                moveTo(w * 0.14f, h * 0.84f)
+                lineTo(w * 0.14f, h * 0.46f)
+                lineTo(w * 0.37f, h * 0.46f)
+                // Center (1st place)
+                lineTo(w * 0.37f, h * 0.20f)
+                lineTo(w * 0.63f, h * 0.20f)
+                lineTo(w * 0.63f, h * 0.58f)
+                // Right (3rd place)
+                lineTo(w * 0.86f, h * 0.58f)
+                lineTo(w * 0.86f, h * 0.84f)
+                close()
+            }
+            onDrawBehind {
+                drawPath(podium, color = color, style = stroke)
+                // Subtle inner column dividers
+                drawLine(color, androidx.compose.ui.geometry.Offset(w * 0.37f, h * 0.46f), androidx.compose.ui.geometry.Offset(w * 0.37f, h * 0.84f), strokeWidth = sw * 0.85f)
+                drawLine(color, androidx.compose.ui.geometry.Offset(w * 0.63f, h * 0.58f), androidx.compose.ui.geometry.Offset(w * 0.63f, h * 0.84f), strokeWidth = sw * 0.85f)
+            }
+        }
+    )
+}
+
+/** Emperor's Cup (天皇賜杯) trophy vector icon for 歴代優勝. */
+@Composable
+fun YushoCupIconGlyph(color: Color, modifier: Modifier = Modifier.size(22.dp)) {
+    Spacer(
+        modifier = modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
+            val sw = (w * 0.095f).coerceAtLeast(1.6.dp.toPx())
+            val stroke = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            val cup = Path().apply {
+                moveTo(w * 0.28f, h * 0.16f)
+                lineTo(w * 0.72f, h * 0.16f)
+                lineTo(w * 0.69f, h * 0.44f)
+                cubicTo(w * 0.67f, h * 0.60f, w * 0.58f, h * 0.64f, w * 0.50f, h * 0.64f)
+                cubicTo(w * 0.42f, h * 0.64f, w * 0.33f, h * 0.60f, w * 0.31f, h * 0.44f)
+                close()
+            }
+            val leftHandle = Path().apply {
+                moveTo(w * 0.29f, h * 0.24f)
+                cubicTo(w * 0.13f, h * 0.24f, w * 0.13f, h * 0.48f, w * 0.31f, h * 0.47f)
+            }
+            val rightHandle = Path().apply {
+                moveTo(w * 0.71f, h * 0.24f)
+                cubicTo(w * 0.87f, h * 0.24f, w * 0.87f, h * 0.48f, w * 0.69f, h * 0.47f)
+            }
+            val base = Path().apply {
+                moveTo(w * 0.31f, h * 0.85f)
+                lineTo(w * 0.69f, h * 0.85f)
+            }
+            onDrawBehind {
+                drawPath(cup, color = color.copy(alpha = 0.14f))
+                drawPath(cup, color = color, style = stroke)
+                drawPath(leftHandle, color = color, style = stroke)
+                drawPath(rightHandle, color = color, style = stroke)
+                drawLine(color, androidx.compose.ui.geometry.Offset(w * 0.50f, h * 0.64f), androidx.compose.ui.geometry.Offset(w * 0.50f, h * 0.84f), strokeWidth = sw, cap = StrokeCap.Round)
+                drawPath(base, color = color, style = stroke)
+            }
+        }
+    )
+}
+
+/** Ceremonial award medal & twin ribbons vector icon for 歴代三賞. */
+@Composable
+fun SanshoRibbonIconGlyph(color: Color, modifier: Modifier = Modifier.size(22.dp)) {
+    Spacer(
+        modifier = modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
+            val sw = (w * 0.095f).coerceAtLeast(1.6.dp.toPx())
+            val stroke = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            val center = androidx.compose.ui.geometry.Offset(w * 0.50f, h * 0.38f)
+            val r = w * 0.25f
+            val ribbons = Path().apply {
+                moveTo(w * 0.35f, h * 0.58f)
+                lineTo(w * 0.28f, h * 0.88f)
+                lineTo(w * 0.44f, h * 0.79f)
+                lineTo(w * 0.50f, h * 0.86f)
+                lineTo(w * 0.56f, h * 0.79f)
+                lineTo(w * 0.72f, h * 0.88f)
+                lineTo(w * 0.65f, h * 0.58f)
+            }
+            val diamond = Path().apply {
+                moveTo(w * 0.50f, h * 0.26f)
+                lineTo(w * 0.59f, h * 0.38f)
+                lineTo(w * 0.50f, h * 0.50f)
+                lineTo(w * 0.41f, h * 0.38f)
+                close()
+            }
+            onDrawBehind {
+                drawCircle(color = color.copy(alpha = 0.14f), radius = r, center = center)
+                drawPath(ribbons, color = color, style = stroke)
+                drawCircle(color = color, radius = r, center = center, style = stroke)
+                drawPath(diamond, color = color)
+            }
+        }
+    )
+}
+
+/** Iconic Sumo Rikishi bust with Oicho-mage (大銀杏) topknot vector icon for 歴代力士. */
+@Composable
+fun RekidaiRikishiIconGlyph(color: Color, modifier: Modifier = Modifier.size(22.dp)) {
+    Spacer(
+        modifier = modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
+            val sw = (w * 0.09f).coerceAtLeast(1.55.dp.toPx())
+            val stroke = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            val topknot = Path().apply {
+                moveTo(w * 0.44f, h * 0.26f)
+                cubicTo(w * 0.33f, h * 0.23f, w * 0.32f, h * 0.12f, w * 0.44f, h * 0.105f)
+                quadraticTo(w * 0.50f, h * 0.095f, w * 0.56f, h * 0.105f)
+                cubicTo(w * 0.68f, h * 0.12f, w * 0.67f, h * 0.23f, w * 0.56f, h * 0.26f)
+                close()
+            }
+            val headCenter = androidx.compose.ui.geometry.Offset(w * 0.50f, h * 0.42f)
+            val headR = w * 0.15f
+            val shoulders = Path().apply {
+                moveTo(w * 0.17f, h * 0.85f)
+                cubicTo(w * 0.17f, h * 0.67f, w * 0.31f, h * 0.62f, w * 0.50f, h * 0.62f)
+                cubicTo(w * 0.69f, h * 0.62f, w * 0.83f, h * 0.67f, w * 0.83f, h * 0.85f)
+                close()
+            }
+            onDrawBehind {
+                drawPath(topknot, color = color)
+                drawCircle(color = color.copy(alpha = 0.14f), radius = headR, center = headCenter)
+                drawCircle(color = color, radius = headR, center = headCenter, style = stroke)
+                drawPath(shoulders, color = color.copy(alpha = 0.14f))
+                drawPath(shoulders, color = color, style = stroke)
+            }
+        }
+    )
+}
+
+/** Traditional Japanese gabled Sumo stable / dojo (相撲部屋) vector icon. */
+@Composable
+fun HeyaDojoIconGlyph(color: Color, modifier: Modifier = Modifier.size(22.dp)) {
+    Spacer(
+        modifier = modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
+            val sw = (w * 0.095f).coerceAtLeast(1.6.dp.toPx())
+            val stroke = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            // Swept Japanese irimoya/kirizuma roof eaves
+            val roof = Path().apply {
+                moveTo(w * 0.10f, h * 0.44f)
+                quadraticTo(w * 0.30f, h * 0.36f, w * 0.50f, h * 0.17f)
+                quadraticTo(w * 0.70f, h * 0.36f, w * 0.90f, h * 0.44f)
+            }
+            val eaves = Path().apply {
+                moveTo(w * 0.16f, h * 0.46f)
+                lineTo(w * 0.84f, h * 0.46f)
+            }
+            val body = Path().apply {
+                moveTo(w * 0.23f, h * 0.46f)
+                lineTo(w * 0.23f, h * 0.84f)
+                lineTo(w * 0.77f, h * 0.84f)
+                lineTo(w * 0.77f, h * 0.46f)
+            }
+            val noren = Path().apply {
+                moveTo(w * 0.41f, h * 0.84f)
+                lineTo(w * 0.41f, h * 0.60f)
+                lineTo(w * 0.59f, h * 0.60f)
+                lineTo(w * 0.59f, h * 0.84f)
+            }
+            onDrawBehind {
+                drawPath(body, color = color.copy(alpha = 0.12f))
+                drawPath(roof, color = color, style = stroke)
+                drawPath(eaves, color = color, style = stroke)
+                drawPath(body, color = color, style = stroke)
+                drawPath(noren, color = color, style = stroke)
+                drawLine(color, androidx.compose.ui.geometry.Offset(w * 0.14f, h * 0.84f), androidx.compose.ui.geometry.Offset(w * 0.86f, h * 0.84f), strokeWidth = sw, cap = StrokeCap.Round)
+            }
+        }
+    )
+}
+
+/** Iconic Gyoji's Gunbai war fan (行司の軍配) vector icon for 決まり手. */
+@Composable
+fun KimariteGunbaiIconGlyph(color: Color, modifier: Modifier = Modifier.size(22.dp)) {
+    Spacer(
+        modifier = modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
+            val sw = (w * 0.095f).coerceAtLeast(1.6.dp.toPx())
+            val stroke = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            // Classic gourd-shaped Sumo Gunbai fan blade
+            val blade = Path().apply {
+                moveTo(w * 0.50f, h * 0.12f)
+                cubicTo(w * 0.76f, h * 0.12f, w * 0.84f, h * 0.30f, w * 0.72f, h * 0.43f)
+                cubicTo(w * 0.82f, h * 0.54f, w * 0.74f, h * 0.69f, w * 0.50f, h * 0.69f)
+                cubicTo(w * 0.26f, h * 0.69f, w * 0.18f, h * 0.54f, w * 0.28f, h * 0.43f)
+                cubicTo(w * 0.16f, h * 0.30f, w * 0.24f, h * 0.12f, w * 0.50f, h * 0.12f)
+                close()
+            }
+            onDrawBehind {
+                drawPath(blade, color = color.copy(alpha = 0.14f))
+                drawPath(blade, color = color, style = stroke)
+                // Central vertical spine & handle
+                drawLine(color, androidx.compose.ui.geometry.Offset(w * 0.50f, h * 0.22f), androidx.compose.ui.geometry.Offset(w * 0.50f, h * 0.88f), strokeWidth = sw, cap = StrokeCap.Round)
+                // Handle collar / tassel bar
+                drawLine(color, androidx.compose.ui.geometry.Offset(w * 0.41f, h * 0.79f), androidx.compose.ui.geometry.Offset(w * 0.59f, h * 0.79f), strokeWidth = sw * 0.9f, cap = StrokeCap.Round)
+            }
+        }
+    )
+}
+
+/** Stacked 3-tier database cylinder vector icon for 収録データ. */
+@Composable
+fun ArchiveDbIconGlyph(color: Color, modifier: Modifier = Modifier.size(22.dp)) {
+    Spacer(
+        modifier = modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
+            val sw = (w * 0.095f).coerceAtLeast(1.6.dp.toPx())
+            val stroke = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            val topOvalTL = androidx.compose.ui.geometry.Offset(w * 0.18f, h * 0.14f)
+            val topOvalSz = androidx.compose.ui.geometry.Size(w * 0.64f, h * 0.22f)
+            val midArc = Path().apply {
+                moveTo(w * 0.18f, h * 0.46f)
+                cubicTo(w * 0.18f, h * 0.59f, w * 0.82f, h * 0.59f, w * 0.82f, h * 0.46f)
+            }
+            val botArc = Path().apply {
+                moveTo(w * 0.18f, h * 0.74f)
+                cubicTo(w * 0.18f, h * 0.87f, w * 0.82f, h * 0.87f, w * 0.82f, h * 0.74f)
+            }
+            onDrawBehind {
+                drawOval(color = color.copy(alpha = 0.16f), topLeft = topOvalTL, size = topOvalSz)
+                drawOval(color = color, topLeft = topOvalTL, size = topOvalSz, style = stroke)
+                drawLine(color, androidx.compose.ui.geometry.Offset(w * 0.18f, h * 0.25f), androidx.compose.ui.geometry.Offset(w * 0.18f, h * 0.74f), strokeWidth = sw, cap = StrokeCap.Round)
+                drawLine(color, androidx.compose.ui.geometry.Offset(w * 0.82f, h * 0.25f), androidx.compose.ui.geometry.Offset(w * 0.82f, h * 0.74f), strokeWidth = sw, cap = StrokeCap.Round)
+                drawPath(midArc, color = color, style = stroke)
+                drawPath(botArc, color = color, style = stroke)
+            }
+        }
+    )
+}
+
+@Composable
+private fun BottomTabGlyph(idx: Int, color: Color, modifier: Modifier = Modifier.size(16.dp)) {
+    when (idx) {
+        0 -> HomeIconGlyph(color = color, modifier = modifier)
+        1 -> BanzukeIconGlyph(color = color, modifier = modifier)
+        2 -> TorikumiIconGlyph(color = color, modifier = modifier)
+        3 -> SearchIconGlyph(color = color, modifier = modifier)
+        else -> RecordsIconGlyph(color = color, modifier = modifier)
+    }
+}
+
 /** Uniform vector triangle indicator (down when collapsed, up when expanded) — immune to Unicode font size drift. */
 @Composable
 fun DropdownArrowGlyph(
@@ -713,7 +1048,7 @@ fun <T> SegmentedTabGrid(
                         columnsPerRow >= 5 && label.length >= 5 -> 10.5.sp
                         else -> 11.5.sp
                     }
-                    val fontSp = if (columnsPerRow >= 5 && fontScale > 1.15f) {
+                    val fontSp = if ((columnsPerRow >= 5 || (columnsPerRow == 4 && label.length >= 5)) && fontScale > 1.15f) {
                         (baseFontSp.value * (1.12f / fontScale).coerceIn(0.80f, 0.94f)).sp
                     } else {
                         baseFontSp
@@ -933,11 +1268,11 @@ fun RankDeltaBadge(
 }
 
 private val BottomBarTabs = listOf(
-    0 to ("ホーム" to "館"),
-    1 to ("番付" to "番"),
-    2 to ("取組" to "組"),
-    3 to ("検索" to "探"),
-    4 to ("記録" to "記")
+    0 to "ホーム",
+    1 to "番付",
+    2 to "取組",
+    3 to "検索",
+    4 to "記録"
 )
 
 /** Persistent sleek 5-tab bottom navigation bar + right-edge long-capture action button. */
@@ -965,8 +1300,7 @@ fun GrandSumoBottomBar(
             horizontalArrangement = Arrangement.SpaceAround,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            BottomBarTabs.forEach { (idx, pair) ->
-                val (label, glyph) = pair
+            BottomBarTabs.forEach { (idx, label) ->
                 val selected = activeTab == idx
                 Column(
                     modifier = Modifier
@@ -987,23 +1321,11 @@ fun GrandSumoBottomBar(
                             .padding(horizontal = 8.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        if (idx == 0) {
-                            HomeIconGlyph(
-                                color = if (selected) SumoColors.Gold else SumoColors.MutedText,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        } else {
-                            Text(
-                                text = glyph,
-                                style = SumoTightTextStyle,
-                                fontSize = 12.sp,
-                                lineHeight = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (selected) SumoColors.Gold else SumoColors.MutedText,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
+                        BottomTabGlyph(
+                            idx = idx,
+                            color = if (selected) SumoColors.Gold else SumoColors.MutedText,
+                            modifier = Modifier.size(16.dp)
+                        )
                     }
                     Text(
                         text = label,
@@ -1120,8 +1442,7 @@ fun GrandSumoNavigationRail(
                     )
                 }
             }
-            BottomBarTabs.forEach { (idx, pair) ->
-                val (label, glyph) = pair
+            BottomBarTabs.forEach { (idx, label) ->
                 val selected = activeTab == idx
                 Column(
                     modifier = Modifier
@@ -1142,23 +1463,11 @@ fun GrandSumoNavigationRail(
                             .padding(horizontal = 9.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        if (idx == 0) {
-                            HomeIconGlyph(
-                                color = if (selected) SumoColors.Gold else SumoColors.MutedText,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        } else {
-                            Text(
-                                text = glyph,
-                                style = SumoTightTextStyle,
-                                fontSize = 12.sp,
-                                lineHeight = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (selected) SumoColors.Gold else SumoColors.MutedText,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
+                        BottomTabGlyph(
+                            idx = idx,
+                            color = if (selected) SumoColors.Gold else SumoColors.MutedText,
+                            modifier = Modifier.size(16.dp)
+                        )
                     }
                     Text(
                         text = label,

@@ -901,8 +901,15 @@ class MainActivity : ComponentActivity() {
                                                     onOpenRikishi = { push(AppRoute.Rikishi(it)) }
                                                 )
                                                 is AppRoute.DataSync -> DataSyncScreen(
+                                                    app = app,
                                                     db = database,
-                                                    onBack = popThisEntry
+                                                    onBack = popThisEntry,
+                                                    onOpenBanzuke = { push(AppRoute.Banzuke(it)) },
+                                                    onOpenTorikumi = { bid, day -> push(AppRoute.Torikumi(bid, day.takeIf { it > 0 }, 1)) },
+                                                    onOpenHeyaList = { push(AppRoute.HeyaList) },
+                                                    onOpenKimariteList = { push(AppRoute.Kimarite) },
+                                                    onOpenRekidai = { push(AppRoute.Rekidai) },
+                                                    onOpenYushoSansho = { push(AppRoute.YushoSansho(it)) }
                                                 )
                                             }
                                         }

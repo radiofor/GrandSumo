@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -23,6 +25,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -30,13 +33,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.grandsumo.app.GrandSumoApp
+import com.grandsumo.app.data.DbOverviewStats
+import com.grandsumo.app.data.LastSyncCheckSummary
 import com.grandsumo.app.data.SumoDatabase
+import com.grandsumo.app.data.SyncHistoryEntry
+import com.grandsumo.app.ui.capture.captureViewport
+import com.grandsumo.app.ui.capture.rememberScrollCaptureTarget
 import com.grandsumo.app.ui.components.ChevronGlyph
-import com.grandsumo.app.ui.components.LocalSumoNavigator
 import com.grandsumo.app.ui.components.SectionBanner
 import com.grandsumo.app.ui.components.SumoTightTextStyle
 import com.grandsumo.app.ui.components.SumoTopBar
@@ -44,89 +53,167 @@ import com.grandsumo.app.ui.components.formatBashoIdJp
 import com.grandsumo.app.ui.theme.LocalDataRevision
 import com.grandsumo.app.ui.theme.LocalImageReloadTick
 import com.grandsumo.app.ui.theme.LocalSumoWindowLayout
-import com.grandsumo.app.ui.capture.captureViewport
-import com.grandsumo.app.ui.capture.rememberScrollCaptureTarget
 import com.grandsumo.app.ui.theme.SumoColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 private val LIVE_SYNC_REGEX = Regex("^(\\d{6})_d(\\d+)\\s*\\(([^)]+)\\)$")
-private val PATCH_BASHO_REGEX = Regex("^(?:patch_)?(\\d{6})_")
 private val LOCAL_TIME_FORMATTER: DateTimeFormatter =
     DateTimeFormatter.ofPattern("yyyy/MM/dd HH:mm", Locale.JAPAN)
 
-private data class FormattedSyncInfo(
-    val updatedAtText: String,
-    val detailText: String
+private fun formatEpochLocal(ms: Long): String {
+    if (ms <= 0L) return "—"
+    return runCatching {
+        Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()).format(LOCAL_TIME_FORMATTER)
+    }.getOrDefault("—")
+}
+
+private fun formatIsoLocal(iso: String?): String? {
+    val trimmed = iso?.trim().orEmpty()
+    if (trimmed.isBlank()) return null
+    return runCatching {
+        Instant.parse(trimmed).atZone(ZoneId.systemDefault()).format(LOCAL_TIME_FORMATTER)
+    }.getOrNull()
+}
+
+private fun formatBashoShortYm(bashoId: String?): String? {
+    val bid = bashoId?.trim().orEmpty()
+    if (bid.length != 6) return null
+    val yr = bid.substring(0, 4).toIntOrNull() ?: return null
+    val mo = bid.substring(4, 6).toIntOrNull() ?: return null
+    return "${yr}年${mo}月"
+}
+
+private fun formatBashoRangeText(earliest: String?, latest: String?): String {
+    val a = formatBashoShortYm(earliest)
+    val b = formatBashoShortYm(latest)
+    return when {
+        a != null && b != null -> "$a〜$b"
+        b != null -> "〜$b"
+        else -> ""
+    }
+}
+
+private fun formatDayLabel(day: Int): String = when {
+    day >= 16 -> "優勝決定戦"
+    day == 15 -> "千秋楽（15日目）"
+    day in 1..14 -> "${day}日目"
+    else -> ""
+}
+
+private fun parseLiveSyncFallbackEntry(lastLiveSyncAt: String?): SyncHistoryEntry? {
+    val raw = lastLiveSyncAt?.trim().orEmpty()
+    val match = LIVE_SYNC_REGEX.matchEntire(raw) ?: return null
+    val bashoId = match.groupValues[1]
+    val day = match.groupValues[2].toIntOrNull() ?: 0
+    val iso = match.groupValues[3]
+    val ts = runCatching { Instant.parse(iso).toEpochMilli() }.getOrDefault(0L)
+    val dayLabel = when {
+        day >= 16 -> "優勝決定戦"
+        day == 15 -> "千秋楽"
+        day in 1..14 -> "${day}日目"
+        else -> ""
+    }
+    val title = listOf(formatBashoIdJp(bashoId), dayLabel, "取組速報")
+        .filter { it.isNotBlank() }
+        .joinToString(" ")
+    return SyncHistoryEntry(
+        id = "live_meta:${bashoId}_d$day",
+        timestampMs = ts,
+        kind = "live",
+        bashoId = bashoId,
+        title = title,
+        details = listOf("本場所取組結果を同期")
+    )
+}
+
+private fun mergeUpdateHistory(
+    prefsHistory: List<SyncHistoryEntry>,
+    stats: DbOverviewStats?
+): List<SyncHistoryEntry> {
+    val byId = LinkedHashMap<String, SyncHistoryEntry>(24)
+    for (entry in prefsHistory) {
+        byId[entry.id] = entry
+    }
+    // Only backfill from bare scrape_meta fallbackHistory when prefsHistory is empty, or for entries
+    // that are not older than the retained prefsHistory window (prevents evicted baked patches from hijacking #1)
+    val minPrefsTs = prefsHistory.mapNotNull { it.timestampMs.takeIf { ts -> ts > 0L } }.minOrNull()
+    val fbList = stats?.fallbackHistory.orEmpty()
+    for (fb in fbList) {
+        if (fb.id !in byId && (prefsHistory.isEmpty() || minPrefsTs == null || fb.timestampMs >= minPrefsTs)) {
+            byId[fb.id] = fb
+        }
+    }
+    val liveFallback = parseLiveSyncFallbackEntry(stats?.lastLiveSyncAt)
+    if (liveFallback != null) {
+        val hasSimilarLive = byId.values.any {
+            it.kind == "live" && it.bashoId == liveFallback.bashoId &&
+                (liveFallback.timestampMs == 0L || kotlin.math.abs(it.timestampMs - liveFallback.timestampMs) < 120_000L)
+        }
+        if (!hasSimilarLive) {
+            byId[liveFallback.id] = liveFallback
+        }
+    }
+    return byId.values
+        .sortedWith(compareByDescending<SyncHistoryEntry> { it.timestampMs }.thenByDescending { it.id })
+        .take(15)
+}
+
+private data class KindBadgeStyle(
+    val label: String,
+    val bg: Color,
+    val fg: Color
 )
 
-private fun formatReadablePatchDetail(patchId: String): String {
-    val m = PATCH_BASHO_REGEX.find(patchId)
-    return if (m != null) {
-        "${formatBashoIdJp(m.groupValues[1])} クラウド更新"
-    } else {
-        "クラウド更新（$patchId）"
-    }
+private fun styleForUpdateKind(kind: String): KindBadgeStyle = when (kind) {
+    "live" -> KindBadgeStyle("取組速報", SumoColors.RankUpSoft, SumoColors.RankUp)
+    "banzuke" -> KindBadgeStyle("新番付", SumoColors.GoldSoft, SumoColors.AwardGold)
+    "awards" -> KindBadgeStyle("優勝・三賞", SumoColors.GoldSoft, SumoColors.AwardGold)
+    "images" -> KindBadgeStyle("画像補完", Color(0xFFEAF4FB), Color(0xFF1D4ED8))
+    "base_db" -> KindBadgeStyle("ベースDB", SumoColors.IndigoSoft, SumoColors.IndigoMid)
+    else -> KindBadgeStyle("クラウド", SumoColors.IndigoSoft, SumoColors.IndigoMid)
 }
 
-private fun parseReadableSyncInfo(
-    lastLiveSyncAt: String?,
-    lastPatchId: String?,
-    lastPatchUpdatedAt: String?
-): FormattedSyncInfo {
-    val rawLive = lastLiveSyncAt?.trim().orEmpty()
-    val match = LIVE_SYNC_REGEX.matchEntire(rawLive)
-    val liveInstant = match?.groupValues?.getOrNull(3)?.let { runCatching { Instant.parse(it) }.getOrNull() }
-    val patchInstant = lastPatchUpdatedAt?.trim()?.ifBlank { null }?.let { runCatching { Instant.parse(it) }.getOrNull() }
-
-    val patchIsNewer = !lastPatchId.isNullOrBlank() && (
-        match == null ||
-            (patchInstant != null && (liveInstant == null || patchInstant.isAfter(liveInstant)))
-        )
-
-    if (patchIsNewer && !lastPatchId.isNullOrBlank()) {
-        val timeText = patchInstant?.atZone(ZoneId.systemDefault())?.format(LOCAL_TIME_FORMATTER) ?: "適用済み"
-        return FormattedSyncInfo(
-            updatedAtText = timeText,
-            detailText = formatReadablePatchDetail(lastPatchId)
-        )
-    }
-    if (match != null) {
-        val bashoId = match.groupValues[1]
-        val day = match.groupValues[2].toIntOrNull()
-        val iso = match.groupValues[3]
-        val timeText = liveInstant?.atZone(ZoneId.systemDefault())?.format(LOCAL_TIME_FORMATTER) ?: iso
-        val dayLabel = when {
-            day == 16 -> "優勝決定戦"
-            day != null && day in 1..15 -> "${day}日目"
-            else -> ""
-        }
-        val detail = listOf(formatBashoIdJp(bashoId), dayLabel).filter { it.isNotBlank() }.joinToString(" ")
-        return FormattedSyncInfo(updatedAtText = timeText, detailText = detail)
-    }
-    return FormattedSyncInfo(updatedAtText = "未更新", detailText = "初期収録データ")
-}
-
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DataSyncScreen(
+    app: GrandSumoApp,
     db: SumoDatabase,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onOpenBanzuke: (String) -> Unit = {},
+    onOpenTorikumi: (String, Int) -> Unit = { _, _ -> },
+    onOpenHeyaList: () -> Unit = {},
+    onOpenKimariteList: () -> Unit = {},
+    onOpenRekidai: () -> Unit = {},
+    onOpenYushoSansho: (Int) -> Unit = {}
 ) {
-    val nav = LocalSumoNavigator.current
     val dataRevision = LocalDataRevision.current
     val imageReloadTick = LocalImageReloadTick.current
+    val syncState by app.syncState.collectAsState()
 
     var stats by remember { mutableStateOf(db.peekOverviewStats()) }
+    var prefsHistory by remember { mutableStateOf<List<SyncHistoryEntry>>(emptyList()) }
+    var lastCheck by remember { mutableStateOf(LastSyncCheckSummary()) }
+    var historyExpanded by remember { mutableStateOf(false) }
 
-    LaunchedEffect(dataRevision, imageReloadTick) {
-        stats = db.getOverviewStats()
+    LaunchedEffect(dataRevision, imageReloadTick, syncState.lastSyncEpochMs, syncState.progress.busy) {
+        val loadedStats = db.getOverviewStats()
+        val (loadedHist, loadedCheck) = withContext(Dispatchers.IO) {
+            app.syncEngine.getSyncHistory() to app.syncEngine.getLastCheckSummary()
+        }
+        stats = loadedStats
+        prefsHistory = loadedHist
+        lastCheck = loadedCheck
     }
 
-    val syncInfo = remember(stats?.lastLiveSyncAt, stats?.lastPatchId, stats?.lastPatchUpdatedAt) {
-        parseReadableSyncInfo(stats?.lastLiveSyncAt, stats?.lastPatchId, stats?.lastPatchUpdatedAt)
+    val mergedHistory = remember(prefsHistory, stats) {
+        mergeUpdateHistory(prefsHistory, stats)
     }
+    val latestUpdate = mergedHistory.firstOrNull()
 
     val layout = LocalSumoWindowLayout.current
     Column(
@@ -146,82 +233,510 @@ fun DataSyncScreen(
                 .verticalScroll(scrollState),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-        Column(
-            modifier = Modifier
-                .widthIn(max = 760.dp)
-                .fillMaxWidth()
-                .padding(horizontal = layout.horizontalPadding, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            val st = stats
-            if (st == null) {
-                Box(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    CircularProgressIndicator(
-                        color = SumoColors.Indigo,
-                        strokeWidth = 2.5.dp,
-                        modifier = Modifier.size(28.dp)
-                    )
-                }
-            } else {
-                SectionBanner("収録件数", horizontalPadding = 2.dp, topPadding = 4.dp)
-                if (layout.contentWidthDp >= 600.dp) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 760.dp)
+                    .fillMaxWidth()
+                    .padding(horizontal = layout.horizontalPadding, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                val st = stats
+                if (st == null) {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp),
+                        contentAlignment = Alignment.Center
                     ) {
-                        SyncStatTile("収録場所", "${String.format(Locale.US, "%,d", st.totalBasho)} 場所", Modifier.weight(1f))
-                        SyncStatTile("収録力士", "${String.format(Locale.US, "%,d", st.totalRikishi)} 名", Modifier.weight(1f))
-                        SyncStatTile("番付記録", "${String.format(Locale.US, "%,d", st.totalBanzuke)} 件", Modifier.weight(1f))
-                        SyncStatTile("取組記録", "${String.format(Locale.US, "%,d", st.totalTorikumi)} 番", Modifier.weight(1f))
+                        CircularProgressIndicator(
+                            color = SumoColors.Indigo,
+                            strokeWidth = 2.5.dp,
+                            modifier = Modifier.size(28.dp)
+                        )
                     }
                 } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // 1. Core Scale Tiles (with coverage subtitles)
+                    SectionBanner("収録規模", horizontalPadding = 2.dp, topPadding = 4.dp)
+                    val bashoSub = formatBashoRangeText(st.earliestBashoId, st.latestBashoId).ifBlank { "江戸〜令和" }
+                    val rikishiSub = "現役 ${String.format(Locale.US, "%,d", st.activeRikishiCount)}名・写真付 ${String.format(Locale.US, "%,d", st.photoRikishiCount)}名"
+                    val banzukeSub = "幕内〜番付外 全段位"
+                    val toriSub = formatBashoRangeText(st.earliestTorikumiBashoId, st.latestTorikumiBashoId).ifBlank { "昭和33年〜現在" }
+
+                    if (layout.contentWidthDp >= 600.dp) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            SyncStatTile("収録場所", "${String.format(Locale.US, "%,d", st.totalBasho)} 場所", Modifier.weight(1f))
-                            SyncStatTile("収録力士", "${String.format(Locale.US, "%,d", st.totalRikishi)} 名", Modifier.weight(1f))
+                            SyncStatTile("収録場所", "${String.format(Locale.US, "%,d", st.totalBasho)} 場所", bashoSub, Modifier.weight(1f))
+                            SyncStatTile("収録力士", "${String.format(Locale.US, "%,d", st.totalRikishi)} 名", rikishiSub, Modifier.weight(1f))
+                            SyncStatTile("番付記録", "${String.format(Locale.US, "%,d", st.totalBanzuke)} 件", banzukeSub, Modifier.weight(1f))
+                            SyncStatTile("取組記録", "${String.format(Locale.US, "%,d", st.totalTorikumi)} 番", toriSub, Modifier.weight(1f))
                         }
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                SyncStatTile("収録場所", "${String.format(Locale.US, "%,d", st.totalBasho)} 場所", bashoSub, Modifier.weight(1f))
+                                SyncStatTile("収録力士", "${String.format(Locale.US, "%,d", st.totalRikishi)} 名", rikishiSub, Modifier.weight(1f))
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                SyncStatTile("番付記録", "${String.format(Locale.US, "%,d", st.totalBanzuke)} 件", banzukeSub, Modifier.weight(1f))
+                                SyncStatTile("取組記録", "${String.format(Locale.US, "%,d", st.totalTorikumi)} 番", toriSub, Modifier.weight(1f))
+                            }
+                        }
+                    }
+
+                    // 2. Latest Update Status + What Changed (or Last Update Details when up-to-date)
+                    SectionBanner("最新の更新状況", horizontalPadding = 2.dp, topPadding = 6.dp)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(SumoColors.CardBg)
+                            .border(0.8.dp, SumoColors.TableBorder, RoundedCornerShape(12.dp))
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        val isBusy = syncState.progress.busy
+                        val checkedMs = maxOf(lastCheck.checkedAtMs, syncState.lastSyncEpochMs)
+                        val resolvedHadChanges: Boolean = when {
+                            lastCheck.checkedAtMs >= syncState.lastSyncEpochMs && lastCheck.checkedAtMs > 0L -> lastCheck.hadChanges
+                            syncState.lastCheckHadChanges != null -> syncState.lastCheckHadChanges == true
+                            else -> lastCheck.hadChanges
+                        }
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            SyncStatTile("番付記録", "${String.format(Locale.US, "%,d", st.totalBanzuke)} 件", Modifier.weight(1f))
-                            SyncStatTile("取組記録", "${String.format(Locale.US, "%,d", st.totalTorikumi)} 番", Modifier.weight(1f))
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = "最終確認",
+                                        fontSize = 11.5.sp,
+                                        color = SumoColors.MutedText,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                    val (statusText, statusBg, statusFg) = when {
+                                        isBusy -> Triple(
+                                            syncState.progress.message.ifBlank { "確認中..." },
+                                            SumoColors.IndigoSoft,
+                                            SumoColors.IndigoMid
+                                        )
+                                        checkedMs > 0L && resolvedHadChanges -> Triple(
+                                            "更新反映済",
+                                            SumoColors.RankUpSoft,
+                                            SumoColors.RankUp
+                                        )
+                                        checkedMs > 0L -> Triple(
+                                            "最新・更新なし",
+                                            SumoColors.ChipBg,
+                                            SumoColors.IndigoMid
+                                        )
+                                        else -> Triple(
+                                            "未確認",
+                                            SumoColors.ChipBg,
+                                            SumoColors.MutedText
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(statusBg)
+                                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = statusText,
+                                            fontSize = 10.5.sp,
+                                            lineHeight = 14.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = statusFg,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = if (checkedMs > 0L) formatEpochLocal(checkedMs) else "まだオンライン確認を行っていません",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = SumoColors.Heading
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(if (isBusy) SumoColors.TrayBg else SumoColors.Indigo)
+                                    .clickable(enabled = !isBusy) { app.startUnifiedRefresh() }
+                                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (isBusy) {
+                                    CircularProgressIndicator(
+                                        color = SumoColors.Indigo,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                } else {
+                                    Text(
+                                        text = "今すぐ確認",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                        }
+
+                        // Highlighted box: if no new update on latest check -> explicitly show 前回の更新内容
+                        val isCurrentUpdate = checkedMs > 0L && resolvedHadChanges
+                        val sectionHeader = if (isCurrentUpdate) "今回の更新内容" else "前回の更新内容"
+                        val latestClickable: (() -> Unit)? = latestUpdate?.bashoId?.let { bid ->
+                            {
+                                if (latestUpdate.kind == "live") onOpenTorikumi(bid, 0)
+                                else onOpenBanzuke(bid)
+                            }
+                        }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(SumoColors.Page)
+                                .border(0.7.dp, SumoColors.TableBorder, RoundedCornerShape(9.dp))
+                                .then(if (latestClickable != null) Modifier.clickable(onClick = latestClickable) else Modifier)
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (latestUpdate != null) {
+                                val badge = styleForUpdateKind(latestUpdate.kind)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        modifier = Modifier.weight(1f),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = sectionHeader,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = SumoColors.MutedText,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(4.dp))
+                                                .background(badge.bg)
+                                                .padding(horizontal = 6.dp, vertical = 1.5.dp)
+                                        ) {
+                                            Text(
+                                                text = badge.label,
+                                                fontSize = 10.sp,
+                                                lineHeight = 13.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = badge.fg,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                    }
+                                    if (latestUpdate.timestampMs > 0L) {
+                                        Text(
+                                            text = formatEpochLocal(latestUpdate.timestampMs),
+                                            fontSize = 11.sp,
+                                            color = SumoColors.MutedText,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = latestUpdate.title,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (latestClickable != null) SumoColors.Link else SumoColors.Heading,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (latestClickable != null) {
+                                        ChevronGlyph(isLeft = false, color = SumoColors.Link, size = 10.dp)
+                                    }
+                                }
+                                if (latestUpdate.details.isNotEmpty()) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        latestUpdate.details.forEach { dText ->
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(SumoColors.CardBg)
+                                                    .border(0.6.dp, SumoColors.TableBorder, RoundedCornerShape(6.dp))
+                                                    .padding(horizontal = 7.dp, vertical = 3.dp)
+                                            ) {
+                                                Text(
+                                                    text = dText,
+                                                    fontSize = 11.5.sp,
+                                                    lineHeight = 15.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = SumoColors.Text
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                Text(
+                                    text = "初期収録データ",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = SumoColors.Heading
+                                )
+                                Text(
+                                    text = formatIsoLocal(st.dbBuiltAt)?.let { "ベースデータ作成：$it" }
+                                        ?: "初回構築時のベースデータを収録しています",
+                                    fontSize = 12.sp,
+                                    color = SumoColors.MutedText
+                                )
+                            }
+                        }
+                    }
+
+                    // 3. Detailed Encyclopedia Breakdown & Storage
+                    SectionBanner("収録内訳・ストレージ", horizontalPadding = 2.dp, topPadding = 6.dp)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(SumoColors.CardBg)
+                            .border(0.8.dp, SumoColors.TableBorder, RoundedCornerShape(10.dp))
+                    ) {
+                        AlignedDataRow(
+                            label = "最新収録番付",
+                            value = st.latestBashoId?.let { formatBashoIdJp(it) } ?: "—",
+                            onClick = st.latestBashoId?.let { bid -> { onOpenBanzuke(bid) } }
+                        )
+                        HorizontalDivider(color = SumoColors.TableBorder, thickness = 0.6.dp)
+                        val latestToriText = if (!st.latestTorikumiBashoId.isNullOrBlank()) {
+                            listOf(formatBashoIdJp(st.latestTorikumiBashoId), formatDayLabel(st.latestTorikumiDay))
+                                .filter { it.isNotBlank() }
+                                .joinToString(" ")
+                        } else "—"
+                        AlignedDataRow(
+                            label = "最新取組結果",
+                            value = latestToriText,
+                            onClick = st.latestTorikumiBashoId?.let { bid ->
+                                { onOpenTorikumi(bid, st.latestTorikumiDay.coerceAtLeast(1)) }
+                            }
+                        )
+                        HorizontalDivider(color = SumoColors.TableBorder, thickness = 0.6.dp)
+                        AlignedDataRow(
+                            label = "相撲部屋・協会員",
+                            value = "${String.format(Locale.US, "%,d", st.totalHeya)} 部屋 ／ 協会員 ${String.format(Locale.US, "%,d", st.totalHeyaStaff)} 名",
+                            onClick = onOpenHeyaList
+                        )
+                        HorizontalDivider(color = SumoColors.TableBorder, thickness = 0.6.dp)
+                        AlignedDataRow(
+                            label = "歴代横綱・大関",
+                            value = "横綱 ${st.totalYokozuna} 代 ／ 大関 ${st.totalOzeki} 名（昭和以降）",
+                            onClick = onOpenRekidai
+                        )
+                        HorizontalDivider(color = SumoColors.TableBorder, thickness = 0.6.dp)
+                        AlignedDataRow(
+                            label = "優勝・三賞記録",
+                            value = "各段優勝 ${String.format(Locale.US, "%,d", st.totalYusho)} 件 ／ 三賞 ${String.format(Locale.US, "%,d", st.totalSansho)} 件",
+                            onClick = { onOpenYushoSansho(0) }
+                        )
+                        HorizontalDivider(color = SumoColors.TableBorder, thickness = 0.6.dp)
+                        AlignedDataRow(
+                            label = "決まり手図鑑",
+                            value = "${st.totalKimarite} 種（決まり手・非技）",
+                            onClick = onOpenKimariteList
+                        )
+                        HorizontalDivider(color = SumoColors.TableBorder, thickness = 0.6.dp)
+                        AlignedDataRow(
+                            label = "体格・改名履歴",
+                            value = "体格計測 ${String.format(Locale.US, "%,d", st.totalMeasurements)} 件 ／ 改名 ${String.format(Locale.US, "%,d", st.totalShikonaHistory)} 件"
+                        )
+                        HorizontalDivider(color = SumoColors.TableBorder, thickness = 0.6.dp)
+                        val imgDetail = buildString {
+                            append("${String.format(Locale.US, "%,d", st.imageFileCount)} 枚")
+                            if (st.photoRikishiCount > 0 || st.tegataCount > 0) {
+                                append("（写真付力士 ${String.format(Locale.US, "%,d", st.photoRikishiCount)}名")
+                                if (st.tegataCount > 0) append("・手形 ${st.tegataCount}枚")
+                                append("）")
+                            }
+                        }
+                        AlignedDataRow(label = "収録画像", value = imgDetail)
+                        HorizontalDivider(color = SumoColors.TableBorder, thickness = 0.6.dp)
+                        val storageText = if (st.imagesSizeMb > 0.05) {
+                            String.format(
+                                Locale.US,
+                                "計 %.1f MB（DB %.1f MB ＋ 画像 %.1f MB）",
+                                st.dbSizeMb + st.imagesSizeMb,
+                                st.dbSizeMb,
+                                st.imagesSizeMb
+                            )
+                        } else {
+                            String.format(Locale.US, "DB %.2f MB", st.dbSizeMb)
+                        }
+                        AlignedDataRow(label = "ストレージ容量", value = storageText)
+                        HorizontalDivider(color = SumoColors.TableBorder, thickness = 0.6.dp)
+                        AlignedDataRow(
+                            label = "データ出典",
+                            value = "日本相撲協会公式・SumoDB・Sumo API"
+                        )
+                    }
+
+                    // 4. Recent Update History Timeline
+                    if (mergedHistory.isNotEmpty()) {
+                        SectionBanner(
+                            title = "最近の更新履歴",
+                            trailing = if (st.appliedPatchCount > 0) "適用パッチ計 ${st.appliedPatchCount} 件" else null,
+                            horizontalPadding = 2.dp,
+                            topPadding = 6.dp
+                        )
+                        val visibleItems = if (historyExpanded) mergedHistory else mergedHistory.take(5)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(SumoColors.CardBg)
+                                .border(0.8.dp, SumoColors.TableBorder, RoundedCornerShape(10.dp))
+                        ) {
+                            visibleItems.forEachIndexed { idx, entry ->
+                                val rowClick: (() -> Unit)? = entry.bashoId?.let { bid ->
+                                    {
+                                        if (entry.kind == "live") onOpenTorikumi(bid, 0)
+                                        else onOpenBanzuke(bid)
+                                    }
+                                }
+                                UpdateHistoryRow(entry = entry, onClick = rowClick)
+                                if (idx < visibleItems.lastIndex || mergedHistory.size > 5) {
+                                    HorizontalDivider(color = SumoColors.TableBorder, thickness = 0.6.dp)
+                                }
+                            }
+                            if (mergedHistory.size > 5) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { historyExpanded = !historyExpanded }
+                                        .padding(vertical = 10.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = if (historyExpanded) "履歴を折りたたむ" else "過去の更新をすべて表示（全${mergedHistory.size}件）",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = SumoColors.Link
+                                    )
+                                }
+                            }
                         }
                     }
                 }
 
-                SectionBanner("更新・容量情報", horizontalPadding = 2.dp, topPadding = 6.dp)
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(SumoColors.CardBg)
-                        .border(0.8.dp, SumoColors.TableBorder, RoundedCornerShape(10.dp))
-                ) {
-                    AlignedDataRow(
-                        label = "最新収録場所",
-                        value = st.latestBashoId?.let { formatBashoIdJp(it) } ?: "—",
-                        onClick = st.latestBashoId?.let { bid -> { nav.openBanzuke(bid) } }
-                    )
-                    HorizontalDivider(color = SumoColors.TableBorder, thickness = 0.6.dp)
-                    AlignedDataRow("最終更新日時", syncInfo.updatedAtText)
-                    HorizontalDivider(color = SumoColors.TableBorder, thickness = 0.6.dp)
-                    AlignedDataRow("最終反映内容", syncInfo.detailText)
-                    HorizontalDivider(color = SumoColors.TableBorder, thickness = 0.6.dp)
-                    AlignedDataRow("データ容量", String.format(Locale.US, "%.2f MB", st.dbSizeMb))
-                    HorizontalDivider(color = SumoColors.TableBorder, thickness = 0.6.dp)
-                    AlignedDataRow("収録画像", "${String.format(Locale.US, "%,d", st.imageFileCount)} 枚")
-                }
+                Spacer(Modifier.height(20.dp))
             }
-
-            Spacer(Modifier.height(20.dp))
         }
+    }
+}
+
+@Composable
+private fun UpdateHistoryRow(
+    entry: SyncHistoryEntry,
+    onClick: (() -> Unit)?
+) {
+    val badge = styleForUpdateKind(entry.kind)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(badge.bg)
+                    .padding(horizontal = 6.dp, vertical = 1.5.dp)
+            ) {
+                Text(
+                    text = badge.label,
+                    fontSize = 10.sp,
+                    lineHeight = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = badge.fg,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+            if (entry.timestampMs > 0L) {
+                Text(
+                    text = formatEpochLocal(entry.timestampMs),
+                    fontSize = 11.sp,
+                    color = SumoColors.MutedText,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = entry.title,
+                fontSize = 13.sp,
+                lineHeight = 17.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (onClick != null) SumoColors.Link else SumoColors.Heading,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (onClick != null) {
+                ChevronGlyph(isLeft = false, color = SumoColors.Link, size = 9.5.dp)
+            }
+        }
+        if (entry.details.isNotEmpty()) {
+            Text(
+                text = entry.details.joinToString(" ／ "),
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+                color = SumoColors.Text
+            )
         }
     }
 }
@@ -232,11 +747,13 @@ private fun AlignedDataRow(
     value: String,
     onClick: (() -> Unit)? = null
 ) {
+    val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
+    val labelWidth = (106f * fontScale.coerceIn(1f, 1.22f)).dp
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .padding(horizontal = 14.dp, vertical = 11.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -246,7 +763,7 @@ private fun AlignedDataRow(
             lineHeight = 18.sp,
             fontWeight = FontWeight.Medium,
             color = SumoColors.MutedText,
-            modifier = Modifier.width(100.dp)
+            modifier = Modifier.width(labelWidth)
         )
         Text(
             text = value,
@@ -268,14 +785,19 @@ private fun AlignedDataRow(
 }
 
 @Composable
-private fun SyncStatTile(label: String, value: String, modifier: Modifier = Modifier) {
+private fun SyncStatTile(
+    label: String,
+    value: String,
+    subtitle: String,
+    modifier: Modifier = Modifier
+) {
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(10.dp))
             .background(SumoColors.CardBg)
             .border(0.8.dp, SumoColors.TableBorder, RoundedCornerShape(10.dp))
             .padding(horizontal = 11.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+        verticalArrangement = Arrangement.spacedBy(3.dp)
     ) {
         Text(
             label,
@@ -290,13 +812,24 @@ private fun SyncStatTile(label: String, value: String, modifier: Modifier = Modi
         Text(
             value,
             style = SumoTightTextStyle,
-            fontSize = 14.5.sp,
-            lineHeight = 17.sp,
+            fontSize = 15.sp,
+            lineHeight = 18.sp,
             fontWeight = FontWeight.ExtraBold,
             color = SumoColors.Indigo,
             maxLines = 1,
             softWrap = false,
             overflow = TextOverflow.Ellipsis
         )
+        if (subtitle.isNotBlank()) {
+            Text(
+                subtitle,
+                style = SumoTightTextStyle,
+                fontSize = 10.5.sp,
+                lineHeight = 13.5.sp,
+                color = SumoColors.MutedText,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }

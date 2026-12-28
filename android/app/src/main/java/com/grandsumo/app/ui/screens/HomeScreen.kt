@@ -42,18 +42,25 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import kotlinx.coroutines.launch
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -61,11 +68,17 @@ import androidx.compose.ui.unit.sp
 import com.grandsumo.app.GrandSumoApp
 import com.grandsumo.app.SyncFeedbackKind
 import com.grandsumo.app.data.SumoDatabase
+import com.grandsumo.app.ui.components.ArchiveDbIconGlyph
 import com.grandsumo.app.ui.components.AwardMarkBadge
 import com.grandsumo.app.ui.components.BindTabReselectScrollToTop
 import com.grandsumo.app.ui.components.CheckIconGlyph
 import com.grandsumo.app.ui.components.ChevronGlyph
+import com.grandsumo.app.ui.components.HeyaDojoIconGlyph
+import com.grandsumo.app.ui.components.KimariteGunbaiIconGlyph
+import com.grandsumo.app.ui.components.RekidaiRikishiIconGlyph
+import com.grandsumo.app.ui.components.SanshoRibbonIconGlyph
 import com.grandsumo.app.ui.components.SumoTightTextStyle
+import com.grandsumo.app.ui.components.YushoCupIconGlyph
 import com.grandsumo.app.ui.components.cleanRecordRaw
 import com.grandsumo.app.ui.components.sumoOpaqueCrossfade
 import com.grandsumo.app.ui.theme.LocalDataRevision
@@ -625,14 +638,127 @@ fun HomeScreen(
                     }
                 }
             } else {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    sanyaku.forEach { r ->
-                        sanyakuCard(r, Modifier.width(if (layout.isTabletOrWide) 94.dp else 86.dp))
+                val sanyakuScroll = rememberScrollState()
+                val sanyakuScope = rememberCoroutineScope()
+                val cardWidthDp = if (layout.isTabletOrWide) 94.dp else 86.dp
+                val scrollStepPx = with(LocalDensity.current) { ((cardWidthDp + 8.dp) * 2).roundToPx() }
+                val canScrollLeft by remember(sanyakuScroll) {
+                    derivedStateOf { sanyakuScroll.value > 4 }
+                }
+                val canScrollRight by remember(sanyakuScroll) {
+                    derivedStateOf {
+                        sanyakuScroll.maxValue in 5 until Int.MAX_VALUE &&
+                            sanyakuScroll.value < sanyakuScroll.maxValue - 4
+                    }
+                }
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .drawWithContent {
+                                drawContent()
+                                val fadeW = 28.dp.toPx()
+                                if (canScrollLeft) {
+                                    drawRect(
+                                        brush = Brush.horizontalGradient(
+                                            colors = listOf(SumoColors.Page, SumoColors.Page.copy(alpha = 0f)),
+                                            startX = 0f,
+                                            endX = fadeW
+                                        ),
+                                        topLeft = Offset.Zero,
+                                        size = Size(fadeW, size.height)
+                                    )
+                                }
+                                if (canScrollRight) {
+                                    drawRect(
+                                        brush = Brush.horizontalGradient(
+                                            colors = listOf(SumoColors.Page.copy(alpha = 0f), SumoColors.Page),
+                                            startX = size.width - fadeW,
+                                            endX = size.width
+                                        ),
+                                        topLeft = Offset(size.width - fadeW, 0f),
+                                        size = Size(fadeW, size.height)
+                                    )
+                                }
+                            }
+                            .horizontalScroll(sanyakuScroll),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        sanyaku.forEach { r ->
+                            sanyakuCard(r, Modifier.width(cardWidthDp))
+                        }
+                    }
+
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = canScrollLeft,
+                        enter = fadeIn(tween(150)),
+                        exit = fadeOut(tween(150)),
+                        modifier = Modifier.align(Alignment.CenterStart)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(width = 38.dp, height = 44.dp)
+                                .clickable(
+                                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                                    indication = null
+                                ) {
+                                    sanyakuScope.launch {
+                                        sanyakuScroll.animateScrollTo(
+                                            (sanyakuScroll.value - scrollStepPx).coerceAtLeast(0)
+                                        )
+                                    }
+                                }
+                                .padding(start = 2.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .shadow(3.dp, CircleShape, clip = false)
+                                    .clip(CircleShape)
+                                    .background(SumoColors.CardBg.copy(alpha = 0.94f))
+                                    .border(0.8.dp, SumoColors.TableBorder, CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                ChevronGlyph(isLeft = true, color = SumoColors.Indigo, size = 10.dp)
+                            }
+                        }
+                    }
+
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = canScrollRight,
+                        enter = fadeIn(tween(150)),
+                        exit = fadeOut(tween(150)),
+                        modifier = Modifier.align(Alignment.CenterEnd)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(width = 38.dp, height = 44.dp)
+                                .clickable(
+                                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                                    indication = null
+                                ) {
+                                    sanyakuScope.launch {
+                                        sanyakuScroll.animateScrollTo(
+                                            (sanyakuScroll.value + scrollStepPx).coerceAtMost(sanyakuScroll.maxValue)
+                                        )
+                                    }
+                                }
+                                .padding(end = 2.dp),
+                            contentAlignment = Alignment.CenterEnd
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .shadow(3.dp, CircleShape, clip = false)
+                                    .clip(CircleShape)
+                                    .background(SumoColors.CardBg.copy(alpha = 0.94f))
+                                    .border(0.8.dp, SumoColors.TableBorder, CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                ChevronGlyph(isLeft = false, color = SumoColors.Indigo, size = 10.dp)
+                            }
+                        }
                     }
                 }
             }
@@ -651,27 +777,27 @@ fun HomeScreen(
             val rowModifier = if (fillVertically) Modifier.weight(1f).fillMaxWidth() else Modifier.fillMaxWidth().heightIn(min = 66.dp)
             if (threeColumns) {
                 Row(modifier = rowModifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ModernMenuCard("優", "歴代優勝", "1757年〜・全6段", SumoColors.Gold, Modifier.weight(1f).then(cardFill)) { onOpenYushoSansho(0) }
-                    ModernMenuCard("賞", "歴代三賞", "殊勲・敢闘・技能", Color(0xFF8B5E3C), Modifier.weight(1f).then(cardFill)) { onOpenYushoSansho(1) }
-                    ModernMenuCard("横", "歴代力士", "横綱大関・10段位", SumoColors.IndigoMid, Modifier.weight(1f).then(cardFill), onOpenRekidai)
+                    ModernMenuCard({ c, m -> YushoCupIconGlyph(c, m) }, "歴代優勝", "1757年〜・全6段", SumoColors.Gold, Modifier.weight(1f).then(cardFill)) { onOpenYushoSansho(0) }
+                    ModernMenuCard({ c, m -> SanshoRibbonIconGlyph(c, m) }, "歴代三賞", "殊勲・敢闘・技能", Color(0xFF8B5E3C), Modifier.weight(1f).then(cardFill)) { onOpenYushoSansho(1) }
+                    ModernMenuCard({ c, m -> RekidaiRikishiIconGlyph(c, m) }, "歴代力士", "横綱大関・10段位", SumoColors.IndigoMid, Modifier.weight(1f).then(cardFill), onOpenRekidai)
                 }
                 Row(modifier = rowModifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ModernMenuCard("屋", "相撲部屋", "部屋一覧・協会員", Color(0xFF2B6CB0), Modifier.weight(1f).then(cardFill), onOpenHeyaList)
-                    ModernMenuCard("技", "決まり手", "公式図鑑・解説", Color(0xFF6B46C1), Modifier.weight(1f).then(cardFill), onOpenKimariteList)
-                    ModernMenuCard("庫", "収録データ", "件数・更新履歴", SumoColors.RefreshGreen, Modifier.weight(1f).then(cardFill), onOpenDataSync)
+                    ModernMenuCard({ c, m -> HeyaDojoIconGlyph(c, m) }, "相撲部屋", "部屋一覧・協会員", Color(0xFF2B6CB0), Modifier.weight(1f).then(cardFill), onOpenHeyaList)
+                    ModernMenuCard({ c, m -> KimariteGunbaiIconGlyph(c, m) }, "決まり手", "公式図鑑・解説", Color(0xFF6B46C1), Modifier.weight(1f).then(cardFill), onOpenKimariteList)
+                    ModernMenuCard({ c, m -> ArchiveDbIconGlyph(c, m) }, "収録データ", "件数・更新履歴", SumoColors.RefreshGreen, Modifier.weight(1f).then(cardFill), onOpenDataSync)
                 }
             } else {
                 Row(modifier = rowModifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ModernMenuCard("優", "歴代優勝", "1757年〜・全6段", SumoColors.Gold, Modifier.weight(1f).then(cardFill)) { onOpenYushoSansho(0) }
-                    ModernMenuCard("賞", "歴代三賞", "殊勲・敢闘・技能", Color(0xFF8B5E3C), Modifier.weight(1f).then(cardFill)) { onOpenYushoSansho(1) }
+                    ModernMenuCard({ c, m -> YushoCupIconGlyph(c, m) }, "歴代優勝", "1757年〜・全6段", SumoColors.Gold, Modifier.weight(1f).then(cardFill)) { onOpenYushoSansho(0) }
+                    ModernMenuCard({ c, m -> SanshoRibbonIconGlyph(c, m) }, "歴代三賞", "殊勲・敢闘・技能", Color(0xFF8B5E3C), Modifier.weight(1f).then(cardFill)) { onOpenYushoSansho(1) }
                 }
                 Row(modifier = rowModifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ModernMenuCard("横", "歴代力士", "横綱大関・10段位", SumoColors.IndigoMid, Modifier.weight(1f).then(cardFill), onOpenRekidai)
-                    ModernMenuCard("屋", "相撲部屋", "部屋一覧・協会員", Color(0xFF2B6CB0), Modifier.weight(1f).then(cardFill), onOpenHeyaList)
+                    ModernMenuCard({ c, m -> RekidaiRikishiIconGlyph(c, m) }, "歴代力士", "横綱大関・10段位", SumoColors.IndigoMid, Modifier.weight(1f).then(cardFill), onOpenRekidai)
+                    ModernMenuCard({ c, m -> HeyaDojoIconGlyph(c, m) }, "相撲部屋", "部屋一覧・協会員", Color(0xFF2B6CB0), Modifier.weight(1f).then(cardFill), onOpenHeyaList)
                 }
                 Row(modifier = rowModifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ModernMenuCard("技", "決まり手", "公式図鑑・解説", Color(0xFF6B46C1), Modifier.weight(1f).then(cardFill), onOpenKimariteList)
-                    ModernMenuCard("庫", "収録データ", "件数・更新履歴", SumoColors.RefreshGreen, Modifier.weight(1f).then(cardFill), onOpenDataSync)
+                    ModernMenuCard({ c, m -> KimariteGunbaiIconGlyph(c, m) }, "決まり手", "公式図鑑・解説", Color(0xFF6B46C1), Modifier.weight(1f).then(cardFill), onOpenKimariteList)
+                    ModernMenuCard({ c, m -> ArchiveDbIconGlyph(c, m) }, "収録データ", "件数・更新履歴", SumoColors.RefreshGreen, Modifier.weight(1f).then(cardFill), onOpenDataSync)
                 }
             }
         }
@@ -1101,7 +1227,7 @@ private fun HomeSectionTitle(title: String, trailing: String? = null) {
 
 @Composable
 private fun ModernMenuCard(
-    badgeKanji: String,
+    icon: @Composable (Color, Modifier) -> Unit,
     title: String,
     subtitle: String,
     accent: Color,
@@ -1126,16 +1252,7 @@ private fun ModernMenuCard(
                 .background(accent.copy(alpha = 0.14f)),
             contentAlignment = Alignment.Center
         ) {
-            Text(
-                badgeKanji,
-                style = SumoTightTextStyle,
-                color = accent,
-                fontSize = if (compact) 17.sp else 18.sp,
-                lineHeight = if (compact) 17.sp else 18.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                softWrap = false
-            )
+            icon(accent, Modifier.size(if (compact) 20.dp else 22.dp))
         }
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(

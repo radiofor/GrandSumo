@@ -67,6 +67,9 @@ class SyncEngine(
         private const val SYNC_PREFS_NAME = "grandsumo_sync_prefs"
         private const val KEY_LAST_LIVE_CHECK_MS = "last_live_check_epoch_ms"
         private const val KEY_LAST_SYNC_COMPLETED_MS = "last_sync_completed_epoch_ms"
+        private const val KEY_LAST_CHECK_HAD_CHANGES = "last_check_had_changes"
+        private const val KEY_LAST_CHECK_STATUS_MSG = "last_check_status_msg"
+        private const val KEY_SYNC_HISTORY_JSON = "sync_update_history_v1"
         private const val KEY_LAST_GITHUB_CHECK_MS = "last_github_check_epoch_ms"
         private const val KEY_RESULTS_ETAG = "results_latest_etag"
         private const val KEY_RESULTS_LAST_MODIFIED = "results_latest_last_modified"
@@ -560,26 +563,43 @@ class SyncEngine(
             if (baseIdx >= 0) {
                 for (i in 0..baseIdx) {
                     val p = patches.getJSONObject(i)
-                    val pid = p.optString("patch_id", "")
+                    val pid = p.optString("patch_id", "").trim()
                     if (pid.isBlank()) continue
+                    val createdIso = p.optString("created_at", "").ifBlank { p.optString("generated_at", "") }.trim().ifBlank { nowIso }
                     val cv = ContentValues().apply {
                         put("key", "patch_applied:$pid")
                         put("value", p.optString("basho_id", ""))
-                        put("updated_at", nowIso)
+                        put("updated_at", createdIso)
                     }
                     d.insertWithOnConflict("scrape_meta", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
                 }
+            } else {
+                val derivedBid = baseDbPatchId.substringBefore("_").takeIf { BASHO_ID_REGEX.matches(it) }
+                    ?: mf.optString("latest_basho_id", "")
+                val baseTs = mf.optString("base_db_rebuilt_at", "")
+                    .ifBlank { mf.optString("updated_at", "") }
+                    .trim()
+                    .ifBlank { nowIso }
+                val baseCv = ContentValues().apply {
+                    put("key", "patch_applied:$baseDbPatchId")
+                    put("value", derivedBid)
+                    put("updated_at", baseTs)
+                }
+                d.insertWithOnConflict("scrape_meta", null, baseCv, SQLiteDatabase.CONFLICT_REPLACE)
             }
-            val baseCv = ContentValues().apply {
-                put("key", "patch_applied:$baseDbPatchId")
-                put("value", mf.optString("latest_basho_id", ""))
-                put("updated_at", nowIso)
-            }
-            d.insertWithOnConflict("scrape_meta", null, baseCv, SQLiteDatabase.CONFLICT_REPLACE)
             d.setTransactionSuccessful()
         } finally {
             d.endTransaction()
         }
+        val bakedIds = HashSet<String>()
+        if (baseIdx >= 0) {
+            for (i in 0..baseIdx) {
+                val pid = patches.getJSONObject(i).optString("patch_id", "").trim()
+                if (pid.isNotBlank()) bakedIds.add(pid)
+            }
+        }
+        bakedIds.add(baseDbPatchId)
+        ingestAppliedPatchesFromManifest(mf, bakedIds)
     }
 
     private fun swapDatabaseFileAndMarkComplete(
@@ -933,6 +953,8 @@ class SyncEngine(
                 applied.add(c.getString(0).removePrefix("patch_applied:"))
             }
         }
+        // Enrich local update history with manifest row_summary for already-applied patches (even when up-to-date)
+        ingestAppliedPatchesFromManifest(mf, applied)
 
         val pendingPatches = ArrayList<JSONObject>()
         for (i in 0 until patches.length()) {
@@ -1132,6 +1154,22 @@ class SyncEngine(
             swapDatabaseFileAndMarkComplete(tmpFile, sha256 = actualGzSha, schemaVersion = remoteSchemaVer)
             markBakedPatchesApplied(mf)
             clearResumablePart(partFile)
+            val remoteBid = mf.optString("latest_basho_id", "").trim().ifBlank { null }
+            recordSyncHistoryEntries(
+                listOf(
+                    SyncHistoryEntry(
+                        id = "base_db:${remoteBid ?: "latest"}_${System.currentTimeMillis()}",
+                        timestampMs = System.currentTimeMillis(),
+                        kind = "base_db",
+                        bashoId = remoteBid,
+                        title = "ベースデータベース更新",
+                        details = listOfNotNull(
+                            remoteBid?.let { "最新収録場所：${formatBashoLabelJp(it)}" },
+                            "全収録データを最新スナップショットへ更新"
+                        )
+                    )
+                )
+            )
         } finally {
             if (tmpFile.exists()) tmpFile.delete()
         }
@@ -1389,85 +1427,93 @@ class SyncEngine(
             d.endTransaction()
         }
 
-        // Download any missing or force-updated new_images concurrently (capped at 120 unique files, 4 parallel sockets)
-        // after DB transaction commits. Prioritize force=true (changed portraits) before missing fallbacks.
-        val unpackMarker = File(database.imagesDir, ".unpacked_v2")
-        if (!unpackMarker.exists()) return true
-        val newImages = patch.optJSONArray("new_images") ?: return true
-        val canonicalRootPrefix = database.imagesDir.canonicalPath.trimEnd(File.separatorChar) + File.separator
-        val seenCanonical = HashSet<String>(120)
-        val forcedDownloads = ArrayList<Pair<String, File>>()
-        val missingDownloads = ArrayList<Pair<String, File>>()
-        for (i in 0 until newImages.length()) {
-            val im = newImages.getJSONObject(i)
-            val lp = normalizeRelPath(im.optString("local_path", ""))
-            val url = im.optString("url", "")
-            val forceOverwrite = im.optBoolean("force", false)
-            if (lp.isBlank() || url.isBlank()) continue
-            val dest = File(database.imagesDir, lp)
-            val canonPath = dest.canonicalPath
-            if (!canonPath.startsWith(canonicalRootPrefix)) continue
-            if (!seenCanonical.add(canonPath)) continue
-            if (forceOverwrite) {
-                forcedDownloads.add(url to dest)
-            } else if (!dest.exists() || dest.length() == 0L) {
-                missingDownloads.add(url to dest)
-            }
-        }
-        val forcedCapped = forcedDownloads.take(1_500)
-        val missingCapped = missingDownloads.take((120 - forcedCapped.size).coerceAtLeast(0))
-        val toDownload = forcedCapped + missingCapped
-        if (toDownload.isEmpty()) return true
-        attemptedImagePathsOut?.let { out ->
-            for ((_, dest) in toDownload) {
-                runCatching { dest.canonicalPath }.getOrNull()?.let { out.add(it) }
-            }
-        }
+        // Download any missing or force-updated new_images concurrently (capped at 120 unique files, 6 parallel sockets)
+        // after DB transaction commits. Entire post-commit section is guarded so DB cache invalidation and
+        // patch history logging are guaranteed even if image path inspection or downloads throw/cancel.
         val downloaded = AtomicInteger(0)
-        val completed = AtomicInteger(0)
-        val consecutiveFailures = AtomicInteger(0)
-        val totalImg = toDownload.size
-        val sem = Semaphore(6)
-        onProgress(SyncProgress(true, "画像取得 (0/$totalImg)", fraction = 0f))
         try {
-            coroutineScope {
-                val jobs = toDownload.map { (url, dest) ->
-                    async(Dispatchers.IO) {
-                        sem.withPermit {
-                            if (consecutiveFailures.get() >= 8) return@withPermit
-                            val ok = suspendCancellableCatching {
-                                downloadImageWithMirrors(url, dest, readTimeoutMs = 12_000)
-                            }.isSuccess
-                            if (ok) {
-                                consecutiveFailures.set(0)
-                                downloaded.incrementAndGet()
-                            } else {
-                                consecutiveFailures.incrementAndGet()
+            val unpackMarker = File(database.imagesDir, ".unpacked_v2")
+            val newImages = if (unpackMarker.exists()) patch.optJSONArray("new_images") else null
+            if (newImages != null && newImages.length() > 0) {
+                val canonicalRootPrefix = runCatching {
+                    database.imagesDir.canonicalPath.trimEnd(File.separatorChar) + File.separator
+                }.getOrNull()
+                if (canonicalRootPrefix != null) {
+                    val seenCanonical = HashSet<String>(120)
+                    val forcedDownloads = ArrayList<Pair<String, File>>()
+                    val missingDownloads = ArrayList<Pair<String, File>>()
+                    for (i in 0 until newImages.length()) {
+                        val im = newImages.optJSONObject(i) ?: continue
+                        val lp = normalizeRelPath(im.optString("local_path", ""))
+                        val url = im.optString("url", "")
+                        val forceOverwrite = im.optBoolean("force", false)
+                        if (lp.isBlank() || url.isBlank()) continue
+                        val dest = File(database.imagesDir, lp)
+                        val canonPath = runCatching { dest.canonicalPath }.getOrNull() ?: continue
+                        if (!canonPath.startsWith(canonicalRootPrefix)) continue
+                        if (!seenCanonical.add(canonPath)) continue
+                        if (forceOverwrite) {
+                            forcedDownloads.add(url to dest)
+                        } else if (!dest.exists() || dest.length() == 0L) {
+                            missingDownloads.add(url to dest)
+                        }
+                    }
+                    val forcedCapped = forcedDownloads.take(1_500)
+                    val missingCapped = missingDownloads.take((120 - forcedCapped.size).coerceAtLeast(0))
+                    val toDownload = forcedCapped + missingCapped
+                    if (toDownload.isNotEmpty()) {
+                        attemptedImagePathsOut?.let { out ->
+                            for ((_, dest) in toDownload) {
+                                runCatching { dest.canonicalPath }.getOrNull()?.let { out.add(it) }
                             }
-                            val doneNow = completed.incrementAndGet()
-                            if (doneNow == totalImg || doneNow % 3 == 0) {
-                                onProgress(
-                                    SyncProgress(
-                                        true,
-                                        "画像取得 ($doneNow/$totalImg)",
-                                        fraction = (doneNow.toFloat() / totalImg.toFloat()).coerceIn(0.02f, 0.99f)
-                                    )
-                                )
+                        }
+                        val completed = AtomicInteger(0)
+                        val consecutiveFailures = AtomicInteger(0)
+                        val totalImg = toDownload.size
+                        val sem = Semaphore(6)
+                        onProgress(SyncProgress(true, "画像取得 (0/$totalImg)", fraction = 0f))
+                        coroutineScope {
+                            val jobs = toDownload.map { (url, dest) ->
+                                async(Dispatchers.IO) {
+                                    sem.withPermit {
+                                        if (consecutiveFailures.get() >= 8) return@withPermit
+                                        val ok = suspendCancellableCatching {
+                                            downloadImageWithMirrors(url, dest, readTimeoutMs = 12_000)
+                                        }.isSuccess
+                                        if (ok) {
+                                            consecutiveFailures.set(0)
+                                            downloaded.incrementAndGet()
+                                        } else {
+                                            consecutiveFailures.incrementAndGet()
+                                        }
+                                        val doneNow = completed.incrementAndGet()
+                                        if (doneNow == totalImg || doneNow % 3 == 0) {
+                                            onProgress(
+                                                SyncProgress(
+                                                    true,
+                                                    "画像取得 ($doneNow/$totalImg)",
+                                                    fraction = (doneNow.toFloat() / totalImg.toFloat()).coerceIn(0.02f, 0.99f)
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
                             }
+                            for (j in jobs) j.await()
                         }
                     }
                 }
-                for (j in jobs) j.await()
             }
-        } catch (ce: CancellationException) {
-            // DB patch is already committed; invalidate caches before propagating cancellation
+        } catch (t: Throwable) {
+            // DB patch is already committed; invalidate caches before propagating any failure or cancellation
             database.invalidateCaches(preserveImageInventory = true)
-            throw ce
+            throw t
         } finally {
             if (downloaded.get() > 0) {
                 database.refreshImageInventory(force = true)
                 com.grandsumo.app.ui.theme.clearLocalBitmapCache()
             }
+            recordPatchAppliedHistory(patch, downloaded.get())
         }
         return true
     }
@@ -1821,10 +1867,242 @@ class SyncEngine(
     fun getLastSyncCompletedEpochMs(): Long =
         syncPrefs.getLong(KEY_LAST_SYNC_COMPLETED_MS, 0L)
 
-    private fun recordSyncCompletedNow(): Long {
+    fun getLastCheckSummary(): LastSyncCheckSummary = synchronized(syncPrefs) {
+        LastSyncCheckSummary(
+            checkedAtMs = syncPrefs.getLong(KEY_LAST_SYNC_COMPLETED_MS, 0L),
+            hadChanges = syncPrefs.getBoolean(KEY_LAST_CHECK_HAD_CHANGES, false),
+            statusMessage = syncPrefs.getString(KEY_LAST_CHECK_STATUS_MSG, "").orEmpty()
+        )
+    }
+
+    fun getSyncHistory(): List<SyncHistoryEntry> {
+        val raw = syncPrefs.getString(KEY_SYNC_HISTORY_JSON, null)?.takeIf { it.isNotBlank() } ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            val out = ArrayList<SyncHistoryEntry>(arr.length())
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.optString("id", "").trim()
+                if (id.isBlank()) continue
+                val detailsArr = o.optJSONArray("details")
+                val details = ArrayList<String>(detailsArr?.length() ?: 0)
+                if (detailsArr != null) {
+                    for (j in 0 until detailsArr.length()) {
+                        detailsArr.optString(j, "").trim().takeIf { it.isNotBlank() }?.let { details.add(it) }
+                    }
+                }
+                out.add(
+                    SyncHistoryEntry(
+                        id = id,
+                        timestampMs = o.optLong("ts", 0L),
+                        kind = o.optString("kind", "patch"),
+                        bashoId = o.optString("bashoId", "").trim().ifBlank { null },
+                        title = o.optString("title", "データ更新"),
+                        details = details
+                    )
+                )
+            }
+            out.sortedByDescending { it.timestampMs }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun recordSyncCompletedNow(
+        hadChanges: Boolean = false,
+        statusMessage: String = ""
+    ): Long = synchronized(syncPrefs) {
         val now = System.currentTimeMillis()
-        syncPrefs.edit().putLong(KEY_LAST_SYNC_COMPLETED_MS, now).apply()
-        return now
+        syncPrefs.edit()
+            .putLong(KEY_LAST_SYNC_COMPLETED_MS, now)
+            .putBoolean(KEY_LAST_CHECK_HAD_CHANGES, hadChanges)
+            .putString(KEY_LAST_CHECK_STATUS_MSG, statusMessage)
+            .apply()
+        now
+    }
+
+    private fun formatBashoLabelJp(bashoId: String): String {
+        if (bashoId.length != 6) return bashoId
+        val yr = bashoId.substring(0, 4).toIntOrNull() ?: return bashoId
+        val mo = bashoId.substring(4, 6).toIntOrNull() ?: return bashoId
+        return "${yr}年${mo}月"
+    }
+
+    private fun formatCountJp(n: Int): String = String.format(Locale.US, "%,d", n)
+
+    private fun summarizePatchDetails(
+        rowCounts: Map<String, Int>,
+        newImagesCount: Int = 0,
+        customSummary: String? = null
+    ): List<String> {
+        val out = ArrayList<String>(6)
+        val banzuke = rowCounts["banzuke"] ?: 0
+        val torikumi = rowCounts["torikumi"] ?: 0
+        val rikishi = rowCounts["rikishi"] ?: 0
+        val meas = rowCounts["rikishi_measurements"] ?: 0
+        val yusho = rowCounts["all_time_yusho"] ?: 0
+        val sansho = rowCounts["all_time_sansho"] ?: 0
+        val awards = rowCounts["basho_awards"] ?: 0
+        val kaimei = maxOf(rowCounts["basho_kaimei"] ?: 0, rowCounts["rikishi_shikona_history"] ?: 0)
+        val shindeshi = rowCounts["basho_shindeshi"] ?: 0
+        val intai = rowCounts["basho_intai"] ?: 0
+        val heyaStaff = rowCounts["heya_staff"] ?: 0
+        val heya = rowCounts["heya"] ?: 0
+        val rekidai = rowCounts["rekidai_yokozuna_ozeki"] ?: 0
+        val kimarite = rowCounts["kimarite"] ?: 0
+        val imgs = maxOf(newImagesCount, rowCounts["new_images"] ?: 0)
+
+        if (banzuke > 0) out.add("番付 ${formatCountJp(banzuke)}件")
+        if (torikumi > 0) out.add("取組 ${formatCountJp(torikumi)}番")
+        if (rikishi > 0) out.add("力士情報 ${formatCountJp(rikishi)}名")
+        if (meas > 0) out.add("体格計測 ${formatCountJp(meas)}件")
+        if (yusho > 0 && sansho > 0) {
+            out.add("優勝 ${formatCountJp(yusho)}件・三賞 ${formatCountJp(sansho)}件")
+        } else if (yusho > 0) {
+            out.add("各段優勝 ${formatCountJp(yusho)}件")
+        } else if (sansho > 0) {
+            out.add("三賞 ${formatCountJp(sansho)}件")
+        } else if (awards > 0) {
+            out.add("各賞 ${formatCountJp(awards)}件")
+        }
+        if (kaimei > 0) out.add("改名 ${formatCountJp(kaimei)}件")
+        if (shindeshi > 0) out.add("新弟子 ${formatCountJp(shindeshi)}名")
+        if (intai > 0) out.add("引退 ${formatCountJp(intai)}名")
+        if (heyaStaff > 0) {
+            out.add("部屋・協会員 ${formatCountJp(heyaStaff)}名")
+        } else if (heya > 0) {
+            out.add("相撲部屋 ${formatCountJp(heya)}部屋")
+        }
+        if (rekidai > 0) out.add("横綱・大関図鑑 ${formatCountJp(rekidai)}名")
+        if (kimarite > 0) out.add("決まり手 ${formatCountJp(kimarite)}種")
+        if (imgs > 0) out.add("画像 ${formatCountJp(imgs)}枚")
+
+        val note = customSummary?.trim().orEmpty()
+        if (note.isNotBlank()) {
+            val localizedNote = when {
+                note.contains("consecutive-bout", ignoreCase = true) && note.contains("shikona", ignoreCase = true) ->
+                    "連続出場記録・四股名表記を補完"
+                note.any { it.code > 0x2E80 } -> note
+                else -> null
+            }
+            if (localizedNote != null) out.add(localizedNote)
+        }
+        if (out.isEmpty()) out.add("データベース内容を更新")
+        return out
+    }
+
+    private fun recordSyncHistoryEntries(newEntries: List<SyncHistoryEntry>) {
+        if (newEntries.isEmpty()) return
+        synchronized(syncPrefs) {
+            val merged = LinkedHashMap<String, SyncHistoryEntry>(32)
+            for (e in getSyncHistory()) {
+                merged[e.id] = e
+            }
+            for (e in newEntries) {
+                val existing = merged[e.id]
+                // Prefer newer or richer details when deduplicating by id
+                if (existing == null ||
+                    (e.details.size > existing.details.size && existing.details.firstOrNull()?.startsWith("増分パッチ適用済") == true) ||
+                    (e.timestampMs > 0L && existing.timestampMs == 0L)
+                ) {
+                    merged[e.id] = e
+                } else if (e.details.isNotEmpty() && existing.details != e.details && existing.details.all { it.startsWith("増分パッチ") }) {
+                    merged[e.id] = e
+                }
+            }
+            val sorted = merged.values
+                .sortedByDescending { it.timestampMs }
+                .take(20)
+            val arr = JSONArray()
+            for (e in sorted) {
+                arr.put(
+                    JSONObject().apply {
+                        put("id", e.id)
+                        put("ts", e.timestampMs)
+                        put("kind", e.kind)
+                        if (!e.bashoId.isNullOrBlank()) put("bashoId", e.bashoId)
+                        put("title", e.title)
+                        put("details", JSONArray(e.details))
+                    }
+                )
+            }
+            syncPrefs.edit().putString(KEY_SYNC_HISTORY_JSON, arr.toString()).apply()
+        }
+    }
+
+    private fun recordPatchAppliedHistory(patch: JSONObject, downloadedImagesCount: Int) {
+        val patchId = patch.optString("patch_id", "").trim()
+        if (patchId.isBlank()) return
+        val bashoId = patch.optString("basho_id", "").trim().ifBlank { null }
+        val tablesObj = patch.optJSONObject("tables") ?: JSONObject()
+        val counts = LinkedHashMap<String, Int>()
+        val keys = tablesObj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val n = tablesObj.optJSONArray(k)?.length() ?: 0
+            if (n > 0) counts[k] = n
+        }
+        val details = summarizePatchDetails(
+            rowCounts = counts,
+            newImagesCount = downloadedImagesCount,
+            customSummary = patch.optString("summary", "").ifBlank { null }
+        )
+        val title = if (bashoId != null) "${formatBashoLabelJp(bashoId)} クラウド更新" else "クラウド更新"
+        recordSyncHistoryEntries(
+            listOf(
+                SyncHistoryEntry(
+                    id = "patch:$patchId",
+                    timestampMs = System.currentTimeMillis(),
+                    kind = "patch",
+                    bashoId = bashoId,
+                    title = title,
+                    details = details
+                )
+            )
+        )
+    }
+
+    private fun ingestAppliedPatchesFromManifest(mf: JSONObject, appliedPatchIds: Set<String>) {
+        if (appliedPatchIds.isEmpty()) return
+        val patches = mf.optJSONArray("patches") ?: return
+        val entries = ArrayList<SyncHistoryEntry>(patches.length())
+        for (i in 0 until patches.length()) {
+            val p = patches.optJSONObject(i) ?: continue
+            val pid = p.optString("patch_id", "").trim()
+            if (pid.isBlank() || pid !in appliedPatchIds) continue
+            val bashoId = p.optString("basho_id", "").trim().ifBlank { null }
+            val createdIso = p.optString("created_at", "").ifBlank { p.optString("generated_at", "") }.trim()
+            val ts = createdIso.takeIf { it.isNotBlank() }
+                ?.let { runCatching { java.time.OffsetDateTime.parse(it).toInstant().toEpochMilli() }.getOrNull() }
+                ?: 0L
+            val summaryObj = p.optJSONObject("row_summary") ?: p.optJSONObject("row_counts")
+            val counts = LinkedHashMap<String, Int>()
+            if (summaryObj != null) {
+                val keys = summaryObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = summaryObj.optInt(k, 0)
+                    if (v > 0) counts[k] = v
+                }
+            }
+            val details = summarizePatchDetails(
+                rowCounts = counts,
+                newImagesCount = counts["new_images"] ?: 0,
+                customSummary = p.optString("summary", "").ifBlank { null }
+            )
+            val title = if (bashoId != null) "${formatBashoLabelJp(bashoId)} クラウド更新" else "クラウド更新"
+            entries.add(
+                SyncHistoryEntry(
+                    id = "patch:$pid",
+                    timestampMs = ts,
+                    kind = "patch",
+                    bashoId = bashoId,
+                    title = title,
+                    details = details
+                )
+            )
+        }
+        if (entries.isNotEmpty()) {
+            recordSyncHistoryEntries(entries)
+        }
     }
 
     private inline fun <T> suspendCancellableCatching(block: () -> T): Result<T> = try {
@@ -2000,8 +2278,25 @@ class SyncEngine(
                     if (patchApplied == 0 && healedImages == 0 && patchFailure != null) {
                         throw patchFailure!!
                     }
-                    recordSyncCompletedNow()
+                    if (healedImages > 0) {
+                        recordSyncHistoryEntries(
+                            listOf(
+                                SyncHistoryEntry(
+                                    id = "images:${System.currentTimeMillis()}",
+                                    timestampMs = System.currentTimeMillis(),
+                                    kind = "images",
+                                    title = "収録画像の補完",
+                                    details = listOf("未取得画像 ${formatCountJp(healedImages)}枚をダウンロード")
+                                )
+                            )
+                        )
+                    }
+                    val changedNow = patchApplied > 0 || healedImages > 0
                     val msg = listOfNotNull(patchNote, healedNote).joinToString(" ／ ").ifBlank { "最新状態です" }
+                    recordSyncCompletedNow(
+                        hadChanges = changedNow,
+                        statusMessage = if (changedNow) msg else "新規更新なし（最新状態です）"
+                    )
                     return@suspendCancellableCatching LiveRefreshResult(
                         bashoId = localBid,
                         dayParam = localDay,
@@ -2059,11 +2354,37 @@ class SyncEngine(
                 }
                 if (liveAttempt.isFailure) {
                     if (patchApplied > 0 || healedImages > 0 || jsaBanzukeUpdatedId != null) {
-                        recordSyncCompletedNow()
+                        val nowMs = System.currentTimeMillis()
+                        val hist = ArrayList<SyncHistoryEntry>(2)
+                        if (jsaBanzukeUpdatedId != null) {
+                            hist.add(
+                                SyncHistoryEntry(
+                                    id = "banzuke:${jsaBanzukeUpdatedId}_$nowMs",
+                                    timestampMs = nowMs,
+                                    kind = "banzuke",
+                                    bashoId = jsaBanzukeUpdatedId,
+                                    title = "${formatBashoLabelJp(jsaBanzukeUpdatedId!!)} 新番付反映",
+                                    details = listOfNotNull(jsaBanzukeNote)
+                                )
+                            )
+                        }
+                        if (healedImages > 0) {
+                            hist.add(
+                                SyncHistoryEntry(
+                                    id = "images:$nowMs",
+                                    timestampMs = nowMs,
+                                    kind = "images",
+                                    title = "収録画像の補完",
+                                    details = listOf("未取得画像 ${formatCountJp(healedImages)}枚をダウンロード")
+                                )
+                            )
+                        }
+                        recordSyncHistoryEntries(hist)
                         val (localBid, localDay) = getLocalLatestBashoAndDay(database.open())
                         val msg = listOfNotNull(jsaBanzukeNote, patchNote, healedNote)
                             .joinToString(" ／ ")
                             .ifBlank { "最新データを適用しました" }
+                        recordSyncCompletedNow(hadChanges = true, statusMessage = msg)
                         return@suspendCancellableCatching LiveRefreshResult(
                             bashoId = jsaBanzukeUpdatedId ?: localBid,
                             dayParam = if (jsaBanzukeUpdatedId != null) 0 else localDay,
@@ -2083,10 +2404,77 @@ class SyncEngine(
 
                 val liveRes = liveAttempt.getOrThrow()
                 // After Senshuraku (day 15 decided), check JSA official first then SumoDB fallback for Yusho & Sansho
-                val awardsNote = suspendCancellableCatching {
+                val awardsPair = suspendCancellableCatching {
                     checkAndSyncChampionsAndSanshoLocked(database.open(), onProgress)
                 }.getOrNull()
-                recordSyncCompletedNow()
+                val awardsBashoId = awardsPair?.first
+                val awardsNote = awardsPair?.second
+                val nowMs = System.currentTimeMillis()
+                val newHist = ArrayList<SyncHistoryEntry>(4)
+                if (jsaBanzukeUpdatedId != null) {
+                    newHist.add(
+                        SyncHistoryEntry(
+                            id = "banzuke:${jsaBanzukeUpdatedId}_$nowMs",
+                            timestampMs = nowMs,
+                            kind = "banzuke",
+                            bashoId = jsaBanzukeUpdatedId,
+                            title = "${formatBashoLabelJp(jsaBanzukeUpdatedId!!)} 新番付反映",
+                            details = listOfNotNull(jsaBanzukeNote)
+                        )
+                    )
+                }
+                if (liveRes.liveChanged) {
+                    val dayText = when {
+                        liveRes.dayParam == 16 -> "優勝決定戦"
+                        liveRes.dayParam == 15 -> "千秋楽"
+                        liveRes.dayParam in 1..14 -> "${liveRes.dayParam}日目"
+                        else -> ""
+                    }
+                    val title = listOf(formatBashoLabelJp(liveRes.bashoId), dayText, "取組速報")
+                        .filter { it.isNotBlank() }.joinToString(" ")
+                    val det = buildList {
+                        if (liveRes.upsertedCount > 0) add("取組 ${formatCountJp(liveRes.upsertedCount)}番を更新")
+                        if (liveRes.insertedNewBasho) add("新規場所レコードを作成")
+                        if (liveRes.rikishiInserted) add("新規力士プロフィールを追加")
+                        if (isEmpty() && liveRes.message.isNotBlank()) add(liveRes.message)
+                    }
+                    newHist.add(
+                        SyncHistoryEntry(
+                            id = "live:${liveRes.bashoId}_d${liveRes.dayParam}_$nowMs",
+                            timestampMs = nowMs,
+                            kind = "live",
+                            bashoId = liveRes.bashoId.ifBlank { null },
+                            title = title,
+                            details = det
+                        )
+                    )
+                }
+                if (awardsNote != null) {
+                    val awBid = awardsBashoId?.takeIf { it.isNotBlank() } ?: liveRes.bashoId.ifBlank { null }
+                    val awTitle = if (awBid != null) "${formatBashoLabelJp(awBid)} 優勝・三賞更新" else "優勝・三賞更新"
+                    newHist.add(
+                        SyncHistoryEntry(
+                            id = "awards:${awBid ?: "latest"}_$nowMs",
+                            timestampMs = nowMs,
+                            kind = "awards",
+                            bashoId = awBid,
+                            title = awTitle,
+                            details = listOf(awardsNote)
+                        )
+                    )
+                }
+                if (healedImages > 0) {
+                    newHist.add(
+                        SyncHistoryEntry(
+                            id = "images:$nowMs",
+                            timestampMs = nowMs,
+                            kind = "images",
+                            title = "収録画像の補完",
+                            details = listOf("未取得画像 ${formatCountJp(healedImages)}枚をダウンロード")
+                        )
+                    )
+                }
+                recordSyncHistoryEntries(newHist)
                 // Cache invalidation is performed once atomically by GrandSumoApp.notifyDataUpdated()
                 // right before bumping dataRevision, avoiding triple redundant wipes of search/image caches.
                 val combined = buildList {
@@ -2096,7 +2484,7 @@ class SyncEngine(
                     if (healedNote != null) add(healedNote)
                     if (liveRes.liveChanged || isEmpty()) add(liveRes.message)
                 }.joinToString(" ／ ")
-                liveRes.copy(
+                val finalResult = liveRes.copy(
                     message = combined,
                     patchAppliedCount = patchApplied,
                     liveChanged = liveRes.liveChanged || awardsNote != null,
@@ -2106,6 +2494,15 @@ class SyncEngine(
                     healedImagesCount = healedImages,
                     cloudWarning = cloudWarn
                 )
+                recordSyncCompletedNow(
+                    hadChanges = finalResult.changed,
+                    statusMessage = when {
+                        finalResult.changed -> combined
+                        cloudWarn != null -> cloudWarn
+                        else -> "新規更新なし（最新状態です）"
+                    }
+                )
+                finalResult
             }
         }
     }
@@ -4196,7 +4593,7 @@ class SyncEngine(
     private suspend fun checkAndSyncChampionsAndSanshoLocked(
         d: SQLiteDatabase,
         onProgress: (SyncProgress) -> Unit
-    ): String? {
+    ): Pair<String, String>? {
         val finishedBashoId = d.rawQuery(
             """
             SELECT MAX(basho_id) FROM torikumi
@@ -4547,7 +4944,7 @@ class SyncEngine(
             d.endTransaction()
         }
 
-        return "${eraLabel}の優勝・三賞を更新しました"
+        return finishedBashoId to "${eraLabel}の優勝・三賞を更新しました"
     }
 
     private fun postFormText(

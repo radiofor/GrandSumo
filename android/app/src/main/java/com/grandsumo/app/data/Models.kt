@@ -180,6 +180,18 @@ data class SearchRikishiPage(
 )
 
 @Immutable
+data class RankedRecordItem(
+    val rank: Int,
+    val entry: RikishiRankTierEntry
+)
+
+@Immutable
+data class RecordsLeaderboardPage(
+    val items: List<RankedRecordItem>,
+    val totalCount: Int
+)
+
+@Immutable
 data class RikishiProfile(
     val id: Int,
     val nskId: Int?,
@@ -559,17 +571,54 @@ data class HomeBashoDigest(
 )
 
 @Immutable
+data class SyncHistoryEntry(
+    val id: String,
+    val timestampMs: Long,
+    val kind: String, // "patch" | "live" | "banzuke" | "awards" | "images" | "base_db"
+    val bashoId: String? = null,
+    val title: String,
+    val details: List<String> = emptyList()
+)
+
+@Immutable
+data class LastSyncCheckSummary(
+    val checkedAtMs: Long = 0L,
+    val hadChanges: Boolean = false,
+    val statusMessage: String = ""
+)
+
+@Immutable
 data class DbOverviewStats(
     val dbSizeMb: Double,
+    val imagesSizeMb: Double = 0.0,
     val imageFileCount: Int,
+    val earliestBashoId: String? = null,
     val latestBashoId: String?,
+    val earliestTorikumiBashoId: String? = null,
+    val latestTorikumiBashoId: String? = null,
+    val latestTorikumiDay: Int = 0,
     val totalBasho: Int,
     val totalRikishi: Int,
+    val activeRikishiCount: Int = 0,
+    val photoRikishiCount: Int = 0,
+    val tegataCount: Int = 0,
     val totalBanzuke: Int,
     val totalTorikumi: Int,
+    val totalHeya: Int = 0,
+    val totalHeyaStaff: Int = 0,
+    val totalYusho: Int = 0,
+    val totalSansho: Int = 0,
+    val totalKimarite: Int = 0,
+    val totalYokozuna: Int = 0,
+    val totalOzeki: Int = 0,
+    val totalMeasurements: Int = 0,
+    val totalShikonaHistory: Int = 0,
+    val appliedPatchCount: Int = 0,
     val lastPatchId: String?,
     val lastPatchUpdatedAt: String? = null,
-    val lastLiveSyncAt: String?
+    val lastLiveSyncAt: String?,
+    val dbBuiltAt: String? = null,
+    val fallbackHistory: List<SyncHistoryEntry> = emptyList()
 )
 
 @Immutable
