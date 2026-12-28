@@ -1048,8 +1048,8 @@ fun <T> SegmentedTabGrid(
                         columnsPerRow >= 5 && label.length >= 5 -> 10.5.sp
                         else -> 11.5.sp
                     }
-                    val fontSp = if ((columnsPerRow >= 5 || (columnsPerRow == 4 && label.length >= 5)) && fontScale > 1.15f) {
-                        (baseFontSp.value * (1.12f / fontScale).coerceIn(0.80f, 0.94f)).sp
+                    val fontSp = if ((columnsPerRow >= 5 || (columnsPerRow == 4 && label.length >= 5)) && fontScale > 1.08f) {
+                        (baseFontSp.value * (1.06f / fontScale).coerceIn(0.80f, 0.94f)).sp
                     } else {
                         baseFontSp
                     }
@@ -1115,13 +1115,15 @@ fun InfoKeyValueRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
+        val scaledKeyWidth = (keyWidth.value * fontScale.coerceIn(1f, 1.24f)).dp
         Text(
             text = key,
             color = SumoColors.MutedText,
             fontSize = 12.sp,
             lineHeight = 18.sp,
             fontWeight = FontWeight.Medium,
-            modifier = Modifier.width(keyWidth)
+            modifier = Modifier.width(scaledKeyWidth)
         )
         Column(modifier = Modifier.weight(1f)) {
             Text(
@@ -1895,6 +1897,22 @@ fun formatRecordLineNoSplit(raw: String?): String? {
                 append('、')
             }
         }
+    }
+}
+
+private val RANK_TRAILING_PAREN_REGEX = Regex("""[（(][^）)]+[）)]\s*$""")
+
+/**
+ * Strips parenthesized promotion dates (e.g. "横綱（令和7年5月）" -> "横綱") and normalizes
+ * "張出横綱" -> "横綱" for compact badges/chips where promotion dates cause wrapping or double-parens.
+ */
+fun normalizeCompactRankName(raw: String?): String? {
+    val s = raw?.trim()?.ifBlank { null } ?: return null
+    val cleaned = s.replace(RANK_TRAILING_PAREN_REGEX, "").trim()
+    return when {
+        cleaned.isBlank() -> null
+        cleaned == "張出横綱" -> "横綱"
+        else -> cleaned
     }
 }
 

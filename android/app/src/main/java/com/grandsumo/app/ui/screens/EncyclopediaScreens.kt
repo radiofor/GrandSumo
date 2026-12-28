@@ -157,7 +157,11 @@ fun KimariteListScreen(
             .fillMaxSize()
             .background(SumoColors.Page)
     ) {
-        SumoTopBar(title = "決まり手図鑑", onBack = onBack)
+        SumoTopBar(
+            title = "決まり手図鑑",
+            subtitle = if (all.isNotEmpty()) "公式全${all.size}種" else null,
+            onBack = onBack
+        )
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
             Column(modifier = Modifier.widthIn(max = 1160.dp).fillMaxSize()) {
@@ -289,7 +293,7 @@ fun KimariteListScreen(
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.Top
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     FlowRow(
                                         modifier = Modifier.weight(1f).padding(end = 6.dp),
@@ -325,27 +329,31 @@ fun KimariteListScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(4.dp))
-                                            .background(Color(0xFFEEF2F8))
-                                            .padding(horizontal = 5.dp, vertical = 2.5.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            k.categoryJp,
-                                            style = SumoTightTextStyle,
-                                            fontSize = 10.5.sp,
-                                            lineHeight = 12.5.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            color = SumoColors.Indigo,
-                                            maxLines = 1,
-                                            softWrap = false
-                                        )
+                                    if (activeCat == -1) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(4.dp))
+                                                .background(Color(0xFFEEF2F8))
+                                                .padding(horizontal = 5.dp, vertical = 2.5.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                k.categoryJp.replace("（反則）", ""),
+                                                style = SumoTightTextStyle,
+                                                fontSize = 10.5.sp,
+                                                lineHeight = 12.5.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = SumoColors.Indigo,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
                                     }
                                     val rateText = when {
+                                        (activeSort == 2 || (k.officialRatioPct ?: 1.0) <= 0.0) && k.officialCount != null && k.officialRatioPct != null ->
+                                            "公式 ${String.format(Locale.US, "%,d", k.officialCount)}回（${k.officialRatioPct}%）"
                                         k.officialRatioPct != null -> "出現率 ${k.officialRatioPct}%"
-                                        k.officialCount != null -> "公式 ${k.officialCount}回"
+                                        k.officialCount != null -> "公式 ${String.format(Locale.US, "%,d", k.officialCount)}回"
                                         else -> null
                                     }
                                     if (rateText != null) {
@@ -703,7 +711,7 @@ fun KimariteDetailScreen(
                                 lineHeight = 15.sp,
                                 color = if (rw.bashoId != null && rw.day != null) SumoColors.Link else SumoColors.MutedText,
                                 modifier = Modifier
-                                    .width(126.dp)
+                                    .weight(0.45f)
                                     .let { m ->
                                         if (rw.bashoId != null && rw.day != null) m.clickable { onOpenTorikumi(rw.bashoId, rw.day, inferredDiv) } else m
                                     }
@@ -716,7 +724,7 @@ fun KimariteDetailScreen(
                                 fontWeight = FontWeight.Bold,
                                 color = if (rw.rikishiId != null) SumoColors.Link else SumoColors.Heading,
                                 modifier = Modifier
-                                    .weight(1f)
+                                    .weight(0.55f)
                                     .let { m -> if (rw.rikishiId != null) m.clickable { onOpenRikishi(rw.rikishiId) } else m }
                             )
                         }
@@ -899,6 +907,9 @@ fun RekidaiScreen(
     var yokozunaCount by remember {
         mutableIntStateOf(db.peekRekidaiList("yokozuna")?.size ?: 0)
     }
+    var ozekiCount by remember {
+        mutableIntStateOf(db.peekRekidaiList("ozeki")?.size ?: 0)
+    }
     var selected by remember { mutableStateOf<RekidaiItem?>(null) }
     var fullscreenPhoto by remember { mutableStateOf<Pair<String, String>?>(null) }
 
@@ -932,13 +943,13 @@ fun RekidaiScreen(
         officialByRole = officialByRole + (roleType to loaded)
         activeOfficialRole = roleType
         if (roleType == "yokozuna") yokozunaCount = loaded.size
+        else if (roleType == "ozeki") ozekiCount = loaded.size
     }
     // Quietly pre-warm 歴代大関 + lower-division tiers 7..10 in background as soon as RekidaiScreen opens
     // (Tiers 1..6 横綱..十両 are already served in <1ms from in-memory RikishiSearchIndex!)
     LaunchedEffect(dataRevision) {
-        if (db.peekRekidaiList("ozeki") == null) {
-            runCatching { db.getRekidaiList("ozeki") }
-        }
+        val oz = db.peekRekidaiList("ozeki") ?: runCatching { db.getRekidaiList("ozeki") }.getOrNull()
+        if (oz != null) ozekiCount = oz.size
         if (db.peekRikishiByHighestRankTier(7) == null) {
             runCatching { db.getRikishiByHighestRankTier(7) }
         }
@@ -1001,8 +1012,9 @@ fun RekidaiScreen(
         if (activeMainMode == 0) {
             Column(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
             val yokoLabel = if (yokozunaCount > 0) "歴代横綱（${yokozunaCount}代）" else "歴代横綱"
+            val ozekiLabel = if (ozekiCount > 0) "歴代大関（${ozekiCount}名）" else "歴代大関（昭和以降）"
             SegmentedTabGrid(
-                items = listOf("yokozuna" to yokoLabel, "ozeki" to "歴代大関（昭和以降）"),
+                items = listOf("yokozuna" to yokoLabel, "ozeki" to ozekiLabel),
                 selected = roleType,
                 columnsPerRow = 2,
                 useGoldActive = true,
@@ -1114,7 +1126,7 @@ fun RekidaiScreen(
                                             fontSize = 15.sp,
                                             lineHeight = 17.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = SumoColors.Link,
+                                            color = SumoColors.Heading,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f, fill = false)
@@ -1150,38 +1162,40 @@ fun RekidaiScreen(
                                     extra = null,
                                     withHeyaSuffix = false
                                 )
-                                // Row 3: Dedicated Tenure line
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(3.dp))
-                                            .background(SumoColors.ChipBg)
-                                            .padding(horizontal = 4.dp, vertical = 1.5.dp),
-                                        contentAlignment = Alignment.Center
+                                // Row 3: Dedicated Tenure line (omit if unavailable)
+                                if (!compactTenure.isNullOrBlank()) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(3.dp))
+                                                .background(SumoColors.ChipBg)
+                                                .padding(horizontal = 4.dp, vertical = 1.5.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = "在位",
+                                                style = SumoTightTextStyle,
+                                                fontSize = 10.sp,
+                                                lineHeight = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = SumoColors.MutedText,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
                                         Text(
-                                            text = "在位",
+                                            text = compactTenure,
                                             style = SumoTightTextStyle,
-                                            fontSize = 10.sp,
-                                            lineHeight = 12.sp,
-                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 11.sp,
                                             color = SumoColors.MutedText,
-                                            maxLines = 1,
-                                            softWrap = false
+                                            lineHeight = 14.sp,
+                                            maxLines = 3,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
-                                    Text(
-                                        text = compactTenure ?: "—",
-                                        style = SumoTightTextStyle,
-                                        fontSize = 11.sp,
-                                        color = SumoColors.MutedText,
-                                        lineHeight = 14.sp,
-                                        maxLines = 3,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
                                 }
                             }
                         }
@@ -1262,12 +1276,14 @@ fun RekidaiScreen(
                                 val stat = buildString {
                                     r.makuuchiWins?.let { if (it > 0) append("幕内${it}勝") }
                                     if (isEmpty()) r.careerWins?.let { if (it > 0) append("通算${it}勝") }
-                                    if (isEmpty()) entry.bestRankLabel?.let { append(it) }
-                                }
+                                }.ifBlank { null }
                                 RikishiSummaryRow(
                                     db = db,
                                     r = r,
                                     trailingStat = stat,
+                                    highlightStatAsGold = false,
+                                    suppressFallbackStat = true,
+                                    hideRankChip = activeTier <= 4,
                                     modifier = itemMod,
                                     useOuterHorizontalPadding = false
                                 ) { onOpenRikishi(r.id) }
@@ -1375,7 +1391,13 @@ fun RekidaiScreen(
                         collapsibleMaxLines = 2
                     )
                     InfoKeyValueRow("生年月日", formatBirthDateJp(sel.birthDateRaw, null), outerHorizontalPadding = 0.dp, keyWidth = 76.dp)
+                    val hw = listOfNotNull(
+                        sel.heightCm?.takeIf { it > 0 }?.let { String.format(Locale.US, "%.1fcm", it) },
+                        sel.weightKg?.takeIf { it > 0 }?.let { String.format(Locale.US, "%.1fkg", it) }
+                    ).joinToString(" ／ ").ifBlank { null }
+                    InfoKeyValueRow("身長・体重", hw, outerHorizontalPadding = 0.dp, keyWidth = 76.dp)
                     InfoKeyValueRow("得意技", sel.tokuiwaza, outerHorizontalPadding = 0.dp, keyWidth = 76.dp)
+                    InfoKeyValueRow("幕内優勝", sel.yushoMakuuchi?.takeIf { it > 0 }?.let { "${it}回" }, outerHorizontalPadding = 0.dp, keyWidth = 76.dp)
                     InfoKeyValueRow("生涯戦歴", remember(sel.careerRecordRaw) { formatRecordLineNoSplit(sel.careerRecordRaw) }, outerHorizontalPadding = 0.dp, keyWidth = 76.dp)
                     InfoKeyValueRow(
                         "幕内戦歴",
@@ -1430,7 +1452,7 @@ fun RekidaiScreen(
                             val rid = sel.linkedRikishiId
                             selected = null
                             onOpenRikishi(rid)
-                        }) { Text("力士詳細・星取へ", fontWeight = FontWeight.Bold, color = SumoColors.Link) }
+                        }) { Text("力士情報へ", fontWeight = FontWeight.Bold, color = SumoColors.Link) }
                     }
                     TextButton(onClick = { selected = null }) { Text("閉じる", fontWeight = FontWeight.Bold, color = SumoColors.Indigo) }
                 }
@@ -1626,10 +1648,11 @@ fun YushoSanshoScreen(
         )
         if (tab == 0) {
             val yushoDivTabs = remember { listOf(0 to "全段") + DivisionNames.TORIKUMI_DIVS }
+            val yushoLayout = LocalSumoWindowLayout.current
             SegmentedTabGrid(
                 items = yushoDivTabs,
                 selected = divCode,
-                columnsPerRow = 7,
+                columnsPerRow = if (yushoLayout.contentWidthDp >= 560.dp) 7 else 4,
                 useGoldActive = true,
                 modifier = Modifier.padding(start = 10.dp, end = 10.dp, bottom = 4.dp),
                 onSelect = { divCode = it }
@@ -2006,8 +2029,13 @@ fun YushoSanshoScreen(
                 } else {
                     // 三賞 grouped cleanly per basho showing 殊勲 / 敢闘 / 技能
                     item {
+                        val isUnfilteredSansho = debouncedQuery.isBlank() && sanshoFilter == "すべて"
                         SectionBanner(
-                            "三賞力士一覧（全${snapGroupedSansho.size}場所・1947年〜）"
+                            if (isUnfilteredSansho) {
+                                "三賞力士一覧（全${snapGroupedSansho.size}場所・1947年〜）"
+                            } else {
+                                "三賞力士一覧（${snapGroupedSansho.size}場所）"
+                            }
                         )
                     }
                     if (snapGroupedSansho.isEmpty()) {
@@ -2391,7 +2419,7 @@ fun RecordsScreen(
             "sansho" to "三賞合計",
             "kinboshi" to "金星獲得",
             "makuuchi_bouts" to "幕内出場",
-            "career_bouts" to "生涯出場",
+            "career_bouts" to "通算出場",
             "makuuchi_consecutive_bouts" to "幕内連続",
             "consecutive_bouts" to "通算連続"
         )
@@ -2551,8 +2579,8 @@ fun RecordsScreen(
                     "kinboshi" -> "${countLabel}・平幕の横綱撃破経験者全員"
                     "makuuchi_bouts", "makuuchi_basho" -> "${countLabel}・幕内出場あり全員"
                     "career_bouts", "career_basho" -> "${countLabel}・通算出場あり全員"
-                    "makuuchi_consecutive_bouts" -> "${countLabel}・幕内2番以上連続出場（休場なし）"
-                    "consecutive_bouts" -> "${countLabel}・通算2番以上連続出場（休場なし）"
+                    "makuuchi_consecutive_bouts" -> "${countLabel}・幕内2回以上連続出場（休場なし）"
+                    "consecutive_bouts" -> "${countLabel}・通算2回以上連続出場（休場なし）"
                     else -> countLabel
                 }
                 val recCaptureTarget = rememberLazyCaptureTarget(
@@ -2739,8 +2767,6 @@ fun RecordsScreen(
                                 "sansho" -> formatSanshoSubLabel(entry.shukunCount, entry.kantoCount, entry.ginoCount)
                                 "makuuchi_bouts", "makuuchi_basho" -> entry.makuuchiBashoCount?.takeIf { it > 0 }?.let { "${it}場所" }
                                 "career_bouts", "career_basho" -> entry.careerBashoCount?.takeIf { it > 0 }?.let { "${it}場所" }
-                                "makuuchi_consecutive_bouts" -> entry.makuuchiBashoCount?.takeIf { it > 0 }?.let { "幕内${it}場所" }
-                                "consecutive_bouts" -> entry.careerBashoCount?.takeIf { it > 0 }?.let { "通算${it}場所" }
                                 else -> null
                             }
                             RikishiSummaryRow(
@@ -2748,6 +2774,8 @@ fun RecordsScreen(
                                 r = r,
                                 trailingStat = stat,
                                 trailingSubStat = subStat,
+                                highlightStatAsGold = true,
+                                suppressFallbackStat = true,
                                 modifier = itemMod,
                                 useOuterHorizontalPadding = false
                             ) { onOpenRikishi(r.id) }

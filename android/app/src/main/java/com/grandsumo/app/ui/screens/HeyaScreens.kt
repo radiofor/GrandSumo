@@ -57,6 +57,7 @@ import com.grandsumo.app.ui.components.SegmentedTabGrid
 import com.grandsumo.app.ui.components.SumoTightTextStyle
 import com.grandsumo.app.ui.components.SumoTopBar
 import com.grandsumo.app.ui.components.TopBarActionButton
+import com.grandsumo.app.ui.components.cleanShikonaDisplay
 import com.grandsumo.app.ui.components.extractBirthplaceFilterKey
 import com.grandsumo.app.ui.components.formatArrowChainNoSplit
 import com.grandsumo.app.ui.components.formatBirthDateJp
@@ -66,6 +67,7 @@ import com.grandsumo.app.ui.components.parseJapaneseBashoId
 import com.grandsumo.app.ui.components.sumoOpaqueCrossfade
 import com.grandsumo.app.ui.theme.AdaptiveGridRow
 import com.grandsumo.app.ui.theme.LocalDataRevision
+import com.grandsumo.app.ui.theme.LocalImageReloadTick
 import com.grandsumo.app.ui.theme.LocalSumoImage
 import com.grandsumo.app.ui.theme.LocalSumoWindowLayout
 import com.grandsumo.app.ui.capture.captureViewport
@@ -251,22 +253,24 @@ fun HeyaListScreen(
                                             horizontalAlignment = Alignment.End,
                                             verticalArrangement = Arrangement.spacedBy(2.dp)
                                         ) {
+                                            val staffSortActive = activeSort == 3
                                             Text(
                                                 "力士 ${h.activeRikishiCount}名",
                                                 style = SumoTightTextStyle,
-                                                fontSize = 11.sp,
-                                                lineHeight = 13.sp,
-                                                color = SumoColors.Indigo,
-                                                fontWeight = FontWeight.Bold,
+                                                fontSize = if (staffSortActive) 10.sp else 11.sp,
+                                                lineHeight = if (staffSortActive) 12.sp else 13.sp,
+                                                color = if (staffSortActive) SumoColors.MutedText else SumoColors.Indigo,
+                                                fontWeight = if (staffSortActive) FontWeight.Medium else FontWeight.Bold,
                                                 maxLines = 1,
                                                 softWrap = false
                                             )
                                             Text(
                                                 "協会員 ${h.staffCount}名",
                                                 style = SumoTightTextStyle,
-                                                fontSize = 10.sp,
-                                                lineHeight = 12.sp,
-                                                color = SumoColors.MutedText,
+                                                fontSize = if (staffSortActive) 11.sp else 10.sp,
+                                                lineHeight = if (staffSortActive) 13.sp else 12.sp,
+                                                color = if (staffSortActive) SumoColors.Indigo else SumoColors.MutedText,
+                                                fontWeight = if (staffSortActive) FontWeight.Bold else FontWeight.Normal,
                                                 maxLines = 1,
                                                 softWrap = false
                                             )
@@ -350,22 +354,27 @@ fun HeyaDetailScreen(
                 heya?.let { h ->
                     item {
                         SectionBanner("部屋情報")
-                        InfoKeyValueRow("部屋名", h.name)
-                        InfoKeyValueRow("郵便番号", h.postalCode)
-                        InfoKeyValueRow("所在地", h.address)
+                        val fullAddress = remember(h.postalCode, h.address) {
+                            val pc = h.postalCode?.trim()?.ifBlank { null }?.let {
+                                if (it.startsWith("〒")) it else "〒$it"
+                            }
+                            val addr = h.address?.trim()?.ifBlank { null }
+                            listOfNotNull(pc, addr).joinToString(" ").ifBlank { null }
+                        }
+                        InfoKeyValueRow("所在地", fullAddress)
                         InfoKeyValueRow("エリア", h.areaGroup)
                     }
                 }
 
                 if (staff.isNotEmpty()) {
-                    item { SectionBanner("師匠・年寄・行司・呼出・床山（${staff.size}名）") }
+                    item { SectionBanner("部屋スタッフ", "${staff.size}名") }
                     items(staff, key = { "st_${it.id}" }) { s ->
                         val isOyakata = s.role == "shisho" || s.role == "toshiyori"
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 12.dp, vertical = 3.dp)
-                                .defaultMinSize(minHeight = 76.dp)
+                                .defaultMinSize(minHeight = 68.dp)
                                 .clip(RoundedCornerShape(11.dp))
                                 .background(SumoColors.CardBg)
                                 .border(0.7.dp, SumoColors.TableBorder, RoundedCornerShape(11.dp))
@@ -379,18 +388,17 @@ fun HeyaDetailScreen(
                                 localPath = s.photoLocalPath,
                                 contentDescription = s.name,
                                 modifier = Modifier
-                                    .width(44.dp)
-                                    .height(55.dp)
+                                    .width(40.dp)
+                                    .height(50.dp)
                                     .clip(RoundedCornerShape(7.dp))
                                     .border(0.5.dp, SumoColors.TableBorder, RoundedCornerShape(7.dp)),
                                 alignment = Alignment.TopCenter,
                                 placeholderText = s.roleJp
                             )
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                FlowRow(
+                                Row(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                                    itemVerticalAlignment = Alignment.CenterVertically
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Box(
                                         modifier = Modifier
@@ -410,10 +418,17 @@ fun HeyaDetailScreen(
                                             softWrap = false
                                         )
                                     }
-                                    Text(s.name, style = SumoTightTextStyle, fontSize = 15.sp, lineHeight = 17.sp, fontWeight = FontWeight.Bold, color = SumoColors.Heading)
-                                    if (!s.nameKana.isNullOrBlank()) {
-                                        Text(s.nameKana, style = SumoTightTextStyle, fontSize = 10.5.sp, lineHeight = 13.sp, color = SumoColors.MutedText)
-                                    }
+                                    Text(
+                                        s.name,
+                                        style = SumoTightTextStyle,
+                                        fontSize = 15.sp,
+                                        lineHeight = 17.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = SumoColors.Heading,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
                                 }
                                 if (!s.titleGrade.isNullOrBlank() || !s.formerShikona.isNullOrBlank()) {
                                     FlowRow(
@@ -444,9 +459,6 @@ fun HeyaDetailScreen(
                                         }
                                     }
                                 }
-                                formatBirthplace(s.shusshin)?.let { bp ->
-                                    Text(bp, style = SumoTightTextStyle, fontSize = 11.sp, lineHeight = 14.sp, color = SumoColors.MutedText)
-                                }
                             }
                             ChevronGlyph(isLeft = false, color = SumoColors.MutedText, size = 11.dp)
                         }
@@ -454,8 +466,10 @@ fun HeyaDetailScreen(
                 }
 
                 if (roster.isNotEmpty()) {
-                    item { SectionBanner("所属現役力士（${roster.size}名）") }
+                    item { SectionBanner("所属現役力士", "${roster.size}名") }
                     items(roster, key = { "rk_${it.nskId}" }) { r ->
+                        val cleanName = remember(r.shikona) { cleanShikonaDisplay(r.shikona).ifBlank { r.shikona } }
+                        val showDivBadge = r.division.isNotBlank() && !r.rankName.contains(r.division)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -472,31 +486,31 @@ fun HeyaDetailScreen(
                             LocalSumoImage(
                                 db = db,
                                 localPath = r.thumbLocalPath,
-                                contentDescription = r.shikona,
+                                contentDescription = cleanName,
                                 modifier = Modifier
                                     .width(40.dp)
                                     .height(50.dp)
                                     .clip(RoundedCornerShape(7.dp))
                                     .border(0.5.dp, SumoColors.TableBorder, RoundedCornerShape(7.dp)),
                                 alignment = Alignment.TopCenter,
-                                placeholderText = r.shikona
+                                placeholderText = cleanName
                             )
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(1.dp),
-                                    itemVerticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(r.shikona, style = SumoTightTextStyle, fontSize = 15.sp, lineHeight = 17.sp, fontWeight = FontWeight.ExtraBold, color = SumoColors.Heading)
-                                    if (!r.shikonaKana.isNullOrBlank()) {
-                                        Text(r.shikonaKana, style = SumoTightTextStyle, fontSize = 10.5.sp, lineHeight = 13.sp, color = SumoColors.MutedText)
-                                    }
-                                }
+                                Text(
+                                    cleanName,
+                                    style = SumoTightTextStyle,
+                                    fontSize = 15.sp,
+                                    lineHeight = 17.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = SumoColors.Heading,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    if (r.division.isNotBlank()) {
+                                    if (showDivBadge) {
                                         Box(
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(4.dp))
@@ -534,7 +548,11 @@ fun HeyaDetailScreen(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    if (!st.photoLocalPath.isNullOrBlank()) {
+                    val stReloadTick = LocalImageReloadTick.current
+                    val hasStaffPhoto = remember(st.photoLocalPath, stReloadTick) {
+                        !st.photoLocalPath.isNullOrBlank() && (db.hasImageSync(st.photoLocalPath) || !db.isImageFileCached(st.photoLocalPath))
+                    }
+                    if (hasStaffPhoto) {
                         LocalSumoImage(
                             db = db,
                             localPath = st.photoLocalPath,
@@ -545,7 +563,7 @@ fun HeyaDetailScreen(
                                 .height(150.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .border(0.8.dp, SumoColors.TableBorder, RoundedCornerShape(8.dp))
-                                .clickable { fullscreenPhoto = st.photoLocalPath to "${st.roleJp} ${st.name}" },
+                                .clickable { fullscreenPhoto = st.photoLocalPath!! to "${st.roleJp} ${st.name}" },
                             contentScale = ContentScale.Crop,
                             alignment = Alignment.TopCenter
                         )
@@ -587,7 +605,7 @@ fun HeyaDetailScreen(
                         } else null
                     }
                     InfoKeyValueRow(
-                        "初土俵・採用",
+                        if (cleanDebut != null) "初土俵" else "採用",
                         debutOrHire,
                         onClick = debutBashoId?.let { bid ->
                             {

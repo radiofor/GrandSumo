@@ -41,11 +41,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grandsumo.app.data.RikishiSummary
@@ -65,6 +62,7 @@ import com.grandsumo.app.ui.components.cleanShikonaDisplay
 import com.grandsumo.app.ui.components.extractBirthplaceFilterKey
 import com.grandsumo.app.ui.components.formatBirthplace
 import com.grandsumo.app.ui.components.formatHeyaName
+import com.grandsumo.app.ui.components.normalizeCompactRankName
 import com.grandsumo.app.ui.theme.AdaptiveGridRow
 import com.grandsumo.app.ui.theme.LocalDataRevision
 import com.grandsumo.app.ui.theme.LocalSumoImage
@@ -335,7 +333,7 @@ fun SearchScreen(
                     .fillMaxSize()
             ) {
         Column(
-            modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 5.dp),
+            modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 5.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             SumoSearchField(
@@ -543,11 +541,7 @@ fun SearchScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = when {
-                        !hasLoaded -> ""
-                        results.size < totalCount -> "該当 ${numberFmt.format(totalCount)}名（${numberFmt.format(results.size)}名表示中）"
-                        else -> "該当 ${numberFmt.format(totalCount)}名"
-                    },
+                    text = if (!hasLoaded) "" else "該当 ${numberFmt.format(totalCount)}名",
                     style = SumoTightTextStyle,
                     fontSize = 11.5.sp,
                     lineHeight = 14.sp,
@@ -648,7 +642,7 @@ fun SearchScreen(
                         rowItems = rowItems,
                         columns = gridCols,
                         horizontalSpacing = 8.dp,
-                        modifier = Modifier.padding(horizontal = 10.dp)
+                        modifier = Modifier.padding(horizontal = 12.dp)
                     ) { r, itemMod ->
                         val stat = when (sortMode) {
                             "makuuchi_wins" -> r.makuuchiWins?.takeIf { it > 0 }?.let { "幕内${it}勝" }
@@ -660,6 +654,8 @@ fun SearchScreen(
                             db = db,
                             r = r,
                             trailingStat = stat,
+                            highlightStatAsGold = sortMode == "yusho",
+                            suppressFallbackStat = sortMode != "default",
                             modifier = itemMod,
                             useOuterHorizontalPadding = false,
                             onClick = { onOpenRikishi(r.id) }
@@ -762,11 +758,17 @@ private fun SearchDropdownTrigger(
         if (hasSelection) {
             StatusDotGlyph(filled = true, color = activeText, size = 6.dp)
         }
+        val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
+        val trigFontSp = if (fontScale > 1.08f) {
+            (11.5f * (1.06f / fontScale).coerceIn(0.80f, 0.94f)).sp
+        } else {
+            11.5.sp
+        }
         Text(
             text = label,
             style = SumoTightTextStyle,
-            fontSize = 11.5.sp,
-            lineHeight = 13.sp,
+            fontSize = trigFontSp,
+            lineHeight = (trigFontSp.value + 1.5f).sp,
             fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
             color = fg,
             maxLines = 1,
@@ -889,6 +891,9 @@ fun RikishiSummaryRow(
     r: RikishiSummary,
     trailingStat: String? = null,
     trailingSubStat: String? = null,
+    highlightStatAsGold: Boolean = !trailingStat.isNullOrBlank(),
+    suppressFallbackStat: Boolean = false,
+    hideRankChip: Boolean = false,
     modifier: Modifier = Modifier,
     useOuterHorizontalPadding: Boolean = true,
     onClick: () -> Unit
@@ -896,12 +901,15 @@ fun RikishiSummaryRow(
     val nav = LocalSumoNavigator.current
     val statText = when {
         !trailingStat.isNullOrBlank() -> trailingStat
-        r.makuuchiWins != null && r.makuuchiWins > 0 -> "幕内${r.makuuchiWins}勝"
+        !suppressFallbackStat && r.makuuchiWins != null && r.makuuchiWins > 0 -> "幕内${r.makuuchiWins}勝"
         else -> null
     }
+    val useGoldPill = !trailingStat.isNullOrBlank() && highlightStatAsGold
     val isActive = !r.isRetired && !r.currentRank.isNullOrBlank()
-    val rankLabel = remember(isActive, r.currentRank, r.highestRank) {
-        if (isActive) "現役 ${r.currentRank}" else r.highestRank?.let { "最高位 $it" }
+    val rankLabel = remember(isActive, r.currentRank, r.highestRank, hideRankChip) {
+        if (hideRankChip && !isActive) null
+        else if (isActive) "現役 ${r.currentRank}"
+        else normalizeCompactRankName(r.highestRank)?.let { "最高位 $it" }
     }
     val heyaDisplay = remember(r.heyaName) { formatHeyaName(r.heyaName, withSuffix = false, compact = true) }
     val bpDisplay = remember(r.shusshin) { formatBirthplace(r.shusshin, compact = true) }
@@ -922,7 +930,6 @@ fun RikishiSummaryRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         val cleanName = remember(r.shikona) { cleanShikonaDisplay(r.shikona) }
-        val cleanKana = remember(r.shikonaKana) { cleanShikonaDisplay(r.shikonaKana).ifBlank { null } }
         LocalSumoImage(
             db = db,
             localPath = r.thumbLocalPath ?: r.photoLocalPath ?: r.sumodbPhotoLocalPath,
@@ -937,142 +944,147 @@ fun RikishiSummaryRow(
             maxDecodePx = 160
         )
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            // Row 1: Identity (Shikona + Kana combined into single AnnotatedString Text — avoids FlowRow intrinsic pass) + Key stat pill
+            // Row 1: Single-line Shikona + Key stat pill (furigana stays in RikishiDetailScreen to avoid list clutter)
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Top
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                val identityText = remember(cleanName, cleanKana) {
-                    buildAnnotatedString {
-                        withStyle(SpanStyle(fontSize = 15.sp, fontWeight = FontWeight.Bold, color = SumoColors.Heading)) {
-                            append(cleanName)
-                        }
-                        if (cleanKana != null) {
-                            append("  ")
-                            withStyle(SpanStyle(fontSize = 10.5.sp, color = SumoColors.MutedText)) {
-                                append(cleanKana)
-                            }
-                        }
-                    }
-                }
                 Text(
-                    text = identityText,
+                    text = cleanName,
                     style = SumoTightTextStyle,
-                    modifier = Modifier.weight(1f).padding(end = 6.dp),
-                    lineHeight = 18.sp
+                    fontSize = 15.sp,
+                    lineHeight = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = SumoColors.Heading,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
                 if (!statText.isNullOrBlank()) {
-                    Column(
-                        horizontalAlignment = Alignment.End,
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    Box(
+                        modifier = Modifier
+                            .clip(SUMMARY_SHAPE_5)
+                            .background(if (useGoldPill) SumoColors.GoldSoft else SumoColors.IndigoSoft)
+                            .border(
+                                0.6.dp,
+                                if (useGoldPill) SumoColors.Gold.copy(alpha = 0.6f) else SumoColors.TableBorder,
+                                SUMMARY_SHAPE_5
+                            )
+                            .padding(horizontal = 6.dp, vertical = 2.5.dp),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .clip(SUMMARY_SHAPE_5)
-                                .background(if (!trailingStat.isNullOrBlank()) SumoColors.GoldSoft else SumoColors.IndigoSoft)
-                                .border(
-                                    0.6.dp,
-                                    if (!trailingStat.isNullOrBlank()) SumoColors.Gold.copy(alpha = 0.6f) else SumoColors.TableBorder,
-                                    SUMMARY_SHAPE_5
-                                )
-                                .padding(horizontal = 6.dp, vertical = 2.5.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = statText,
-                                style = SumoTightTextStyle,
-                                fontSize = 11.sp,
-                                lineHeight = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (!trailingStat.isNullOrBlank()) SumoColors.AwardGold else SumoColors.Indigo,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                        if (!trailingSubStat.isNullOrBlank()) {
-                            Text(
-                                text = trailingSubStat,
-                                style = SumoTightTextStyle,
-                                fontSize = 9.5.sp,
-                                lineHeight = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = SumoColors.MutedText,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
+                        Text(
+                            text = statText,
+                            style = SumoTightTextStyle,
+                            fontSize = 11.sp,
+                            lineHeight = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (useGoldPill) SumoColors.AwardGold else SumoColors.Indigo,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                 }
             }
 
-            // Row 2: Sumo Status chips (Rank + Stable + optional University)
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                if (!rankLabel.isNullOrBlank()) {
-                    Box(
-                        modifier = Modifier
-                            .clip(SUMMARY_SHAPE_4)
-                            .background(if (isActive) SumoColors.ChipBg else Color(0xFFF2F4F7))
-                            .padding(horizontal = 5.dp, vertical = 2.5.dp),
-                        contentAlignment = Alignment.Center
+            // Row 2: Sumo Status chips (left) + optional sub-stat anchored right under the Row-1 stat pill
+            val hasRow2Chips = !rankLabel.isNullOrBlank() || (!heyaDisplay.isNullOrBlank() && !r.heyaName.isNullOrBlank()) || !uniDisplay.isNullOrBlank()
+            if (hasRow2Chips || !trailingSubStat.isNullOrBlank()) {
+                val subFontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
+                val subStatSp = if (subFontScale > 1.15f) {
+                    (10f * (1.12f / subFontScale).coerceIn(0.82f, 0.94f)).sp
+                } else {
+                    10.sp
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    FlowRow(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
+                        if (!rankLabel.isNullOrBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(SUMMARY_SHAPE_4)
+                                    .background(if (isActive) SumoColors.ChipBg else Color(0xFFF2F4F7))
+                                    .padding(horizontal = 5.dp, vertical = 2.5.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = rankLabel,
+                                    style = SumoTightTextStyle,
+                                    fontSize = 10.5.sp,
+                                    lineHeight = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isActive) SumoColors.Indigo else SumoColors.MutedText,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        if (!heyaDisplay.isNullOrBlank() && !r.heyaName.isNullOrBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(SUMMARY_SHAPE_4)
+                                    .background(Color(0xFFF0F5FD))
+                                    .clickable { nav.openHeyaByName(r.heyaName) }
+                                    .padding(horizontal = 5.dp, vertical = 2.5.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = heyaDisplay,
+                                    style = SumoTightTextStyle,
+                                    fontSize = 10.5.sp,
+                                    lineHeight = 12.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = SumoColors.Link,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        if (!uniDisplay.isNullOrBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(SUMMARY_SHAPE_4)
+                                    .background(Color(0xFFF8F5EE))
+                                    .clickable { nav.openSearchFiltered(null, null, null, uniDisplay) }
+                                    .padding(horizontal = 5.dp, vertical = 2.5.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = uniDisplay,
+                                    style = SumoTightTextStyle,
+                                    fontSize = 10.5.sp,
+                                    lineHeight = 12.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = SumoColors.Link,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                    if (!trailingSubStat.isNullOrBlank()) {
                         Text(
-                            text = rankLabel,
+                            text = trailingSubStat,
                             style = SumoTightTextStyle,
-                            fontSize = 10.5.sp,
-                            lineHeight = 12.5.sp,
+                            fontSize = subStatSp,
+                            lineHeight = (subStatSp.value + 2f).sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = if (isActive) SumoColors.Indigo else SumoColors.MutedText,
+                            color = SumoColors.MutedText,
                             maxLines = 1,
                             softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-                if (!heyaDisplay.isNullOrBlank() && !r.heyaName.isNullOrBlank()) {
-                    Box(
-                        modifier = Modifier
-                            .clip(SUMMARY_SHAPE_4)
-                            .background(Color(0xFFF0F5FD))
-                            .clickable { nav.openHeyaByName(r.heyaName) }
-                            .padding(horizontal = 5.dp, vertical = 2.5.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = heyaDisplay,
-                            style = SumoTightTextStyle,
-                            fontSize = 10.5.sp,
-                            lineHeight = 12.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = SumoColors.Link,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-                if (!uniDisplay.isNullOrBlank()) {
-                    Box(
-                        modifier = Modifier
-                            .clip(SUMMARY_SHAPE_4)
-                            .background(Color(0xFFF8F5EE))
-                            .clickable { nav.openSearchFiltered(null, null, null, uniDisplay) }
-                            .padding(horizontal = 5.dp, vertical = 2.5.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = uniDisplay,
-                            style = SumoTightTextStyle,
-                            fontSize = 10.5.sp,
-                            lineHeight = 12.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = SumoColors.Link,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 2.dp)
                         )
                     }
                 }
@@ -1087,6 +1099,8 @@ fun RikishiSummaryRow(
                     lineHeight = 14.sp,
                     color = if (bpKey != null) SumoColors.Link else SumoColors.MutedText,
                     fontWeight = if (bpKey != null) FontWeight.Medium else FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = if (bpKey != null) {
                         Modifier.clickable { nav.openSearchFiltered(null, bpKey, null, null) }
                     } else Modifier

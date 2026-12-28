@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -80,17 +81,9 @@ private fun formatIsoLocal(iso: String?): String? {
     }.getOrNull()
 }
 
-private fun formatBashoShortYm(bashoId: String?): String? {
-    val bid = bashoId?.trim().orEmpty()
-    if (bid.length != 6) return null
-    val yr = bid.substring(0, 4).toIntOrNull() ?: return null
-    val mo = bid.substring(4, 6).toIntOrNull() ?: return null
-    return "${yr}年${mo}月"
-}
-
 private fun formatBashoRangeText(earliest: String?, latest: String?): String {
-    val a = formatBashoShortYm(earliest)
-    val b = formatBashoShortYm(latest)
+    val a = earliest?.trim()?.takeIf { it.length == 6 }?.let(::formatBashoIdJp)
+    val b = latest?.trim()?.takeIf { it.length == 6 }?.let(::formatBashoIdJp)
     return when {
         a != null && b != null -> "$a〜$b"
         b != null -> "〜$b"
@@ -253,38 +246,39 @@ fun DataSyncScreen(
                         )
                     }
                 } else {
-                    // 1. Core Scale Tiles (with coverage subtitles)
+                    // 1. Core Scale Tiles (with coverage subtitles & equalized row heights)
                     SectionBanner("収録規模", horizontalPadding = 2.dp, topPadding = 4.dp)
                     val bashoSub = formatBashoRangeText(st.earliestBashoId, st.latestBashoId).ifBlank { "江戸〜令和" }
-                    val rikishiSub = "現役 ${String.format(Locale.US, "%,d", st.activeRikishiCount)}名・写真付 ${String.format(Locale.US, "%,d", st.photoRikishiCount)}名"
+                    val retiredCount = (st.totalRikishi - st.activeRikishiCount).coerceAtLeast(0)
+                    val rikishiSub = "現役 ${String.format(Locale.US, "%,d", st.activeRikishiCount)}名・引退 ${String.format(Locale.US, "%,d", retiredCount)}名"
                     val banzukeSub = "幕内〜番付外 全段位"
                     val toriSub = formatBashoRangeText(st.earliestTorikumiBashoId, st.latestTorikumiBashoId).ifBlank { "昭和33年〜現在" }
 
                     if (layout.contentWidthDp >= 600.dp) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().height(androidx.compose.foundation.layout.IntrinsicSize.Max),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            SyncStatTile("収録場所", "${String.format(Locale.US, "%,d", st.totalBasho)} 場所", bashoSub, Modifier.weight(1f))
-                            SyncStatTile("収録力士", "${String.format(Locale.US, "%,d", st.totalRikishi)} 名", rikishiSub, Modifier.weight(1f))
-                            SyncStatTile("番付記録", "${String.format(Locale.US, "%,d", st.totalBanzuke)} 件", banzukeSub, Modifier.weight(1f))
-                            SyncStatTile("取組記録", "${String.format(Locale.US, "%,d", st.totalTorikumi)} 番", toriSub, Modifier.weight(1f))
+                            SyncStatTile("収録場所", "${String.format(Locale.US, "%,d", st.totalBasho)} 場所", bashoSub, Modifier.weight(1f).fillMaxHeight())
+                            SyncStatTile("収録力士", "${String.format(Locale.US, "%,d", st.totalRikishi)} 名", rikishiSub, Modifier.weight(1f).fillMaxHeight())
+                            SyncStatTile("番付記録", "${String.format(Locale.US, "%,d", st.totalBanzuke)} 件", banzukeSub, Modifier.weight(1f).fillMaxHeight())
+                            SyncStatTile("取組記録", "${String.format(Locale.US, "%,d", st.totalTorikumi)} 番", toriSub, Modifier.weight(1f).fillMaxHeight())
                         }
                     } else {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier.fillMaxWidth().height(androidx.compose.foundation.layout.IntrinsicSize.Max),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                SyncStatTile("収録場所", "${String.format(Locale.US, "%,d", st.totalBasho)} 場所", bashoSub, Modifier.weight(1f))
-                                SyncStatTile("収録力士", "${String.format(Locale.US, "%,d", st.totalRikishi)} 名", rikishiSub, Modifier.weight(1f))
+                                SyncStatTile("収録場所", "${String.format(Locale.US, "%,d", st.totalBasho)} 場所", bashoSub, Modifier.weight(1f).fillMaxHeight())
+                                SyncStatTile("収録力士", "${String.format(Locale.US, "%,d", st.totalRikishi)} 名", rikishiSub, Modifier.weight(1f).fillMaxHeight())
                             }
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier.fillMaxWidth().height(androidx.compose.foundation.layout.IntrinsicSize.Max),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                SyncStatTile("番付記録", "${String.format(Locale.US, "%,d", st.totalBanzuke)} 件", banzukeSub, Modifier.weight(1f))
-                                SyncStatTile("取組記録", "${String.format(Locale.US, "%,d", st.totalTorikumi)} 番", toriSub, Modifier.weight(1f))
+                                SyncStatTile("番付記録", "${String.format(Locale.US, "%,d", st.totalBanzuke)} 件", banzukeSub, Modifier.weight(1f).fillMaxHeight())
+                                SyncStatTile("取組記録", "${String.format(Locale.US, "%,d", st.totalTorikumi)} 番", toriSub, Modifier.weight(1f).fillMaxHeight())
                             }
                         }
                     }
@@ -613,15 +607,16 @@ fun DataSyncScreen(
                         )
                     }
 
-                    // 4. Recent Update History Timeline
-                    if (mergedHistory.isNotEmpty()) {
+                    // 4. Past Update History Timeline (deduplicated against Section 2's latestUpdate)
+                    val olderHistory = remember(mergedHistory) { mergedHistory.drop(1) }
+                    if (olderHistory.isNotEmpty()) {
                         SectionBanner(
-                            title = "最近の更新履歴",
+                            title = "過去の更新履歴",
                             trailing = if (st.appliedPatchCount > 0) "適用パッチ計 ${st.appliedPatchCount} 件" else null,
                             horizontalPadding = 2.dp,
                             topPadding = 6.dp
                         )
-                        val visibleItems = if (historyExpanded) mergedHistory else mergedHistory.take(5)
+                        val visibleItems = if (historyExpanded) olderHistory else olderHistory.take(4)
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -637,11 +632,11 @@ fun DataSyncScreen(
                                     }
                                 }
                                 UpdateHistoryRow(entry = entry, onClick = rowClick)
-                                if (idx < visibleItems.lastIndex || mergedHistory.size > 5) {
+                                if (idx < visibleItems.lastIndex || olderHistory.size > 4) {
                                     HorizontalDivider(color = SumoColors.TableBorder, thickness = 0.6.dp)
                                 }
                             }
-                            if (mergedHistory.size > 5) {
+                            if (olderHistory.size > 4) {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -650,7 +645,7 @@ fun DataSyncScreen(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
-                                        text = if (historyExpanded) "履歴を折りたたむ" else "過去の更新をすべて表示（全${mergedHistory.size}件）",
+                                        text = if (historyExpanded) "履歴を折りたたむ" else "過去の更新をすべて表示（全${olderHistory.size}件）",
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = SumoColors.Link

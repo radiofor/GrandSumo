@@ -80,6 +80,7 @@ import com.grandsumo.app.ui.components.formatBashoIdJp
 import com.grandsumo.app.ui.components.formatHeyaName
 import com.grandsumo.app.ui.components.formatIsoDateShortMd
 import com.grandsumo.app.ui.components.isKinboshiBout
+import com.grandsumo.app.ui.components.normalizeCompactRankName
 import com.grandsumo.app.ui.components.sumoOpaqueCrossfade
 import com.grandsumo.app.ui.theme.HoshiStrip
 import com.grandsumo.app.ui.theme.LocalDataRevision
@@ -156,15 +157,12 @@ fun RikishiBashoScreen(
     val curBanzuke = remember(banzukeHist, curIdx) { banzukeHist.getOrNull(curIdx) }
     val displayName = profile?.shikona?.substringBefore(" ") ?: curBanzuke?.shikona?.substringBefore(" ") ?: "力士"
 
+    val curBashoSynced = bashoInfo?.takeIf { it.bashoId == selectedBashoId }
+
     Column(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
         SumoTopBar(
             title = "$displayName 戦績",
-            subtitle = if (selectedBashoId.isNotBlank()) {
-                listOfNotNull(
-                    bashoInfo?.nameJp ?: formatBashoIdJp(selectedBashoId),
-                    bashoInfo?.dateRangeJp?.ifBlank { null }
-                ).joinToString(" ／ ")
-            } else null,
+            subtitle = curBashoSynced?.dateRangeJp?.ifBlank { null },
             onBack = onBack,
             actions = {
                 if (selectedBashoId.isNotBlank()) {
@@ -684,12 +682,14 @@ fun RikishiBashoScreen(
                                 }
                                 if (!cleanOppRec.isNullOrBlank()) {
                                     Text(
-                                        text = cleanOppRec,
+                                        text = "相手 $cleanOppRec",
                                         style = SumoTightTextStyle,
-                                        fontSize = 11.sp,
+                                        fontSize = 10.5.sp,
                                         lineHeight = 13.sp,
                                         fontWeight = FontWeight.Medium,
                                         color = SumoColors.IndigoMid,
+                                        maxLines = 1,
+                                        softWrap = false,
                                         modifier = Modifier.clickable(enabled = b.opponentId > 0) {
                                             onOpenRikishiBasho(b.opponentId, b.bashoId)
                                         }
@@ -917,11 +917,13 @@ fun RikishiOpponentScreen(
         val decidedPlayoffs = decidedBouts.filter { it.isPlayoff }
         val decidedFusen = decidedBouts.filter { it.isFusensho || it.kimariteName?.trim() == "不戦" }
         buildList {
-            decidedDivs.forEach { dc ->
-                val sub = decidedBouts.filter { it.divisionCode == dc }
-                val w1 = sub.count { it.winnerRikishiId == rikishiId }
-                val w2 = sub.count { it.winnerRikishiId == opponentId }
-                add("${DivisionNames.nameOf(dc)} $w1-$w2")
+            if (decidedDivs.size > 1 || decidedPlayoffs.isNotEmpty() || decidedFusen.isNotEmpty()) {
+                decidedDivs.forEach { dc ->
+                    val sub = decidedBouts.filter { it.divisionCode == dc }
+                    val w1 = sub.count { it.winnerRikishiId == rikishiId }
+                    val w2 = sub.count { it.winnerRikishiId == opponentId }
+                    add("${DivisionNames.nameOf(dc)} $w1-$w2")
+                }
             }
             if (decidedPlayoffs.isNotEmpty()) {
                 val pw1 = decidedPlayoffs.count { it.winnerRikishiId == rikishiId }
@@ -1021,7 +1023,7 @@ fun RikishiOpponentScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             val subA = listOfNotNull(
-                                profileA?.highestRankSumodb?.ifBlank { null } ?: profileA?.highestRank?.ifBlank { null },
+                                normalizeCompactRankName(profileA?.highestRankSumodb) ?: normalizeCompactRankName(profileA?.highestRank),
                                 formatHeyaName(profileA?.heyaName, withSuffix = false, compact = true)
                             ).joinToString("・")
                             if (subA.isNotBlank()) {
@@ -1137,7 +1139,7 @@ fun RikishiOpponentScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             val subB = listOfNotNull(
-                                profileB?.highestRankSumodb?.ifBlank { null } ?: profileB?.highestRank?.ifBlank { null },
+                                normalizeCompactRankName(profileB?.highestRankSumodb) ?: normalizeCompactRankName(profileB?.highestRank),
                                 formatHeyaName(profileB?.heyaName, withSuffix = false, compact = true)
                             ).joinToString("・")
                             if (subB.isNotBlank()) {
@@ -1240,6 +1242,10 @@ fun RikishiOpponentScreen(
                     Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
                         Text("1958年以降の対戦記録はありません", fontSize = 13.sp, color = SumoColors.MutedText)
                     }
+                }
+            } else if (displayed.isNotEmpty()) {
+                item {
+                    SectionBanner("対戦一覧", "${displayed.size}番", topPadding = 6.dp)
                 }
             }
 
@@ -1398,7 +1404,7 @@ fun RikishiOpponentScreen(
                             !isFusen && kim != null && db.peekKimariteIdxSync(kim) != null
                         }
                         val dispText = when {
-                            isFusen -> if (aWon || bWon) "不戦勝" else "不戦敗"
+                            isFusen -> "不戦"
                             kim != null -> kim
                             isDraw -> "引分"
                             else -> "—"
@@ -1536,14 +1542,12 @@ fun RikishiKimariteBoutsScreen(
         hasKimEncyclopedia = withContext(Dispatchers.IO) { db.resolveKimariteIdxSync(kimariteName) != null }
     }
 
-    val bouts = if (asWinner) winBouts else loseBouts
-    val curLoaded = asWinner in loadedModeRevs
     val name = profile?.shikona?.substringBefore(" ") ?: "力士"
 
     Column(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
         SumoTopBar(
             title = "$name・$kimariteName",
-            subtitle = if (curLoaded) "${if (asWinner) "勝ち決まり手" else "負け決まり手"}（全${bouts.size}番）" else if (asWinner) "勝ち決まり手" else "負け決まり手",
+            subtitle = "決まり手別取組",
             onBack = onBack,
             actions = {
                 if (hasKimEncyclopedia) {
@@ -1555,8 +1559,10 @@ fun RikishiKimariteBoutsScreen(
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
         Column(modifier = Modifier.widthIn(max = 880.dp).fillMaxSize()) {
+        val winTabLabel = if (true in loadedModeRevs) "勝ち取組（${winBouts.size}）" else "勝ち取組"
+        val loseTabLabel = if (false in loadedModeRevs) "負け取組（${loseBouts.size}）" else "負け取組"
         SegmentedTabGrid(
-            items = listOf(true to "勝ち取組", false to "負け取組"),
+            items = listOf(true to winTabLabel, false to loseTabLabel),
             selected = asWinner,
             columnsPerRow = 2,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
@@ -1596,7 +1602,7 @@ fun RikishiKimariteBoutsScreen(
         ) {
             item {
                 SectionBanner(
-                    "${kimariteName}での${if (activeAsWinner) "勝ち" else "負け"}取組一覧",
+                    "${kimariteName}での${if (activeAsWinner) "勝ち" else "負け"}取組",
                     if (pageLoaded) "${pageBouts.size}番" else ""
                 )
             }
@@ -1745,8 +1751,21 @@ fun RikishiKimariteBoutsScreen(
                                     }
                                 )
                             }
+                            val myShort = b.myShikona.substringBefore(" ")
+                            val myContextLabel = buildString {
+                                if (!b.myRank.isNullOrBlank()) {
+                                    append("当時：").append(b.myRank)
+                                    if (myShort.isNotBlank() && myShort != name) {
+                                        append(" ").append(myShort)
+                                    }
+                                } else if (myShort.isNotBlank() && myShort != name) {
+                                    append("当時：").append(myShort)
+                                } else {
+                                    append("場所戦績")
+                                }
+                            }
                             Text(
-                                "自分：${b.myRank ?: ""} ${b.myShikona.substringBefore(" ")}".trim(),
+                                myContextLabel,
                                 style = SumoTightTextStyle,
                                 fontSize = 11.sp,
                                 lineHeight = 14.sp,

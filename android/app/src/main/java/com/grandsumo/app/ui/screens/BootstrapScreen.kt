@@ -213,7 +213,7 @@ fun LaunchSplashScreen(
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.Top
                 ) {
                     StepBadge(index = 1, label = "DB取得", state = stepState(0, activeStepIndex))
                     StepConnector(completed = activeStepIndex > 0, modifier = Modifier.weight(1f))
@@ -242,7 +242,7 @@ fun LaunchSplashScreen(
                         Text(
                             text = "${(animatedFraction * 100f).toInt().coerceIn(0, 100)}%",
                             style = SumoTightTextStyle,
-                            color = SumoColors.Gold,
+                            color = if (errorMsg != null) Color(0xFFFFB4A8) else SumoColors.Gold,
                             fontSize = 14.sp,
                             lineHeight = 16.sp,
                             fontWeight = FontWeight.ExtraBold,
@@ -297,8 +297,8 @@ fun LaunchSplashScreen(
                             "${formatMb(progress.downloadedBytes)} / ${formatMb(progress.totalBytes)}"
                         progress.downloadedBytes > 0L ->
                             formatMb(progress.downloadedBytes)
-                        errorMsg != null -> "再試行できます"
-                        isPaused -> "一時停止中"
+                        errorMsg != null -> "取得中断"
+                        isPaused -> "待機中"
                         else -> "接続中..."
                     }
                     Text(
@@ -318,25 +318,6 @@ fun LaunchSplashScreen(
                             color = SumoColors.Gold.copy(alpha = 0.92f),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
-
-                // Resumable badge
-                if (progress.resumedFromBytes > 0L && isDownloadingStage && errorMsg == null) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(SumoColors.Gold.copy(alpha = 0.14f))
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
-                    ) {
-                        Text(
-                            text = "レジューム対応：前回の続き（${formatMb(progress.resumedFromBytes)} 済）から再開中",
-                            color = SumoColors.Gold,
-                            fontSize = 11.sp,
-                            lineHeight = 16.sp,
-                            fontWeight = FontWeight.Medium
                         )
                     }
                 }
@@ -429,9 +410,9 @@ fun LaunchSplashScreen(
                 }
             }
 
-            // Reassuring footer note
+            // Reassuring footer note (no hardcoded stale file sizes)
             Text(
-                text = "初回のみデータベース（約72MB）と力士・決まり手画像（約72MB）を取得・検証します。\n完了後は全データを高速にオフライン閲覧できます（途中中断しても続きから再開可能）。",
+                text = "初回のみデータベースと力士・決まり手画像を取得します。\n完了後は全データをオフライン閲覧できます（途中再開対応）。",
                 color = Color.White.copy(alpha = 0.56f),
                 fontSize = 11.sp,
                 lineHeight = 17.sp,
@@ -508,7 +489,7 @@ private fun StepBadge(index: Int, label: String, state: StepState) {
 private fun StepConnector(completed: Boolean, modifier: Modifier = Modifier) {
     Box(
         modifier = modifier
-            .padding(start = 4.dp, end = 4.dp, bottom = 16.dp)
+            .padding(start = 4.dp, end = 4.dp, top = 10.25.dp)
             .height(1.5.dp)
             .clip(PILL_SHAPE)
             .background(if (completed) SumoColors.Gold else Color.White.copy(alpha = 0.16f))

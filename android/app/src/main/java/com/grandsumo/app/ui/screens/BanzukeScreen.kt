@@ -91,6 +91,7 @@ import com.grandsumo.app.ui.components.sumoOpaqueCrossfade
 import com.grandsumo.app.ui.components.formatBirthDateJp
 import com.grandsumo.app.ui.components.formatBirthplace
 import com.grandsumo.app.ui.components.formatHeyaName
+import com.grandsumo.app.ui.components.normalizeCompactRankName
 import com.grandsumo.app.ui.theme.HoshiStrip
 import com.grandsumo.app.ui.theme.LocalDataRevision
 import com.grandsumo.app.ui.theme.LocalImageReloadTick
@@ -197,7 +198,7 @@ fun BanzukeScreen(
             if (filterHeya != null && loaded.none { it.heyaNameAtBasho == filterHeya }) {
                 filterHeya = null
             }
-            if (filterPref != null && loaded.none { it.prefName == filterPref }) {
+            if (filterPref != null && loaded.none { formatBirthplace(it.prefName) == filterPref }) {
                 filterPref = null
             }
             BanzukeViewSnapshot(
@@ -420,8 +421,9 @@ fun BanzukeScreen(
             }
         }
 
-        // Distinct Full-Width 4-Button Utility Bar (星取 / 部屋 / 出身 / 凡例 — equal width, warm/accented tool style)
+        // Distinct Full-Width Utility Bar (星取 / 部屋 / 出身 / 凡例 on div 1..6; 部屋 / 出身 only on 前相撲・番付外)
         if (selectedDiv <= 8) {
+            val showBanzukeExtras = selectedDiv <= 6
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -432,16 +434,18 @@ fun BanzukeScreen(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                BanzukeToolButton(
-                    label = "星取",
-                    active = showHoshi,
-                    activeBg = SumoColors.GoldSoft,
-                    activeBorder = SumoColors.Gold,
-                    activeText = SumoColors.AwardGold,
-                    leadingDotFilled = showHoshi,
-                    modifier = Modifier.weight(1f),
-                    onClick = { showHoshi = !showHoshi }
-                )
+                if (showBanzukeExtras) {
+                    BanzukeToolButton(
+                        label = "星取",
+                        active = showHoshi,
+                        activeBg = SumoColors.GoldSoft,
+                        activeBorder = SumoColors.Gold,
+                        activeText = SumoColors.AwardGold,
+                        leadingDotFilled = showHoshi,
+                        modifier = Modifier.weight(1f),
+                        onClick = { showHoshi = !showHoshi }
+                    )
+                }
                 Box(modifier = Modifier.weight(1f)) {
                     BanzukeToolButton(
                         label = filterHeya?.removeSuffix("部屋") ?: "部屋",
@@ -482,21 +486,23 @@ fun BanzukeScreen(
                         onSelect = { filterPref = it; prefMenuExpanded = false }
                     )
                 }
-                BanzukeToolButton(
-                    label = "凡例",
-                    active = showLegend,
-                    activeBg = SumoColors.GoldSoft,
-                    activeBorder = SumoColors.Gold,
-                    activeText = SumoColors.AwardGold,
-                    trailingArrowExpanded = showLegend,
-                    modifier = Modifier.weight(1f),
-                    onClick = { showLegend = !showLegend }
-                )
+                if (showBanzukeExtras) {
+                    BanzukeToolButton(
+                        label = "凡例",
+                        active = showLegend,
+                        activeBg = SumoColors.GoldSoft,
+                        activeBorder = SumoColors.Gold,
+                        activeText = SumoColors.AwardGold,
+                        trailingArrowExpanded = showLegend,
+                        modifier = Modifier.weight(1f),
+                        onClick = { showLegend = !showLegend }
+                    )
+                }
             }
         }
 
         AnimatedVisibility(
-            visible = showLegend && selectedDiv <= 8,
+            visible = showLegend && selectedDiv <= 6,
             enter = expandVertically(tween(200, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
             exit = shrinkVertically(tween(170, easing = FastOutSlowInEasing)) + fadeOut(tween(140))
         ) {
@@ -520,21 +526,21 @@ fun BanzukeScreen(
                             Modifier.size(12.dp).clip(RoundedCornerShape(3.dp))
                                 .background(SumoColors.CardBg).border(1.2.dp, SumoColors.Crimson, RoundedCornerShape(3.dp))
                         )
-                        Text("新しい最高位", style = SumoTightTextStyle, fontSize = 11.sp, lineHeight = 13.sp, color = SumoColors.MutedText)
+                        Text("新しい最高位（赤枠）", style = SumoTightTextStyle, fontSize = 11.sp, lineHeight = 13.sp, color = SumoColors.MutedText)
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         Box(
                             Modifier.size(12.dp).clip(RoundedCornerShape(3.dp))
                                 .background(SumoColors.Debut).border(0.6.dp, SumoColors.TableBorder, RoundedCornerShape(3.dp))
                         )
-                        Text("新昇段", style = SumoTightTextStyle, fontSize = 11.sp, lineHeight = 13.sp, color = SumoColors.MutedText)
+                        Text("新昇段（背景）", style = SumoTightTextStyle, fontSize = 11.sp, lineHeight = 13.sp, color = SumoColors.MutedText)
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         Box(
                             Modifier.size(12.dp).clip(RoundedCornerShape(3.dp))
                                 .background(SumoColors.Retired).border(0.6.dp, SumoColors.TableBorder, RoundedCornerShape(3.dp))
                         )
-                        Text("引退", style = SumoTightTextStyle, fontSize = 11.sp, lineHeight = 13.sp, color = SumoColors.MutedText)
+                        Text("引退（背景）", style = SumoTightTextStyle, fontSize = 11.sp, lineHeight = 13.sp, color = SumoColors.MutedText)
                     }
                 }
                 FlowRow(
@@ -605,7 +611,7 @@ fun BanzukeScreen(
                 if (filterHeya == null && filterPref == null) snap.rows
                 else snap.rows.filter { r ->
                     (filterHeya == null || r.heyaNameAtBasho == filterHeya) &&
-                        (filterPref == null || r.prefName == filterPref)
+                        (filterPref == null || formatBirthplace(r.prefName) == filterPref)
                 }
             }
             val snapPairedRows = remember(snap.rows, snapFilteredRows, snapDiv) {
@@ -743,7 +749,6 @@ fun BanzukeScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         val cleanRowName = remember(r.shikona) { cleanShikonaDisplay(r.shikona) }
-                        val cleanRowKana = remember(r.shikonaKana) { cleanShikonaDisplay(r.shikonaKana).ifBlank { null } }
                         LocalSumoImage(
                             db = db,
                             localPath = r.thumbLocalPath,
@@ -757,14 +762,16 @@ fun BanzukeScreen(
                             alignment = Alignment.TopCenter,
                             placeholderText = cleanRowName
                         )
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
-                                remember(cleanRowName, cleanRowKana) {
-                                    if (cleanRowKana == null) cleanRowName else "$cleanRowName（$cleanRowKana）"
-                                },
+                                text = cleanRowName,
+                                style = SumoTightTextStyle,
                                 fontSize = 15.sp,
+                                lineHeight = 18.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = SumoColors.Heading
+                                color = SumoColors.Heading,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             ClickableMetaLine(
                                 heyaName = r.heyaNameAtBasho,
@@ -802,14 +809,17 @@ fun BanzukeScreen(
                     key = { idx, k -> "km_${snapBashoId}_${k.rikishiId ?: "n"}_${k.newShikona}_$idx" },
                     contentType = { _, _ -> "event_card" }
                 ) { _, k ->
-                    val extra = remember(k.highestRank) { listOfNotNull(k.highestRank?.let { "最高位 $it" }) }
+                    val extra = remember(k.highestRank, k.rankJp) {
+                        val hr = normalizeCompactRankName(k.highestRank)
+                        val cur = k.rankJp?.removePrefix("東")?.removePrefix("西")?.trim()
+                        if (hr != null && hr != cur) listOf("最高位 $hr") else emptyList()
+                    }
                     EventCardRow(
                         db = db,
                         thumbPath = k.thumbLocalPath,
                         badge = k.rankJp,
                         primary = k.newShikona,
                         oldShikona = k.oldShikona,
-                        kana = k.kana,
                         heyaName = k.heyaName,
                         shusshin = k.shusshin,
                         extraParts = extra,
@@ -828,15 +838,15 @@ fun BanzukeScreen(
                     contentType = { _, _ -> "event_card" }
                 ) { _, s ->
                     val extra = remember(s.birthDateRaw, s.highestRank) {
-                        val notableRank = s.highestRank?.takeIf { !it.contains("前相撲") && !it.contains("番付外") }
+                        val notableRank = normalizeCompactRankName(s.highestRank)
+                            ?.takeIf { !it.contains("前相撲") && !it.contains("番付外") }
                         listOfNotNull(formatBirthDateJp(s.birthDateRaw, null), notableRank?.let { "最高位 $it" })
                     }
                     EventCardRow(
                         db = db,
                         thumbPath = s.thumbLocalPath,
-                        badge = "新弟子",
+                        badge = null,
                         primary = s.shikona,
-                        kana = s.kana,
                         heyaName = s.heyaName,
                         shusshin = s.shusshin,
                         extraParts = extra,
@@ -854,21 +864,25 @@ fun BanzukeScreen(
                     key = { idx, itRow -> "it_${snapBashoId}_${itRow.rikishiId ?: "n"}_${itRow.shikona}_$idx" },
                     contentType = { _, _ -> "event_card" }
                 ) { _, itRow ->
-                    val extra = remember(itRow.highestRank, itRow.careerWins, itRow.careerLosses) {
-                        val careerNote = if (itRow.careerWins != null && itRow.careerLosses != null) {
-                            "通算 ${itRow.careerWins}勝${itRow.careerLosses}敗"
+                    val extra = remember(itRow.highestRank, itRow.rankJp) {
+                        val hr = normalizeCompactRankName(itRow.highestRank)
+                        val cur = itRow.rankJp?.removePrefix("東")?.removePrefix("西")?.trim()
+                        if (hr != null && hr != cur) listOf("最高位 $hr") else emptyList()
+                    }
+                    val careerStat = remember(itRow.careerWins, itRow.careerLosses) {
+                        if (itRow.careerWins != null && itRow.careerLosses != null) {
+                            "${itRow.careerWins}勝${itRow.careerLosses}敗"
                         } else null
-                        listOfNotNull(itRow.highestRank?.let { "最高位 $it" }, careerNote)
                     }
                     EventCardRow(
                         db = db,
                         thumbPath = itRow.thumbLocalPath,
                         badge = itRow.rankJp,
                         primary = itRow.shikona,
-                        kana = itRow.kana,
                         heyaName = itRow.heyaName,
                         shusshin = itRow.shusshin,
                         extraParts = extra,
+                        trailingStat = careerStat,
                         onClick = itRow.rikishiId?.let { rid -> { onOpenRikishi(rid) } }
                     )
                 }
@@ -1117,15 +1131,14 @@ private fun EventCardRow(
     badge: String?,
     primary: String,
     oldShikona: String? = null,
-    kana: String?,
     heyaName: String?,
     shusshin: String?,
     extraParts: List<String>,
+    trailingStat: String? = null,
     onClick: (() -> Unit)?
 ) {
     val cleanPrimary = cleanShikonaDisplay(primary).ifBlank { primary }
     val cleanOld = oldShikona?.let(::cleanShikonaDisplay)?.ifBlank { null }
-    val cleanKana = kana?.let(::cleanShikonaDisplay)?.ifBlank { null }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1153,12 +1166,63 @@ private fun EventCardRow(
             placeholderText = cleanPrimary
         )
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-                itemVerticalAlignment = Alignment.CenterVertically
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                if (!badge.isNullOrBlank()) {
+                FlowRow(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (!badge.isNullOrBlank()) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(SumoColors.IndigoSoft)
+                                .padding(horizontal = 6.dp, vertical = 2.5.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                badge,
+                                style = SumoTightTextStyle,
+                                fontSize = 10.sp,
+                                lineHeight = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = SumoColors.Indigo,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                    if (cleanOld != null) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                cleanOld,
+                                style = SumoTightTextStyle,
+                                fontSize = 13.5.sp,
+                                lineHeight = 16.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = SumoColors.MutedText
+                            )
+                            HorizontalArrowGlyph(color = SumoColors.MutedText, size = 12.dp)
+                        }
+                    }
+                    Text(
+                        cleanPrimary,
+                        style = SumoTightTextStyle,
+                        fontSize = 14.5.sp,
+                        lineHeight = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (onClick != null) SumoColors.Link else SumoColors.Heading
+                    )
+                }
+                if (!trailingStat.isNullOrBlank()) {
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(5.dp))
@@ -1167,49 +1231,16 @@ private fun EventCardRow(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            badge,
+                            text = trailingStat,
                             style = SumoTightTextStyle,
-                            fontSize = 10.sp,
-                            lineHeight = 12.sp,
+                            fontSize = 10.5.sp,
+                            lineHeight = 12.5.sp,
                             fontWeight = FontWeight.Bold,
                             color = SumoColors.Indigo,
                             maxLines = 1,
                             softWrap = false
                         )
                     }
-                }
-                if (cleanOld != null) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text(
-                            cleanOld,
-                            style = SumoTightTextStyle,
-                            fontSize = 13.5.sp,
-                            lineHeight = 16.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = SumoColors.MutedText
-                        )
-                        HorizontalArrowGlyph(color = SumoColors.MutedText, size = 12.dp)
-                    }
-                }
-                Text(
-                    cleanPrimary,
-                    style = SumoTightTextStyle,
-                    fontSize = 14.5.sp,
-                    lineHeight = 17.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = if (onClick != null) SumoColors.Link else SumoColors.Heading
-                )
-                if (cleanKana != null) {
-                    Text(
-                        cleanKana,
-                        style = SumoTightTextStyle,
-                        fontSize = 11.sp,
-                        lineHeight = 13.sp,
-                        color = SumoColors.MutedText
-                    )
                 }
             }
             ClickableMetaLine(heyaName = heyaName, shusshin = shusshin, extraParts = extraParts)
@@ -1626,7 +1657,7 @@ private fun ModernBanzukeSideSlot(
                 }
 
                 Box(
-                    modifier = Modifier.height(15.dp),
+                    modifier = Modifier.heightIn(min = 15.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     if (!heyaLabel.isNullOrBlank()) {
@@ -1635,7 +1666,7 @@ private fun ModernBanzukeSideSlot(
                             text = heyaLabel,
                             style = SumoTightTextStyle,
                             fontSize = heyaFont,
-                            lineHeight = heyaFont,
+                            lineHeight = (heyaFont.value + 1.5f).sp,
                             fontWeight = FontWeight.Medium,
                             color = SumoColors.Link,
                             textAlign = TextAlign.Center,
@@ -1649,21 +1680,22 @@ private fun ModernBanzukeSideSlot(
                 }
 
                 Box(
-                    modifier = Modifier.height(14.dp),
+                    modifier = Modifier.heightIn(min = 14.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     if (!birthplaceLabel.isNullOrBlank()) {
-                        val bpFont = when {
-                            birthplaceLabel.length >= 13 -> 7.5.sp
-                            birthplaceLabel.length >= 11 -> 8.sp
-                            else -> 9.sp
+                        val bpBase = when {
+                            birthplaceLabel.length >= 13 -> 7.5f
+                            birthplaceLabel.length >= 11 -> 8f
+                            else -> 9f
                         }
+                        val bpFont = (bpBase * denseScaleFactor).sp
                         val bpSpacing = if (birthplaceLabel.length >= 11) (-0.3).sp else (-0.2).sp
                         Text(
                             text = birthplaceLabel,
                             style = SumoTightTextStyle,
                             fontSize = bpFont,
-                            lineHeight = bpFont,
+                            lineHeight = (bpFont.value + 1.5f).sp,
                             letterSpacing = bpSpacing,
                             color = SumoColors.MutedText,
                             textAlign = TextAlign.Center,
@@ -1767,8 +1799,10 @@ fun BashoPickerDialog(
                             BZ_VENUE_CITY_REGEX.find(raw)?.groupValues?.getOrNull(1)
                                 ?: raw.ifBlank { null }
                         }
-                        val subMeta = remember(b.year, b.month, city) {
-                            listOfNotNull("${b.year}年${b.month}月", city).joinToString("・")
+                        val subMeta = remember(b.nameJp, b.year, b.month, city) {
+                            val ym = "${b.year}年${b.month}月"
+                            val includeYm = !b.nameJp.contains(ym)
+                            listOfNotNull(if (includeYm) ym else null, city).joinToString("・")
                         }
                         Row(
                             modifier = Modifier
@@ -1800,15 +1834,17 @@ fun BashoPickerDialog(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                Text(
-                                    text = subMeta,
-                                    style = SumoTightTextStyle,
-                                    fontSize = 11.sp,
-                                    lineHeight = 13.5.sp,
-                                    color = SumoColors.MutedText,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                if (subMeta.isNotBlank()) {
+                                    Text(
+                                        text = subMeta,
+                                        style = SumoTightTextStyle,
+                                        fontSize = 11.sp,
+                                        lineHeight = 13.5.sp,
+                                        color = SumoColors.MutedText,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                             if (!b.sumodbLabel.isNullOrBlank()) {
                                 Box(

@@ -281,10 +281,15 @@ fun TorikumiScreen(
         val resolvedDay = if (!dayResolved) {
             // Active match day (todayInBasho): always allow landing on today even before Day N bouts are synced
             todayInBasho ?: days.filter { it <= 15 }.maxOrNull() ?: 1
+        } else if (showRaceMode && selectedDay == 16) {
+            days.filter { it <= 15 }.maxOrNull() ?: 15
         } else if (days.isNotEmpty() && selectedDay !in days && selectedDay != todayInBasho) {
             days.filter { it <= 15 }.maxOrNull() ?: days.max()
         } else {
             selectedDay
+        }
+        if (showRaceMode && selectedDay == 16 && resolvedDay != selectedDay) {
+            selectedDay = resolvedDay
         }
 
         suspend fun computeSenshurakuPending(undecided: Boolean, preloadedRace: List<YushoRaceEntry>? = null): Boolean {
@@ -406,7 +411,7 @@ fun TorikumiScreen(
 
     Column(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
         SumoTopBar(
-            title = "${currentBasho?.sumodbLabel ?: formatBashoIdJp(selectedBashoId)} 取組",
+            title = "${currentBasho?.sumodbLabel ?: formatBashoIdJp(selectedBashoId)} ${if (showRaceMode) "優勝争い" else "取組"}",
             subtitle = topSubtitle,
             onBack = onBack,
             actions = {
@@ -439,7 +444,12 @@ fun TorikumiScreen(
                     selected = showRaceMode,
                     columnsPerRow = 2,
                     modifier = Modifier.weight(0.32f),
-                    onSelect = { showRaceMode = it }
+                    onSelect = { nextRace ->
+                        showRaceMode = nextRace
+                        if (nextRace && selectedDay == 16) {
+                            selectedDay = availableDays?.filter { it <= 15 }?.maxOrNull() ?: 15
+                        }
+                    }
                 )
                 Row(
                     modifier = Modifier
@@ -465,7 +475,12 @@ fun TorikumiScreen(
                 selected = showRaceMode,
                 columnsPerRow = 2,
                 modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 7.dp, bottom = 5.dp),
-                onSelect = { showRaceMode = it }
+                onSelect = { nextRace ->
+                    showRaceMode = nextRace
+                    if (nextRace && selectedDay == 16) {
+                        selectedDay = availableDays?.filter { it <= 15 }?.maxOrNull() ?: 15
+                    }
+                }
             )
 
             Row(
@@ -507,6 +522,7 @@ fun TorikumiScreen(
             (1..15).firstOrNull { d -> computeBashoDayIsoDate(currentBasho, d) == todayJstIso }
         }
         fun isDayEnabled(d: Int): Boolean {
+            if (showRaceMode && d == 16) return false
             if (d == todayInCurrentBasho) return true
             val loaded = availableDays
             return if (loaded != null) {
@@ -706,20 +722,22 @@ fun TorikumiScreen(
                                         softWrap = false,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                    Text(
-                                        "${item.wins}-${item.losses}",
-                                        style = SumoTightTextStyle,
-                                        fontSize = 11.sp,
-                                        lineHeight = 13.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = SumoColors.Indigo,
-                                        textAlign = TextAlign.Center,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        modifier = Modifier
-                                            .width(if (compactPhone) 34.dp else 38.dp)
-                                            .clickable { onOpenRikishiBasho(item.rikishiId, snapBashoId) }
-                                    )
+                                    if (snapDiv <= 2) {
+                                        Text(
+                                            "${item.wins}-${item.losses}",
+                                            style = SumoTightTextStyle,
+                                            fontSize = 11.sp,
+                                            lineHeight = 13.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = SumoColors.Indigo,
+                                            textAlign = TextAlign.Center,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            modifier = Modifier
+                                                .width(if (compactPhone) 34.dp else 38.dp)
+                                                .clickable { onOpenRikishiBasho(item.rikishiId, snapBashoId) }
+                                        )
+                                    }
                                     Box(
                                         modifier = Modifier
                                             .weight(1f)
@@ -751,7 +769,7 @@ fun TorikumiScreen(
                     title = "取組_${snap.bashoId}_${DivisionNames.nameOf(snapDiv)}_${snapDayTitle}",
                     itemCount = snapBouts.size,
                     alwaysFull = true,
-                    headerItemCount = 1,
+                    headerItemCount = if (snapBouts.isNotEmpty() && boutCols == 1) 2 else 1,
                     itemsPerRow = boutCols
                 )
                 val boutRows = remember(snapBouts, boutCols) { snapBouts.chunked(boutCols) }
@@ -759,6 +777,53 @@ fun TorikumiScreen(
                     LazyColumn(state = pageListState, modifier = Modifier.fillMaxSize().captureViewport(boutsCaptureTarget), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         item(key = "bouts_banner", contentType = "banner") {
                             SectionBanner("${DivisionNames.nameOf(snapDiv)} $snapDayTitle", "${snapBouts.size}番")
+                        }
+                        if (snapBouts.isNotEmpty() && boutCols == 1) {
+                            item(key = "bouts_col_hdr", contentType = "col_hdr") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(SumoColors.IndigoSoft)
+                                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        "東方",
+                                        style = SumoTightTextStyle,
+                                        fontSize = 11.sp,
+                                        lineHeight = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = SumoColors.Indigo,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        "決まり手",
+                                        style = SumoTightTextStyle,
+                                        fontSize = 10.sp,
+                                        lineHeight = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = SumoColors.MutedText,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.width(80.dp)
+                                    )
+                                    Text(
+                                        "西方",
+                                        style = SumoTightTextStyle,
+                                        fontSize = 11.sp,
+                                        lineHeight = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = SumoColors.Indigo,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
                         }
                         if (snapBouts.isEmpty()) {
                             item(key = "bouts_empty", contentType = "empty") {
@@ -1082,11 +1147,13 @@ fun TorikumiBoutRow(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterHorizontally)
                 ) {
-                    ResultMarkGlyph(eastMark, size = if (eastMark == '★') 12.5.dp else 10.5.dp)
-                    val eRank = bout.eastRank ?: ""
+                    if (eastMark != '-') {
+                        ResultMarkGlyph(eastMark, size = if (eastMark == '★') 12.5.dp else 10.5.dp)
+                    }
+                    val eRank = remember(bout.eastRank) { (bout.eastRank ?: "").removePrefix("東").trim() }
                     val eRankSp = when {
-                        eRank.length >= 8 -> 8.5.sp
-                        eRank.length >= 6 -> 9.sp
+                        eRank.length >= 7 -> 8.5.sp
+                        eRank.length >= 5 -> 9.sp
                         else -> 10.sp
                     }
                     Text(
@@ -1115,6 +1182,7 @@ fun TorikumiBoutRow(
                     overflow = TextOverflow.Ellipsis
                 )
                 if (hasAnyRecord) {
+                    val recPad = if (onOpenRikishiBasho != null && bout.eastRikishiId > 0) 2.dp else 0.dp
                     if (!eastRec.isNullOrBlank()) {
                         val eRecSp = if (eastRec.length >= 8) 9.5.sp else 11.sp
                         Text(
@@ -1136,7 +1204,16 @@ fun TorikumiBoutRow(
                             }
                         )
                     } else {
-                        Spacer(Modifier.height(16.5.dp))
+                        Text(
+                            text = " ",
+                            style = SumoTightTextStyle,
+                            fontSize = 11.sp,
+                            lineHeight = 12.5.sp,
+                            color = Color.Transparent,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(vertical = recPad)
+                        )
                     }
                 }
             }
@@ -1157,7 +1234,7 @@ fun TorikumiBoutRow(
                 !isFusen && kim != null && db.peekKimariteIdxSync(kim) != null
             }
             val displayText = when {
-                isFusen -> if (eastWon || westWon) "不戦勝" else "不戦敗"
+                isFusen -> "不戦"
                 kim != null -> kim
                 isDraw -> "引分"
                 else -> "—"
@@ -1202,6 +1279,7 @@ fun TorikumiBoutRow(
                 )
             }
             if (h2h != null && onOpenOpponent != null && bout.eastRikishiId > 0 && bout.westRikishiId > 0) {
+                val isFirstMeeting = h2h.total <= 0
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1213,13 +1291,13 @@ fun TorikumiBoutRow(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = if (h2h.total > 0) "${h2h.winsFirst}-${h2h.winsSecond}" else "0-0",
+                        text = if (isFirstMeeting) "初対戦" else "${h2h.winsFirst}-${h2h.winsSecond}",
                         style = SumoTightTextStyle,
-                        fontSize = 12.5.sp,
+                        fontSize = if (isFirstMeeting) 10.5.sp else 12.5.sp,
                         lineHeight = 14.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        letterSpacing = 0.3.sp,
-                        color = SumoColors.Link,
+                        fontWeight = if (isFirstMeeting) FontWeight.Bold else FontWeight.ExtraBold,
+                        letterSpacing = if (isFirstMeeting) 0.sp else 0.3.sp,
+                        color = if (isFirstMeeting) SumoColors.MutedText else SumoColors.Link,
                         maxLines = 1,
                         softWrap = false
                     )
@@ -1245,10 +1323,10 @@ fun TorikumiBoutRow(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterHorizontally)
                 ) {
-                    val wRank = bout.westRank ?: ""
+                    val wRank = remember(bout.westRank) { (bout.westRank ?: "").removePrefix("西").trim() }
                     val wRankSp = when {
-                        wRank.length >= 8 -> 8.5.sp
-                        wRank.length >= 6 -> 9.sp
+                        wRank.length >= 7 -> 8.5.sp
+                        wRank.length >= 5 -> 9.sp
                         else -> 10.sp
                     }
                     Text(
@@ -1262,7 +1340,9 @@ fun TorikumiBoutRow(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
-                    ResultMarkGlyph(westMark, size = if (westMark == '★') 12.5.dp else 10.5.dp)
+                    if (westMark != '-') {
+                        ResultMarkGlyph(westMark, size = if (westMark == '★') 12.5.dp else 10.5.dp)
+                    }
                 }
                 val wNameSp = adaptiveBoutShikonaSp(westName.length)
                 Text(
@@ -1278,6 +1358,7 @@ fun TorikumiBoutRow(
                     overflow = TextOverflow.Ellipsis
                 )
                 if (hasAnyRecord) {
+                    val recPad = if (onOpenRikishiBasho != null && bout.westRikishiId > 0) 2.dp else 0.dp
                     if (!westRec.isNullOrBlank()) {
                         val wRecSp = if (westRec.length >= 8) 9.5.sp else 11.sp
                         Text(
@@ -1299,7 +1380,16 @@ fun TorikumiBoutRow(
                             }
                         )
                     } else {
-                        Spacer(Modifier.height(16.5.dp))
+                        Text(
+                            text = " ",
+                            style = SumoTightTextStyle,
+                            fontSize = 11.sp,
+                            lineHeight = 12.5.sp,
+                            color = Color.Transparent,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(vertical = recPad)
+                        )
                     }
                 }
             }
