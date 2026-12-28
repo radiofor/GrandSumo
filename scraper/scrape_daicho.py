@@ -618,7 +618,8 @@ def run_champions_and_basho_discovery(
         done_cnt = 0
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
             for bid, award_rows in pool.map(_fetch_champ, todo_champ):
-                conn.execute("DELETE FROM basho_awards WHERE basho_id = ?", (bid,))
+                if award_rows:
+                    conn.execute("DELETE FROM basho_awards WHERE basho_id = ?", (bid,))
                 for ar in award_rows:
                     conn.execute(
                         """
@@ -863,6 +864,8 @@ def run_torikumi(
                     mark_task(conn, f"torikumi:{bid}:{k}:{d}", "error", 0, err[:200])
                     err_cnt += 1
                     print(f"  ERROR torikumi:{bid}:{k}:{d} -> {err[:120]}", flush=True)
+                    continue
+                if not bouts:
                     continue
                 conn.execute(
                     "DELETE FROM torikumi WHERE basho_id = ? AND division_code = ? AND day = ?",

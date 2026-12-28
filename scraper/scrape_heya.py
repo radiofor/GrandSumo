@@ -610,6 +610,11 @@ def upsert_heya(conn, row: Dict[str, Any]) -> None:
 
 
 def upsert_roster(conn, heya_id: int, roster_rows: List[Dict[str, Any]]) -> None:
+    if not roster_rows:
+        prev_cnt = conn.execute("SELECT COUNT(*) FROM heya_rikishi_roster WHERE heya_id = ?", (heya_id,)).fetchone()[0]
+        if prev_cnt >= 2:
+            print(f"  Warning: heya_id={heya_id} parsed 0 roster rows (had {prev_cnt}); preserving existing.", flush=True)
+            return
     conn.execute("DELETE FROM heya_rikishi_roster WHERE heya_id = ?", (heya_id,))
     ts = now_iso()
     for r in roster_rows:

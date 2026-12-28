@@ -1252,19 +1252,63 @@ class SyncEngine(
                         }
                     }
                 } else if (tbl in BASHO_SCOPED_REPLACE_TABLES) {
-                    val bids = HashSet<String>()
+                    val bidCounts = HashMap<String, Int>()
                     for (i in 0 until rows.length()) {
                         val bid = rows.getJSONObject(i).optString("basho_id", "")
-                        if (bid.isNotBlank()) bids.add(bid)
+                        if (bid.isNotBlank()) bidCounts[bid] = (bidCounts[bid] ?: 0) + 1
                     }
-                    bids.forEach { bid ->
-                        d.execSQL("DELETE FROM $tbl WHERE basho_id = ?", arrayOf<Any>(bid))
+                    bidCounts.forEach { (bid, pcnt) ->
+                        if (tbl == "banzuke") {
+                            val exCnt = d.rawQuery(
+                                "SELECT COUNT(*) FROM banzuke WHERE basho_id = ?",
+                                arrayOf(bid)
+                            ).use { c -> if (c.moveToFirst() && !c.isNull(0)) c.getInt(0) else 0 }
+                            if (pcnt >= 400 || exCnt == 0 || pcnt >= (exCnt * 4) / 5) {
+                                d.execSQL("DELETE FROM banzuke WHERE basho_id = ?", arrayOf<Any>(bid))
+                            }
+                        } else {
+                            d.execSQL("DELETE FROM $tbl WHERE basho_id = ?", arrayOf<Any>(bid))
+                        }
                     }
-                    if (tbl == "banzuke") patchedBanzukeBashos.addAll(bids)
-                    if (tbl == "basho_kaimei") patchedKaimeiBashos.addAll(bids)
-                    if (tbl == "all_time_yusho" || tbl == "all_time_sansho") awardPatchedBashos.addAll(bids)
+                    if (tbl == "banzuke") patchedBanzukeBashos.addAll(bidCounts.keys)
+                    if (tbl == "basho_kaimei") patchedKaimeiBashos.addAll(bidCounts.keys)
+                    if (tbl == "all_time_yusho" || tbl == "all_time_sansho") awardPatchedBashos.addAll(bidCounts.keys)
                 } else if ((tbl == "heya_rikishi_roster" || tbl == "heya_staff") && rows.length() >= 100) {
-                    d.execSQL("DELETE FROM $tbl")
+                    val knownHeyaIds = HashSet<Int>()
+                    val patchHeyaArr = tablesObj.optJSONArray("heya")
+                    if (patchHeyaArr != null && patchHeyaArr.length() > 0) {
+                        for (i in 0 until patchHeyaArr.length()) {
+                            val hid = patchHeyaArr.getJSONObject(i).optInt("heya_id", 0)
+                            if (hid > 0) knownHeyaIds.add(hid)
+                        }
+                    } else {
+                        d.rawQuery("SELECT heya_id FROM heya", null).use { c ->
+                            while (c.moveToNext()) knownHeyaIds.add(c.getInt(0))
+                        }
+                    }
+                    val patchHeyaIds = HashSet<Int>()
+                    val shishoHeyaIds = HashSet<Int>()
+                    for (i in 0 until rows.length()) {
+                        val r = rows.getJSONObject(i)
+                        val hid = r.optInt("heya_id", 0)
+                        if (hid > 0) {
+                            patchHeyaIds.add(hid)
+                            if (tbl == "heya_staff" && r.optString("role", "") == "shisho") {
+                                shishoHeyaIds.add(hid)
+                            }
+                        }
+                    }
+                    val completeCover = knownHeyaIds.isNotEmpty() &&
+                        patchHeyaIds.containsAll(knownHeyaIds) &&
+                        (tbl != "heya_staff" || shishoHeyaIds.containsAll(knownHeyaIds))
+                    if (completeCover) {
+                        d.execSQL("DELETE FROM $tbl")
+                    } else {
+                        // Guard against incomplete cloud patches: replace only stables present in this patch
+                        patchHeyaIds.forEach { hid ->
+                            d.execSQL("DELETE FROM $tbl WHERE heya_id = ?", arrayOf<Any>(hid))
+                        }
+                    }
                     if (tbl == "heya_rikishi_roster") patchedHeyaRoster = true
                 } else if (tbl == "rikishi_questionnaire") {
                     val nskIds = HashSet<Int>()
@@ -3484,54 +3528,69 @@ class SyncEngine(
                 insertedNewBasho = true
             }
 
-            d.execSQL(
-                "DELETE FROM torikumi WHERE basho_id = ? AND day = ? AND is_playoff = ?",
-                arrayOf<Any>(bashoId, storeDay, isPlayoff)
-            )
-
-            for (pb in parsed) {
-                val eRid = ensureRikishiId(d, sdbToRid, pb.eSdb, pb.eShikona, pb.eRank) { rikishiInserted = true }
-                val wRid = ensureRikishiId(d, sdbToRid, pb.wSdb, pb.wShikona, pb.wRank) { rikishiInserted = true }
-                val kimId = pb.kimName?.let { kimNameToId[it] }
-                val (winnerSide, isFusen, winnerRid) = resolveBoutOutcome(pb, eRid, wRid)
-
-                val cv = ContentValues().apply {
-                    put("basho_id", bashoId)
-                    put("division_code", pb.divCode)
-                    put("day", storeDay)
-                    if (!liveBoutDate.isNullOrBlank()) put("bout_date", liveBoutDate)
-                    put("is_playoff", isPlayoff)
-                    put("bout_order", pb.boutOrder)
-                    put("east_rikishi_id", eRid)
-                    put("east_rank", pb.eRank)
-                    put("east_shikona", pb.eShikona)
-                    put("east_record_raw", pb.eRec)
-                    put("west_rikishi_id", wRid)
-                    put("west_rank", pb.wRank)
-                    put("west_shikona", pb.wShikona)
-                    put("west_record_raw", pb.wRec)
-                    put("winner_side", winnerSide)
-                    if (winnerRid != null) put("winner_rikishi_id", winnerRid) else putNull("winner_rikishi_id")
-                    put("is_fusensho", isFusen)
-                    if (kimId != null) put("kimarite_id", kimId) else putNull("kimarite_id")
-                    put("kimarite_name", pb.kimName)
-                    put("youtube_url", pb.ytUrl)
+            // Replace per division so a partial HTML page missing a division never wipes existing bouts
+            val parsedByDiv = parsed.groupBy { it.divCode }
+            for ((divCode, divBouts) in parsedByDiv) {
+                val localDivDecided = d.rawQuery(
+                    "SELECT SUM(CASE WHEN (winner_side IS NOT NULL AND winner_side != '' AND winner_side != 'none') OR is_fusensho = 1 THEN 1 ELSE 0 END) " +
+                        "FROM torikumi WHERE basho_id = ? AND day = ? AND is_playoff = ? AND division_code = ?",
+                    arrayOf(bashoId, storeDay.toString(), isPlayoff.toString(), divCode.toString())
+                ).use { c -> if (c.moveToFirst() && !c.isNull(0)) c.getInt(0) else 0 }
+                val incomingDivDecided = divBouts.count { pb ->
+                    val (ws, fs, _) = resolveBoutOutcome(pb, 1, 2)
+                    (ws.isNotBlank() && ws != "none") || fs == 1
                 }
-                d.insert("torikumi", null, cv)
-                upserted++
+                if (localDivDecided > incomingDivDecided) continue
 
-                if (shouldUpdateBanzukeRec) {
-                    if (!pb.eRec.isNullOrBlank()) {
-                        d.execSQL(
-                            "UPDATE banzuke SET record_raw = ? WHERE basho_id = ? AND rikishi_id = ? AND (record_raw IS NULL OR record_raw = '')",
-                            arrayOf<Any>(pb.eRec, bashoId, eRid)
-                        )
+                d.execSQL(
+                    "DELETE FROM torikumi WHERE basho_id = ? AND day = ? AND is_playoff = ? AND division_code = ?",
+                    arrayOf<Any>(bashoId, storeDay, isPlayoff, divCode)
+                )
+
+                for (pb in divBouts) {
+                    val eRid = ensureRikishiId(d, sdbToRid, pb.eSdb, pb.eShikona, pb.eRank) { rikishiInserted = true }
+                    val wRid = ensureRikishiId(d, sdbToRid, pb.wSdb, pb.wShikona, pb.wRank) { rikishiInserted = true }
+                    val kimId = pb.kimName?.let { kimNameToId[it] }
+                    val (winnerSide, isFusen, winnerRid) = resolveBoutOutcome(pb, eRid, wRid)
+
+                    val cv = ContentValues().apply {
+                        put("basho_id", bashoId)
+                        put("division_code", pb.divCode)
+                        put("day", storeDay)
+                        if (!liveBoutDate.isNullOrBlank()) put("bout_date", liveBoutDate)
+                        put("is_playoff", isPlayoff)
+                        put("bout_order", pb.boutOrder)
+                        put("east_rikishi_id", eRid)
+                        put("east_rank", pb.eRank)
+                        put("east_shikona", pb.eShikona)
+                        put("east_record_raw", pb.eRec)
+                        put("west_rikishi_id", wRid)
+                        put("west_rank", pb.wRank)
+                        put("west_shikona", pb.wShikona)
+                        put("west_record_raw", pb.wRec)
+                        put("winner_side", winnerSide)
+                        if (winnerRid != null) put("winner_rikishi_id", winnerRid) else putNull("winner_rikishi_id")
+                        put("is_fusensho", isFusen)
+                        if (kimId != null) put("kimarite_id", kimId) else putNull("kimarite_id")
+                        put("kimarite_name", pb.kimName)
+                        put("youtube_url", pb.ytUrl)
                     }
-                    if (!pb.wRec.isNullOrBlank()) {
-                        d.execSQL(
-                            "UPDATE banzuke SET record_raw = ? WHERE basho_id = ? AND rikishi_id = ? AND (record_raw IS NULL OR record_raw = '')",
-                            arrayOf<Any>(pb.wRec, bashoId, wRid)
-                        )
+                    d.insert("torikumi", null, cv)
+                    upserted++
+
+                    if (shouldUpdateBanzukeRec) {
+                        if (!pb.eRec.isNullOrBlank()) {
+                            d.execSQL(
+                                "UPDATE banzuke SET record_raw = ? WHERE basho_id = ? AND rikishi_id = ? AND (record_raw IS NULL OR record_raw = '')",
+                                arrayOf<Any>(pb.eRec, bashoId, eRid)
+                            )
+                        }
+                        if (!pb.wRec.isNullOrBlank()) {
+                            d.execSQL(
+                                "UPDATE banzuke SET record_raw = ? WHERE basho_id = ? AND rikishi_id = ? AND (record_raw IS NULL OR record_raw = '')",
+                                arrayOf<Any>(pb.wRec, bashoId, wRid)
+                            )
+                        }
                     }
                 }
             }
@@ -4355,38 +4414,44 @@ class SyncEngine(
                 }
             }
 
-            // 4. Upsert official Kaimei (改名)
+            // 4. Upsert official Kaimei (改名) — only replace when incoming list does not shrink existing rows
             if (kaimeiList.isNotEmpty()) {
-                d.execSQL("DELETE FROM basho_kaimei WHERE basho_id = ?", arrayOf(jsaBashoId))
-                kaimeiList.forEachIndexed { idx, km ->
-                    val rid = nameToRid[km.newShikona]
-                    val rawRk = km.rankRaw.trim()
-                    val rkDisp = if (rawRk.contains("番付外") || rawRk.contains("前相") || rawRk.contains("新弟子")) {
-                        rawRk
-                    } else {
-                        val inferredDiv = when {
-                            rawRk.contains("序ノ口") || rawRk.contains("序の口") -> 6
-                            rawRk.contains("序二段") -> 5
-                            rawRk.contains("三段目") -> 4
-                            rawRk.contains("幕下") -> 3
-                            rawRk.contains("十両") -> 2
-                            else -> 1
+                val exKmCnt = d.rawQuery(
+                    "SELECT COUNT(*) FROM basho_kaimei WHERE basho_id = ?",
+                    arrayOf(jsaBashoId)
+                ).use { c -> if (c.moveToFirst() && !c.isNull(0)) c.getInt(0) else 0 }
+                if (kaimeiList.size >= exKmCnt) {
+                    d.execSQL("DELETE FROM basho_kaimei WHERE basho_id = ?", arrayOf(jsaBashoId))
+                    kaimeiList.forEachIndexed { idx, km ->
+                        val rid = nameToRid[km.newShikona]
+                        val rawRk = km.rankRaw.trim()
+                        val rkDisp = if (rawRk.contains("番付外") || rawRk.contains("前相") || rawRk.contains("新弟子")) {
+                            rawRk
+                        } else {
+                            val inferredDiv = when {
+                                rawRk.contains("序ノ口") || rawRk.contains("序の口") -> 6
+                                rawRk.contains("序二段") -> 5
+                                rawRk.contains("三段目") -> 4
+                                rawRk.contains("幕下") -> 3
+                                rawRk.contains("十両") -> 2
+                                else -> 1
+                            }
+                            val (side, _, rShort, _) = parseJsaRank(rawRk, inferredDiv)
+                            "${if (side == "east") "東" else "西"}$rShort"
                         }
-                        val (side, _, rShort, _) = parseJsaRank(rawRk, inferredDiv)
-                        "${if (side == "east") "東" else "西"}$rShort"
-                    }
-                    val kcv = ContentValues().apply {
-                        put("basho_id", jsaBashoId)
-                        put("sort_order", idx + 1)
-                        put("rank_jp", rkDisp)
-                        if (rid != null) put("rikishi_id", rid)
-                        put("new_shikona", km.newShikona)
-                        if (km.kana != null) put("kana", km.kana)
-                        put("old_shikona", km.oldShikona)
-                    }
-                    d.insertWithOnConflict("basho_kaimei", null, kcv, SQLiteDatabase.CONFLICT_REPLACE)
-                    if (rid != null) {
-                        appendShikonaHistoryIfChanged(rid, km.oldShikona, km.newShikona, km.kana)
+                        val kcv = ContentValues().apply {
+                            put("basho_id", jsaBashoId)
+                            put("sort_order", idx + 1)
+                            put("rank_jp", rkDisp)
+                            if (rid != null) put("rikishi_id", rid)
+                            put("new_shikona", km.newShikona)
+                            if (km.kana != null) put("kana", km.kana)
+                            put("old_shikona", km.oldShikona)
+                        }
+                        d.insertWithOnConflict("basho_kaimei", null, kcv, SQLiteDatabase.CONFLICT_REPLACE)
+                        if (rid != null) {
+                            appendShikonaHistoryIfChanged(rid, km.oldShikona, km.newShikona, km.kana)
+                        }
                     }
                 }
             }
@@ -4852,53 +4917,59 @@ class SyncEngine(
             }
 
             if (sanshoEntries.isNotEmpty()) {
-                d.execSQL("DELETE FROM all_time_sansho WHERE basho_id = ?", arrayOf(finishedBashoId))
-                val awardOrder = HashMap<String, Int>()
-                for (e in sanshoEntries) {
-                    val ord = (awardOrder[e.awardName] ?: 0) + 1
-                    awardOrder[e.awardName] = ord
-                    val rid = e.nskId?.let { nskToRid[it]?.first }
-                        ?: e.sumodbId?.let { sdbToRid[it] }
-                        ?: shortNameToRid[e.shikona.substringBefore(" ").trim()]
-                    val sdbId = e.sumodbId ?: e.nskId?.let { nskToRid[it]?.second }
-                    val bzInfo = rid?.let { bzInfoByRid[it] }
-                    val rankJp = bzInfo?.first ?: e.rankJp
-                    val dispShikona = bzInfo?.second?.ifBlank { null } ?: e.shikona
-                    val countNote = e.countNote ?: if (rid != null) {
-                        val prevCnt = d.rawQuery(
-                            "SELECT COUNT(*) FROM all_time_sansho WHERE rikishi_id = ? AND award_name = ? AND basho_id < ?",
-                            arrayOf(rid.toString(), e.awardName, finishedBashoId)
-                        ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
-                        "${prevCnt + 1}回目"
-                    } else null
-                    val dispTxt = buildString {
-                        if (!rankJp.isNullOrBlank()) append(rankJp).append(' ')
-                        append(dispShikona)
-                        if (!countNote.isNullOrBlank()) append(" (").append(countNote).append(')')
-                    }
-
-                    val cv = ContentValues().apply {
-                        put("basho_id", finishedBashoId)
-                        put("basho_label", eraLabel)
-                        put("award_name", e.awardName)
-                        put("sort_order", ord)
-                        if (sdbId != null) put("sumodb_id", sdbId)
-                        if (rid != null) put("rikishi_id", rid)
-                        if (!rankJp.isNullOrBlank()) put("rank_jp", rankJp)
-                        put("shikona", dispShikona)
-                        if (!countNote.isNullOrBlank()) put("award_count_note", countNote)
-                        put("display_text", dispTxt)
-                    }
-                    d.insertWithOnConflict("all_time_sansho", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
-
-                    if (rid != null) {
-                        val ch = when (e.awardName) {
-                            "技能賞" -> '技'
-                            "殊勲賞" -> '殊'
-                            "敢闘賞" -> '敢'
-                            else -> null
+                val exSanshoCnt = d.rawQuery(
+                    "SELECT COUNT(*) FROM all_time_sansho WHERE basho_id = ?",
+                    arrayOf(finishedBashoId)
+                ).use { c -> if (c.moveToFirst() && !c.isNull(0)) c.getInt(0) else 0 }
+                if (sanshoEntries.size >= exSanshoCnt) {
+                    d.execSQL("DELETE FROM all_time_sansho WHERE basho_id = ?", arrayOf(finishedBashoId))
+                    val awardOrder = HashMap<String, Int>()
+                    for (e in sanshoEntries) {
+                        val ord = (awardOrder[e.awardName] ?: 0) + 1
+                        awardOrder[e.awardName] = ord
+                        val rid = e.nskId?.let { nskToRid[it]?.first }
+                            ?: e.sumodbId?.let { sdbToRid[it] }
+                            ?: shortNameToRid[e.shikona.substringBefore(" ").trim()]
+                        val sdbId = e.sumodbId ?: e.nskId?.let { nskToRid[it]?.second }
+                        val bzInfo = rid?.let { bzInfoByRid[it] }
+                        val rankJp = bzInfo?.first ?: e.rankJp
+                        val dispShikona = bzInfo?.second?.ifBlank { null } ?: e.shikona
+                        val countNote = e.countNote ?: if (rid != null) {
+                            val prevCnt = d.rawQuery(
+                                "SELECT COUNT(*) FROM all_time_sansho WHERE rikishi_id = ? AND award_name = ? AND basho_id < ?",
+                                arrayOf(rid.toString(), e.awardName, finishedBashoId)
+                            ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+                            "${prevCnt + 1}回目"
+                        } else null
+                        val dispTxt = buildString {
+                            if (!rankJp.isNullOrBlank()) append(rankJp).append(' ')
+                            append(dispShikona)
+                            if (!countNote.isNullOrBlank()) append(" (").append(countNote).append(')')
                         }
-                        if (ch != null) sanshoMarksByRid.getOrPut(rid) { LinkedHashSet() }.add(ch)
+
+                        val cv = ContentValues().apply {
+                            put("basho_id", finishedBashoId)
+                            put("basho_label", eraLabel)
+                            put("award_name", e.awardName)
+                            put("sort_order", ord)
+                            if (sdbId != null) put("sumodb_id", sdbId)
+                            if (rid != null) put("rikishi_id", rid)
+                            if (!rankJp.isNullOrBlank()) put("rank_jp", rankJp)
+                            put("shikona", dispShikona)
+                            if (!countNote.isNullOrBlank()) put("award_count_note", countNote)
+                            put("display_text", dispTxt)
+                        }
+                        d.insertWithOnConflict("all_time_sansho", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+
+                        if (rid != null) {
+                            val ch = when (e.awardName) {
+                                "技能賞" -> '技'
+                                "殊勲賞" -> '殊'
+                                "敢闘賞" -> '敢'
+                                else -> null
+                            }
+                            if (ch != null) sanshoMarksByRid.getOrPut(rid) { LinkedHashSet() }.add(ch)
+                        }
                     }
                 }
 

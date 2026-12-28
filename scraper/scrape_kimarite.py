@@ -602,8 +602,9 @@ def main() -> None:
                 ),
             )
 
-        # Upsert top rikishi rows
-        conn.execute("DELETE FROM kimarite_top_rikishi")
+        # Upsert top rikishi rows (never wipe existing table if nothing was parsed)
+        if any(e.get("top_rikishi") for e in master_entries):
+            conn.execute("DELETE FROM kimarite_top_rikishi")
         top_total = 0
         top_linked = 0
         for e in master_entries:
@@ -632,8 +633,9 @@ def main() -> None:
                     ),
                 )
 
-        # Upsert rare winner bout rows
-        conn.execute("DELETE FROM kimarite_rare_winners")
+        # Upsert rare winner bout rows (never wipe existing table if nothing was parsed)
+        if any(e.get("rare_winners") for e in master_entries):
+            conn.execute("DELETE FROM kimarite_rare_winners")
         rare_total = 0
         rare_linked = 0
         for e in master_entries:

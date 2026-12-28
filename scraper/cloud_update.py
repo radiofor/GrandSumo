@@ -931,38 +931,42 @@ def update_banzuke_from_jsa(
                 if new_name and old_name:
                     parsed_km.append((rk_raw, new_name, kana, old_name))
             if parsed_km:
-                conn.execute("DELETE FROM basho_kaimei WHERE basho_id = ?", (basho_id,))
-                for idx, (rk_raw, new_name, kana, old_name) in enumerate(parsed_km, 1):
-                    rid = div_name_to_rid.get(new_name)
-                    sdb_id = None
-                    if rid:
-                        touched_rids.add(rid)
-                        r_sdb = conn.execute("SELECT sumodb_id FROM rikishi WHERE id = ?", (rid,)).fetchone()
-                        sdb_id = r_sdb[0] if r_sdb else None
-                    raw_rk_clean = clean_text(rk_raw)
-                    if any(tok in raw_rk_clean for tok in ("番付外", "前相", "新弟子")):
-                        rk_short_disp = raw_rk_clean
-                    else:
-                        inferred_div = (
-                            6 if ("序ノ口" in raw_rk_clean or "序の口" in raw_rk_clean)
-                            else 5 if "序二段" in raw_rk_clean
-                            else 4 if "三段目" in raw_rk_clean
-                            else 3 if "幕下" in raw_rk_clean
-                            else 2 if "十両" in raw_rk_clean
-                            else 1
+                ex_km_cnt = conn.execute("SELECT COUNT(*) FROM basho_kaimei WHERE basho_id = ?", (basho_id,)).fetchone()[0]
+                if len(parsed_km) >= int(ex_km_cnt or 0):
+                    conn.execute("DELETE FROM basho_kaimei WHERE basho_id = ?", (basho_id,))
+                    for idx, (rk_raw, new_name, kana, old_name) in enumerate(parsed_km, 1):
+                        rid = div_name_to_rid.get(new_name)
+                        sdb_id = None
+                        if rid:
+                            touched_rids.add(rid)
+                            r_sdb = conn.execute("SELECT sumodb_id FROM rikishi WHERE id = ?", (rid,)).fetchone()
+                            sdb_id = r_sdb[0] if r_sdb else None
+                        raw_rk_clean = clean_text(rk_raw)
+                        if any(tok in raw_rk_clean for tok in ("番付外", "前相", "新弟子")):
+                            rk_short_disp = raw_rk_clean
+                        else:
+                            inferred_div = (
+                                6 if ("序ノ口" in raw_rk_clean or "序の口" in raw_rk_clean)
+                                else 5 if "序二段" in raw_rk_clean
+                                else 4 if "三段目" in raw_rk_clean
+                                else 3 if "幕下" in raw_rk_clean
+                                else 2 if "十両" in raw_rk_clean
+                                else 1
+                            )
+                            side, _, r_short, _ = _parse_jsa_rank(raw_rk_clean, inferred_div)
+                            rk_short_disp = f"{'東' if side == 'east' else '西'}{r_short}"
+                        conn.execute(
+                            """
+                            INSERT INTO basho_kaimei (basho_id, sort_order, rank_jp, sumodb_id, rikishi_id, new_shikona, kana, old_shikona)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (basho_id, idx, rk_short_disp, sdb_id, rid, new_name, kana, old_name),
                         )
-                        side, _, r_short, _ = _parse_jsa_rank(raw_rk_clean, inferred_div)
-                        rk_short_disp = f"{'東' if side == 'east' else '西'}{r_short}"
-                    conn.execute(
-                        """
-                        INSERT INTO basho_kaimei (basho_id, sort_order, rank_jp, sumodb_id, rikishi_id, new_shikona, kana, old_shikona)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        (basho_id, idx, rk_short_disp, sdb_id, rid, new_name, kana, old_name),
-                    )
-                    if rid:
-                        _append_shikona_history_db(conn, rid, basho_id, old_name, new_name, kana)
-                    km_count += 1
+                        if rid:
+                            _append_shikona_history_db(conn, rid, basho_id, old_name, new_name, kana)
+                        km_count += 1
+                else:
+                    print(f"[CloudUpdate] Warning: JSA kaimei {basho_id} has fewer rows ({len(parsed_km)} < {ex_km_cnt}); keeping existing.", flush=True)
     except Exception as e:
         print(f"[CloudUpdate] Info: JSA kaimei fetch skipped ({e})", flush=True)
 
@@ -1155,88 +1159,102 @@ def update_banzuke_and_events(
                 (rid, basho_id, e["height_cm"], e["weight_kg"]),
             )
 
-    # Kaimei / Shindeshi / Intai (delete prior rows for basho only when non-empty parsed list is present)
+    # Kaimei / Shindeshi / Intai (replace only when new source has >= existing rows so lagging sources never shrink lists)
     if parsed["kaimei"]:
-        conn.execute("DELETE FROM basho_kaimei WHERE basho_id = ?", (basho_id,))
-    for km in parsed["kaimei"]:
-        rid = sdb_to_rid.get(km["sumodb_id"]) if km["sumodb_id"] else None
-        if rid:
-            touched_rids.add(rid)
-        conn.execute(
-            """
-            INSERT INTO basho_kaimei (basho_id, sort_order, rank_jp, sumodb_id, rikishi_id, new_shikona, kana, old_shikona)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(basho_id, sort_order) DO UPDATE SET
-                rank_jp=excluded.rank_jp, sumodb_id=excluded.sumodb_id,
-                rikishi_id=COALESCE(excluded.rikishi_id, basho_kaimei.rikishi_id),
-                new_shikona=excluded.new_shikona, kana=excluded.kana, old_shikona=excluded.old_shikona
-            """,
-            (basho_id, km["sort_order"], km["rank_jp"], km["sumodb_id"], rid, km["new_shikona"], km["kana"], km["old_shikona"]),
-        )
-        if rid and km["new_shikona"]:
-            _append_shikona_history_db(conn, rid, basho_id, km["old_shikona"], km["new_shikona"], km["kana"])
-            if is_latest_basho:
-                ex_r = conn.execute("SELECT shikona FROM rikishi WHERE id = ?", (rid,)).fetchone()
-                ex_sh = str(ex_r[0] or "").strip() if ex_r else ""
-                ex_parts = re.split(r"[\s\u3000]+", ex_sh, maxsplit=1)
-                km_base = _base_shikona(km["new_shikona"])
-                final_sh = (
-                    ex_sh if (ex_parts and _norm_shikona_glyphs(ex_parts[0]) == _norm_shikona_glyphs(km_base))
-                    else (f"{km_base} {ex_parts[1].strip()}" if len(ex_parts) == 2 and ex_parts[1].strip() else km["new_shikona"])
-                )
+        ex_km = int(conn.execute("SELECT COUNT(*) FROM basho_kaimei WHERE basho_id = ?", (basho_id,)).fetchone()[0] or 0)
+        if len(parsed["kaimei"]) >= ex_km:
+            conn.execute("DELETE FROM basho_kaimei WHERE basho_id = ?", (basho_id,))
+            for km in parsed["kaimei"]:
+                rid = sdb_to_rid.get(km["sumodb_id"]) if km["sumodb_id"] else None
+                if rid:
+                    touched_rids.add(rid)
                 conn.execute(
                     """
-                    UPDATE rikishi SET
-                        shikona = ?,
-                        shikona_search = ?,
-                        shikona_kana = COALESCE(?, shikona_kana)
-                    WHERE id = ?
+                    INSERT INTO basho_kaimei (basho_id, sort_order, rank_jp, sumodb_id, rikishi_id, new_shikona, kana, old_shikona)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(basho_id, sort_order) DO UPDATE SET
+                        rank_jp=excluded.rank_jp, sumodb_id=excluded.sumodb_id,
+                        rikishi_id=COALESCE(excluded.rikishi_id, basho_kaimei.rikishi_id),
+                        new_shikona=excluded.new_shikona, kana=excluded.kana, old_shikona=excluded.old_shikona
                     """,
-                    (final_sh, normalize_search_text(final_sh), km["kana"], rid),
+                    (basho_id, km["sort_order"], km["rank_jp"], km["sumodb_id"], rid, km["new_shikona"], km["kana"], km["old_shikona"]),
                 )
-                conn.execute(
-                    "UPDATE banzuke SET shikona = ? WHERE basho_id = ? AND rikishi_id = ?",
-                    (final_sh, basho_id, rid),
-                )
+                if rid and km["new_shikona"]:
+                    _append_shikona_history_db(conn, rid, basho_id, km["old_shikona"], km["new_shikona"], km["kana"])
+                    if is_latest_basho:
+                        ex_r = conn.execute("SELECT shikona FROM rikishi WHERE id = ?", (rid,)).fetchone()
+                        ex_sh = str(ex_r[0] or "").strip() if ex_r else ""
+                        ex_parts = re.split(r"[\s\u3000]+", ex_sh, maxsplit=1)
+                        km_base = _base_shikona(km["new_shikona"])
+                        final_sh = (
+                            ex_sh if (ex_parts and _norm_shikona_glyphs(ex_parts[0]) == _norm_shikona_glyphs(km_base))
+                            else (f"{km_base} {ex_parts[1].strip()}" if len(ex_parts) == 2 and ex_parts[1].strip() else km["new_shikona"])
+                        )
+                        conn.execute(
+                            """
+                            UPDATE rikishi SET
+                                shikona = ?,
+                                shikona_search = ?,
+                                shikona_kana = COALESCE(?, shikona_kana)
+                            WHERE id = ?
+                            """,
+                            (final_sh, normalize_search_text(final_sh), km["kana"], rid),
+                        )
+                        conn.execute(
+                            "UPDATE banzuke SET shikona = ? WHERE basho_id = ? AND rikishi_id = ?",
+                            (final_sh, basho_id, rid),
+                        )
+        else:
+            print(f"[CloudUpdate] Warning: SumoDB kaimei {basho_id} fewer rows ({len(parsed['kaimei'])} < {ex_km}); keeping existing.", flush=True)
 
     if parsed["shindeshi"]:
-        conn.execute("DELETE FROM basho_shindeshi WHERE basho_id = ?", (basho_id,))
-    for sd in parsed["shindeshi"]:
-        rid = sdb_to_rid.get(sd["sumodb_id"]) if sd["sumodb_id"] else None
-        if rid:
-            touched_rids.add(rid)
-        conn.execute(
-            """
-            INSERT INTO basho_shindeshi (basho_id, sort_order, sumodb_id, rikishi_id, shikona, kana, heya_name, shusshin, birth_date_raw, birth_date)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(basho_id, sort_order) DO UPDATE SET
-                sumodb_id=excluded.sumodb_id, rikishi_id=COALESCE(excluded.rikishi_id, basho_shindeshi.rikishi_id),
-                shikona=excluded.shikona, kana=excluded.kana, heya_name=excluded.heya_name,
-                shusshin=excluded.shusshin, birth_date_raw=excluded.birth_date_raw, birth_date=excluded.birth_date
-            """,
-            (basho_id, sd["sort_order"], sd["sumodb_id"], rid, sd["shikona"], sd["kana"], sd["heya_name"], sd["shusshin"], sd["birth_date_raw"], sd["birth_date"]),
-        )
+        ex_sd = int(conn.execute("SELECT COUNT(*) FROM basho_shindeshi WHERE basho_id = ?", (basho_id,)).fetchone()[0] or 0)
+        if len(parsed["shindeshi"]) >= ex_sd:
+            conn.execute("DELETE FROM basho_shindeshi WHERE basho_id = ?", (basho_id,))
+            for sd in parsed["shindeshi"]:
+                rid = sdb_to_rid.get(sd["sumodb_id"]) if sd["sumodb_id"] else None
+                if rid:
+                    touched_rids.add(rid)
+                conn.execute(
+                    """
+                    INSERT INTO basho_shindeshi (basho_id, sort_order, sumodb_id, rikishi_id, shikona, kana, heya_name, shusshin, birth_date_raw, birth_date)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(basho_id, sort_order) DO UPDATE SET
+                        sumodb_id=excluded.sumodb_id, rikishi_id=COALESCE(excluded.rikishi_id, basho_shindeshi.rikishi_id),
+                        shikona=excluded.shikona, kana=excluded.kana, heya_name=excluded.heya_name,
+                        shusshin=excluded.shusshin, birth_date_raw=excluded.birth_date_raw, birth_date=excluded.birth_date
+                    """,
+                    (basho_id, sd["sort_order"], sd["sumodb_id"], rid, sd["shikona"], sd["kana"], sd["heya_name"], sd["shusshin"], sd["birth_date_raw"], sd["birth_date"]),
+                )
+        else:
+            print(f"[CloudUpdate] Warning: SumoDB shindeshi {basho_id} fewer rows ({len(parsed['shindeshi'])} < {ex_sd}); keeping existing.", flush=True)
 
     if parsed["intai"]:
-        conn.execute("DELETE FROM basho_intai WHERE basho_id = ?", (basho_id,))
-    for it in parsed["intai"]:
-        rid = sdb_to_rid.get(it["sumodb_id"]) if it["sumodb_id"] else None
-        if rid:
-            touched_rids.add(rid)
-            conn.execute("UPDATE rikishi SET is_retired = 1, current_rank = NULL, intai_basho = COALESCE(intai_basho, ?) WHERE id = ?", (basho_id, rid))
-        conn.execute(
-            """
-            INSERT INTO basho_intai (basho_id, sort_order, rank_jp, sumodb_id, rikishi_id, shikona, kana, heya_name, shusshin, birth_date_raw, birth_date, highest_rank)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(basho_id, sort_order) DO UPDATE SET
-                rank_jp=excluded.rank_jp, sumodb_id=excluded.sumodb_id,
-                rikishi_id=COALESCE(excluded.rikishi_id, basho_intai.rikishi_id),
-                shikona=excluded.shikona, kana=excluded.kana, heya_name=excluded.heya_name,
-                shusshin=excluded.shusshin, birth_date_raw=excluded.birth_date_raw,
-                birth_date=excluded.birth_date, highest_rank=excluded.highest_rank
-            """,
-            (basho_id, it["sort_order"], it["rank_jp"], it["sumodb_id"], rid, it["shikona"], it["kana"], it["heya_name"], it["shusshin"], it["birth_date_raw"], it["birth_date"], it["highest_rank"]),
-        )
+        ex_it = int(conn.execute("SELECT COUNT(*) FROM basho_intai WHERE basho_id = ?", (basho_id,)).fetchone()[0] or 0)
+        for it in parsed["intai"]:
+            rid = sdb_to_rid.get(it["sumodb_id"]) if it["sumodb_id"] else None
+            if rid:
+                touched_rids.add(rid)
+                conn.execute("UPDATE rikishi SET is_retired = 1, current_rank = NULL, intai_basho = COALESCE(intai_basho, ?) WHERE id = ?", (basho_id, rid))
+        if len(parsed["intai"]) >= ex_it:
+            conn.execute("DELETE FROM basho_intai WHERE basho_id = ?", (basho_id,))
+            for it in parsed["intai"]:
+                rid = sdb_to_rid.get(it["sumodb_id"]) if it["sumodb_id"] else None
+                conn.execute(
+                    """
+                    INSERT INTO basho_intai (basho_id, sort_order, rank_jp, sumodb_id, rikishi_id, shikona, kana, heya_name, shusshin, birth_date_raw, birth_date, highest_rank)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(basho_id, sort_order) DO UPDATE SET
+                        rank_jp=excluded.rank_jp, sumodb_id=excluded.sumodb_id,
+                        rikishi_id=COALESCE(excluded.rikishi_id, basho_intai.rikishi_id),
+                        shikona=excluded.shikona, kana=excluded.kana, heya_name=excluded.heya_name,
+                        shusshin=excluded.shusshin, birth_date_raw=excluded.birth_date_raw,
+                        birth_date=excluded.birth_date, highest_rank=excluded.highest_rank
+                    """,
+                    (basho_id, it["sort_order"], it["rank_jp"], it["sumodb_id"], rid, it["shikona"], it["kana"], it["heya_name"], it["shusshin"], it["birth_date_raw"], it["birth_date"], it["highest_rank"]),
+                )
+        else:
+            print(f"[CloudUpdate] Warning: SumoDB intai {basho_id} fewer rows ({len(parsed['intai'])} < {ex_it}); keeping existing.", flush=True)
 
     print(
         f"[CloudUpdate] Banzuke {basho_id}: entries={len(parsed['entries'])}, "
@@ -1374,51 +1392,75 @@ def update_torikumi_days(
         if not parsed_day_bouts:
             continue
 
-        conn.execute(
-            "DELETE FROM torikumi WHERE basho_id = ? AND day = ? AND is_playoff = ?",
-            (basho_id, store_day, is_playoff),
-        )
-        for (
-            div_code, bout_order, e_sdb, e_sh, e_rank, e_rec, e_gif,
-            w_sdb, w_sh, w_rank, w_rec, w_gif, kim_id, kim_txt, yt_url,
-        ) in parsed_day_bouts:
-            e_rid = _resolve_or_create_rikishi(conn, sdb_to_rid, heya_to_id, e_sdb, e_sh)
-            w_rid = _resolve_or_create_rikishi(conn, sdb_to_rid, heya_to_id, w_sdb, w_sh)
-            touched_rids.add(e_rid)
-            touched_rids.add(w_rid)
+        # Replace per division (never wipe divisions missing from a partial HTML page) and never regress decided results
+        bouts_by_div: Dict[int, List[tuple]] = {}
+        for row_t in parsed_day_bouts:
+            bouts_by_div.setdefault(int(row_t[0]), []).append(row_t)
 
-            winner_side, is_fusen, winner_rid = "none", 0, None
-            if "fusensho" in e_gif:
-                winner_side, is_fusen, winner_rid = "east", 1, e_rid
-            elif "fusensho" in w_gif:
-                winner_side, is_fusen, winner_rid = "west", 1, w_rid
-            elif "shiro" in e_gif or "hansokugachi" in e_gif:
-                winner_side, winner_rid = "east", e_rid
-            elif "shiro" in w_gif or "hansokugachi" in w_gif:
-                winner_side, winner_rid = "west", w_rid
-            elif "hikiwake" in e_gif or "itamiwake" in e_gif or "azukari" in e_gif:
-                winner_side = "draw"
+        for div_code, div_bouts in bouts_by_div.items():
+            parsed_dec = 0
+            for bt in div_bouts:
+                eg, wg = bt[6], bt[11]
+                if any(tok in eg or tok in wg for tok in ("fusensho", "shiro", "hansokugachi", "hikiwake", "itamiwake", "azukari")):
+                    parsed_dec += 1
+            ex_dec = int(conn.execute(
+                "SELECT SUM(CASE WHEN (winner_side IS NOT NULL AND winner_side != '' AND winner_side != 'none') OR is_fusensho = 1 THEN 1 ELSE 0 END) "
+                "FROM torikumi WHERE basho_id = ? AND day = ? AND is_playoff = ? AND division_code = ?",
+                (basho_id, store_day, is_playoff, div_code),
+            ).fetchone()[0] or 0)
+            if parsed_dec < ex_dec:
+                print(
+                    f"[CloudUpdate] Warning: Torikumi {basho_id} d={store_day} po={is_playoff} div={div_code} "
+                    f"regressed ({parsed_dec} < {ex_dec} decided); keeping existing.",
+                    flush=True,
+                )
+                continue
 
             conn.execute(
-                """
-                INSERT INTO torikumi (
-                    basho_id, division_code, day, bout_date, is_playoff, bout_order,
-                    east_rikishi_id, east_rank, east_shikona, east_record_raw,
-                    west_rikishi_id, west_rank, west_shikona, west_record_raw,
-                    winner_side, winner_rikishi_id, is_fusensho,
-                    kimarite_id, kimarite_name, youtube_url
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    basho_id, div_code, store_day, bout_date, is_playoff, bout_order,
-                    e_rid, e_rank, e_sh, e_rec,
-                    w_rid, w_rank, w_sh, w_rec,
-                    winner_side, winner_rid, is_fusen,
-                    kim_id, kim_txt, yt_url,
-                ),
+                "DELETE FROM torikumi WHERE basho_id = ? AND day = ? AND is_playoff = ? AND division_code = ?",
+                (basho_id, store_day, is_playoff, div_code),
             )
-            total_upserted += 1
+            for (
+                div_code, bout_order, e_sdb, e_sh, e_rank, e_rec, e_gif,
+                w_sdb, w_sh, w_rank, w_rec, w_gif, kim_id, kim_txt, yt_url,
+            ) in div_bouts:
+                e_rid = _resolve_or_create_rikishi(conn, sdb_to_rid, heya_to_id, e_sdb, e_sh)
+                w_rid = _resolve_or_create_rikishi(conn, sdb_to_rid, heya_to_id, w_sdb, w_sh)
+                touched_rids.add(e_rid)
+                touched_rids.add(w_rid)
+
+                winner_side, is_fusen, winner_rid = "none", 0, None
+                if "fusensho" in e_gif:
+                    winner_side, is_fusen, winner_rid = "east", 1, e_rid
+                elif "fusensho" in w_gif:
+                    winner_side, is_fusen, winner_rid = "west", 1, w_rid
+                elif "shiro" in e_gif or "hansokugachi" in e_gif:
+                    winner_side, winner_rid = "east", e_rid
+                elif "shiro" in w_gif or "hansokugachi" in w_gif:
+                    winner_side, winner_rid = "west", w_rid
+                elif "hikiwake" in e_gif or "itamiwake" in e_gif or "azukari" in e_gif:
+                    winner_side = "draw"
+
+                conn.execute(
+                    """
+                    INSERT INTO torikumi (
+                        basho_id, division_code, day, bout_date, is_playoff, bout_order,
+                        east_rikishi_id, east_rank, east_shikona, east_record_raw,
+                        west_rikishi_id, west_rank, west_shikona, west_record_raw,
+                        winner_side, winner_rikishi_id, is_fusensho,
+                        kimarite_id, kimarite_name, youtube_url
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        basho_id, div_code, store_day, bout_date, is_playoff, bout_order,
+                        e_rid, e_rank, e_sh, e_rec,
+                        w_rid, w_rank, w_sh, w_rec,
+                        winner_side, winner_rid, is_fusen,
+                        kim_id, kim_txt, yt_url,
+                    ),
+                )
+                total_upserted += 1
 
     print(f"[CloudUpdate] Torikumi {basho_id}: fetched days={days_to_fetch}, bouts={total_upserted}", flush=True)
     return total_upserted, touched_rids
@@ -1744,7 +1786,7 @@ def update_yusho_and_sansho_for_basho(
                 if bid in jsa_sansho_done:
                     continue
                 blabel = strip_tags(tds[0][1])
-                conn.execute("DELETE FROM all_time_sansho WHERE basho_id = ?", (bid,))
+                parsed_sansho: List[tuple] = []
                 for a_idx, award_name in enumerate(award_names):
                     cell = tds[a_idx + 1][1]
                     parts = re.split(r"<br\s*/?>", cell, flags=re.I)
@@ -1761,36 +1803,45 @@ def update_yusho_and_sansho_for_basho(
                         toks = link_txt.split(" ", 1)
                         rank_jp = toks[0] if len(toks) == 2 else None
                         shikona = toks[1] if len(toks) == 2 else link_txt
-                        conn.execute(
-                            """
-                            INSERT INTO all_time_sansho (
-                                basho_id, basho_label, award_name, sort_order,
-                                sumodb_id, rikishi_id, rank_jp, shikona, award_count_note, display_text
-                            )
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                            ON CONFLICT(basho_id, award_name, sort_order) DO UPDATE SET
-                                basho_label=excluded.basho_label, sumodb_id=excluded.sumodb_id,
-                                rikishi_id=COALESCE(excluded.rikishi_id, all_time_sansho.rikishi_id),
-                                rank_jp=excluded.rank_jp, shikona=excluded.shikona,
-                                award_count_note=excluded.award_count_note, display_text=excluded.display_text
-                            """,
-                            (bid, blabel, award_name, sort_order, sdb_id, rid, rank_jp, shikona, cnt_note, pt),
+                        parsed_sansho.append((award_name, sort_order, sdb_id, rid, rank_jp, shikona, cnt_note, pt))
+                if not parsed_sansho:
+                    continue
+                ex_s_cnt = int(conn.execute("SELECT COUNT(*) FROM all_time_sansho WHERE basho_id = ?", (bid,)).fetchone()[0] or 0)
+                if len(parsed_sansho) < ex_s_cnt:
+                    print(f"[CloudUpdate] Warning: SumoDB sansho {bid} fewer rows ({len(parsed_sansho)} < {ex_s_cnt}); keeping existing.", flush=True)
+                    continue
+                conn.execute("DELETE FROM all_time_sansho WHERE basho_id = ?", (bid,))
+                for award_name, sort_order, sdb_id, rid, rank_jp, shikona, cnt_note, pt in parsed_sansho:
+                    conn.execute(
+                        """
+                        INSERT INTO all_time_sansho (
+                            basho_id, basho_label, award_name, sort_order,
+                            sumodb_id, rikishi_id, rank_jp, shikona, award_count_note, display_text
                         )
-                        if rid is not None:
-                            ch = {"技能賞": "技", "殊勲賞": "殊", "敢闘賞": "敢"}.get(award_name, "")
-                            if ch:
-                                cur_aw = conn.execute(
-                                    "SELECT award_marks FROM banzuke WHERE basho_id = ? AND rikishi_id = ?",
-                                    (bid, rid),
-                                ).fetchone()
-                                ex = str(cur_aw[0] or "") if cur_aw else ""
-                                prefix = "".join(c for c in ex if c in "優同準")
-                                suffix = "".join(c for c in "技殊敢" if c == ch or c in ex)
-                                conn.execute(
-                                    "UPDATE banzuke SET award_marks = ? WHERE basho_id = ? AND rikishi_id = ?",
-                                    (prefix + suffix, bid, rid),
-                                )
-                        s_count += 1
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(basho_id, award_name, sort_order) DO UPDATE SET
+                            basho_label=excluded.basho_label, sumodb_id=excluded.sumodb_id,
+                            rikishi_id=COALESCE(excluded.rikishi_id, all_time_sansho.rikishi_id),
+                            rank_jp=excluded.rank_jp, shikona=excluded.shikona,
+                            award_count_note=excluded.award_count_note, display_text=excluded.display_text
+                        """,
+                        (bid, blabel, award_name, sort_order, sdb_id, rid, rank_jp, shikona, cnt_note, pt),
+                    )
+                    if rid is not None:
+                        ch = {"技能賞": "技", "殊勲賞": "殊", "敢闘賞": "敢"}.get(award_name, "")
+                        if ch:
+                            cur_aw = conn.execute(
+                                "SELECT award_marks FROM banzuke WHERE basho_id = ? AND rikishi_id = ?",
+                                (bid, rid),
+                            ).fetchone()
+                            ex = str(cur_aw[0] or "") if cur_aw else ""
+                            prefix = "".join(c for c in ex if c in "優同準")
+                            suffix = "".join(c for c in "技殊敢" if c == ch or c in ex)
+                            conn.execute(
+                                "UPDATE banzuke SET award_marks = ? WHERE basho_id = ? AND rikishi_id = ?",
+                                (prefix + suffix, bid, rid),
+                            )
+                    s_count += 1
       except Exception as e:
         print(f"[CloudUpdate] Warning: Sansho fetch skipped: {e}", flush=True)
 
@@ -2820,10 +2871,19 @@ def update_active_profiles_from_jsa(
 
     fetch_items = [(rid, int(row["nsk_id"])) for rid, row in cur_rows.items()]
     fetched_html: Dict[int, str] = {}
+    failed_items: List[Tuple[int, int]] = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
-        for rid, _, html in pool.map(_fetch_one, fetch_items):
+        for rid, nsk_id, html in pool.map(_fetch_one, fetch_items):
             if html and is_valid_rikishi_profile(html):
                 fetched_html[rid] = html
+            else:
+                failed_items.append((rid, nsk_id))
+    # Retry transient failures sequentially (capped so an outage never stalls CI)
+    for rid, nsk_id in failed_items[:30]:
+        time.sleep(0.6)
+        _, _, html = _fetch_one((rid, nsk_id))
+        if html and is_valid_rikishi_profile(html):
+            fetched_html[rid] = html
 
     touched_rids: Set[int] = set()
     qa_changed_nsks: Set[int] = set()
@@ -3175,25 +3235,34 @@ def update_heya_and_staff_from_jsa(
         )
 
         # Full official roster for this heya (includes Maezumo & Banzukegai; prune stale stable on transfer)
-        conn.execute("DELETE FROM heya_rikishi_roster WHERE heya_id = ?", (h_row["heya_id"],))
-        for rr in roster_rows:
-            conn.execute(
-                "DELETE FROM heya_rikishi_roster WHERE nsk_id = ? AND heya_id != ?",
-                (rr["nsk_id"], rr["heya_id"]),
+        prev_roster_cnt = int(
+            conn.execute("SELECT COUNT(*) FROM heya_rikishi_roster WHERE heya_id = ?", (h_row["heya_id"],)).fetchone()[0] or 0
+        )
+        if not roster_rows and prev_roster_cnt >= 2:
+            print(
+                f"[CloudUpdate] Warning: JSA heya {h_row['short_name']} parsed 0 roster (had {prev_roster_cnt}); keeping previous roster.",
+                flush=True,
             )
-            conn.execute(
-                """
-                INSERT OR REPLACE INTO heya_rikishi_roster (
-                    heya_id, nsk_id, division, division_code, side_code,
-                    rank_name, shikona, shikona_kana, profile_url, hoshitori_url, sort_order, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    rr["heya_id"], rr["nsk_id"], rr["division"], rr["division_code"],
-                    rr["side_code"], rr["rank_name"], rr["shikona"], rr["shikona_kana"],
-                    rr["profile_url"], rr["hoshitori_url"], rr["sort_order"], ts,
-                ),
-            )
+        else:
+            conn.execute("DELETE FROM heya_rikishi_roster WHERE heya_id = ?", (h_row["heya_id"],))
+            for rr in roster_rows:
+                conn.execute(
+                    "DELETE FROM heya_rikishi_roster WHERE nsk_id = ? AND heya_id != ?",
+                    (rr["nsk_id"], rr["heya_id"]),
+                )
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO heya_rikishi_roster (
+                        heya_id, nsk_id, division, division_code, side_code,
+                        rank_name, shikona, shikona_kana, profile_url, hoshitori_url, sort_order, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        rr["heya_id"], rr["nsk_id"], rr["division"], rr["division_code"],
+                        rr["side_code"], rr["rank_name"], rr["shikona"], rr["shikona_kana"],
+                        rr["profile_url"], rr["hoshitori_url"], rr["sort_order"], ts,
+                    ),
+                )
 
         for sr in staff_rows:
             ex = None
@@ -3228,6 +3297,13 @@ def update_heya_and_staff_from_jsa(
                         merged[k] = sr[k]
                 merged["updated_at"] = ts
                 new_staff_rows.append(merged)
+                # Backfill profile page if a prior run failed to fetch its photo/details
+                if (
+                    merged.get("official_profile_url")
+                    and merged.get("official_profile_type")
+                    and (not merged.get("photo_local_path") or not merged.get("real_name"))
+                ):
+                    new_staff_to_fetch.append(merged)
             else:
                 max_staff_id += 1
                 used_staff_ids.add(max_staff_id)
@@ -3285,43 +3361,56 @@ def update_heya_and_staff_from_jsa(
                 return st, None
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-            for st, sp_html in pool.map(_fetch_staff_prof, new_staff_to_fetch[:30]):
-                if not sp_html:
-                    continue
-                parsed_sp = parse_staff_profile_page(str(st["official_profile_type"]), sp_html)
-                for k, v in parsed_sp.items():
-                    if k in st and v is not None:
-                        st[k] = v
-                if parsed_sp.get("photo_url"):
-                    sp_u = str(parsed_sp["photo_url"])
-                    if "/img/sumo_data/" in sp_u:
-                        lp = "images/" + sp_u.split("/img/sumo_data/", 1)[1].lstrip("/")
-                    else:
-                        ext = Path(urllib.parse.urlparse(sp_u).path).suffix or ".jpg"
-                        lp = f"images/{st['official_profile_type']}/270x474/{st['official_profile_id']}{ext}"
-                    st["photo_local_path"] = lp
-                    full_u = sp_u if sp_u.startswith("http") else f"{JSA_BASE}{sp_u}"
-                    changed_images.append({"local_path": lp, "url": full_u, "force": True})
-                if parsed_sp.get("former_rikishi_photo_url"):
-                    fp_u = str(parsed_sp["former_rikishi_photo_url"])
-                    if "/img/sumo_data/" in fp_u:
-                        flp = "images/" + fp_u.split("/img/sumo_data/", 1)[1].lstrip("/")
-                    else:
-                        ext = Path(urllib.parse.urlparse(fp_u).path).suffix or ".jpg"
-                        flp = f"images/rikishi/270x474/former_{st['official_profile_id']}{ext}"
-                    st["former_rikishi_photo_local_path"] = flp
-                    full_fu = fp_u if fp_u.startswith("http") else f"{JSA_BASE}{fp_u}"
-                    changed_images.append({"local_path": flp, "url": full_fu, "force": True})
-                    if not st.get("linked_rikishi_nsk_id"):
-                        m_pc = re.search(r"/(\d+)\.[A-Za-z]+$", fp_u)
-                        if m_pc and m_pc.group(1) in rik_by_photo_code:
-                            st["linked_rikishi_nsk_id"] = rik_by_photo_code[m_pc.group(1)]
-                if not st.get("linked_rikishi_nsk_id") and st.get("real_name") and st.get("birth_date"):
-                    st["linked_rikishi_nsk_id"] = rik_by_real_bd.get(
-                        (normalize_search_text(str(st["real_name"])), str(st["birth_date"]))
-                    )
+            staff_prof_results = list(pool.map(_fetch_staff_prof, new_staff_to_fetch[:60]))
+        for idx_sp, (st, sp_html) in enumerate(staff_prof_results):
+            if not sp_html:
+                time.sleep(1.0)
+                _, sp_html = _fetch_staff_prof(st)
+                staff_prof_results[idx_sp] = (st, sp_html)
+        for st, sp_html in staff_prof_results:
+            if not sp_html:
+                continue
+            parsed_sp = parse_staff_profile_page(str(st["official_profile_type"]), sp_html)
+            for k, v in parsed_sp.items():
+                if k in st and v is not None:
+                    st[k] = v
+            if parsed_sp.get("photo_url"):
+                sp_u = str(parsed_sp["photo_url"])
+                if "/img/sumo_data/" in sp_u:
+                    lp = "images/" + sp_u.split("/img/sumo_data/", 1)[1].lstrip("/")
+                else:
+                    ext = Path(urllib.parse.urlparse(sp_u).path).suffix or ".jpg"
+                    lp = f"images/{st['official_profile_type']}/270x474/{st['official_profile_id']}{ext}"
+                st["photo_local_path"] = lp
+                full_u = sp_u if sp_u.startswith("http") else f"{JSA_BASE}{sp_u}"
+                changed_images.append({"local_path": lp, "url": full_u, "force": True})
+            if parsed_sp.get("former_rikishi_photo_url"):
+                fp_u = str(parsed_sp["former_rikishi_photo_url"])
+                if "/img/sumo_data/" in fp_u:
+                    flp = "images/" + fp_u.split("/img/sumo_data/", 1)[1].lstrip("/")
+                else:
+                    ext = Path(urllib.parse.urlparse(fp_u).path).suffix or ".jpg"
+                    flp = f"images/rikishi/270x474/former_{st['official_profile_id']}{ext}"
+                st["former_rikishi_photo_local_path"] = flp
+                full_fu = fp_u if fp_u.startswith("http") else f"{JSA_BASE}{fp_u}"
+                changed_images.append({"local_path": flp, "url": full_fu, "force": True})
+                if not st.get("linked_rikishi_nsk_id"):
+                    m_pc = re.search(r"/(\d+)\.[A-Za-z]+$", fp_u)
+                    if m_pc and m_pc.group(1) in rik_by_photo_code:
+                        st["linked_rikishi_nsk_id"] = rik_by_photo_code[m_pc.group(1)]
+            if not st.get("linked_rikishi_nsk_id") and st.get("real_name") and st.get("birth_date"):
+                st["linked_rikishi_nsk_id"] = rik_by_real_bd.get(
+                    (normalize_search_text(str(st["real_name"])), str(st["birth_date"]))
+                )
 
-    if len(new_staff_rows) >= 100:
+    shisho_heyas = {int(r["heya_id"]) for r in new_staff_rows if r.get("role") == "shisho"}
+    missing_shisho = listed_heya_ids - shisho_heyas
+    prev_total_staff = len(ex_staff_by_id)
+    if (
+        len(new_staff_rows) >= 100
+        and not missing_shisho
+        and (prev_total_staff == 0 or len(new_staff_rows) >= int(prev_total_staff * 0.8))
+    ):
         conn.execute("DELETE FROM heya_staff")
         cols = list(new_staff_rows[0].keys())
         col_sql = ", ".join(cols)
@@ -3329,6 +3418,12 @@ def update_heya_and_staff_from_jsa(
         conn.executemany(
             f"INSERT INTO heya_staff ({col_sql}) VALUES ({ph_sql})",
             [tuple(row.get(c) for c in cols) for row in new_staff_rows],
+        )
+    else:
+        print(
+            f"[CloudUpdate] Warning: heya_staff integrity guard blocked replace "
+            f"(new={len(new_staff_rows)}, prev={prev_total_staff}, missing_shisho={sorted(missing_shisho)}).",
+            flush=True,
         )
 
     print(
@@ -3580,11 +3675,34 @@ def replay_pending_patches(
                             (bid, day_v, po_v),
                         )
                 elif tbl in _BASHO_SCOPED_PATCH_TABLES:
-                    bids = {str(r.get("basho_id") or "") for r in rows if r.get("basho_id")}
-                    for bid in bids:
-                        conn.execute(f"DELETE FROM {tbl} WHERE basho_id = ?", (bid,))
+                    bid_counts: Dict[str, int] = {}
+                    for r in rows:
+                        bid = str(r.get("basho_id") or "")
+                        if bid:
+                            bid_counts[bid] = bid_counts.get(bid, 0) + 1
+                    for bid, pcnt in bid_counts.items():
+                        if tbl == "banzuke":
+                            ex_cnt = int(conn.execute("SELECT COUNT(*) FROM banzuke WHERE basho_id = ?", (bid,)).fetchone()[0] or 0)
+                            # Only wipe a basho's banzuke when the patch carries a full roster; partial repair patches upsert in place
+                            if pcnt >= 400 or ex_cnt == 0 or pcnt >= int(ex_cnt * 0.8):
+                                conn.execute("DELETE FROM banzuke WHERE basho_id = ?", (bid,))
+                        else:
+                            conn.execute(f"DELETE FROM {tbl} WHERE basho_id = ?", (bid,))
                 elif tbl in ("heya_rikishi_roster", "heya_staff") and len(rows) >= 100:
-                    conn.execute(f"DELETE FROM {tbl}")
+                    known_hids = {int(r[0]) for r in conn.execute("SELECT heya_id FROM heya").fetchall()}
+                    if "heya" in tables and tables["heya"]:
+                        known_hids = {int(r["heya_id"]) for r in tables["heya"] if r.get("heya_id") is not None}
+                    patch_hids = {int(r["heya_id"]) for r in rows if r.get("heya_id") is not None}
+                    complete_cover = bool(known_hids) and known_hids.issubset(patch_hids)
+                    if tbl == "heya_staff":
+                        shisho_hids = {int(r["heya_id"]) for r in rows if r.get("role") == "shisho" and r.get("heya_id") is not None}
+                        complete_cover = complete_cover and known_hids.issubset(shisho_hids)
+                    if complete_cover:
+                        conn.execute(f"DELETE FROM {tbl}")
+                    else:
+                        # Incomplete patch: replace ONLY the stables actually present in this patch (never wipe missing stables!)
+                        for hid_v in patch_hids:
+                            conn.execute(f"DELETE FROM {tbl} WHERE heya_id = ?", (hid_v,))
                 elif tbl == "rikishi_questionnaire":
                     nsks = {int(r["nsk_id"]) for r in rows if r.get("nsk_id")}
                     for nid in nsks:
@@ -3915,9 +4033,29 @@ def export_patch_from_release_db(
             _rebuild_fts_for_rids(conn, sorted_rids)
 
     if include_heya:
-        tables_payload["heya"] = _rows_to_dicts(conn, "SELECT * FROM heya ORDER BY heya_id")
-        tables_payload["heya_staff"] = _rows_to_dicts(conn, "SELECT * FROM heya_staff ORDER BY id")
-        tables_payload["heya_rikishi_roster"] = _rows_to_dicts(conn, "SELECT * FROM heya_rikishi_roster ORDER BY heya_id, nsk_id")
+        heya_export = _rows_to_dicts(conn, "SELECT * FROM heya ORDER BY heya_id")
+        staff_export = _rows_to_dicts(conn, "SELECT * FROM heya_staff ORDER BY id")
+        roster_export = _rows_to_dicts(conn, "SELECT * FROM heya_rikishi_roster ORDER BY heya_id, nsk_id")
+        tables_payload["heya"] = heya_export
+        exp_hids = {int(h["heya_id"]) for h in heya_export}
+        shisho_exp_hids = {int(s["heya_id"]) for s in staff_export if s.get("role") == "shisho"}
+        if len(staff_export) >= 100 and exp_hids.issubset(shisho_exp_hids):
+            tables_payload["heya_staff"] = staff_export
+        else:
+            print(
+                f"[CloudUpdate] Warning: Refusing to export incomplete heya_staff "
+                f"(rows={len(staff_export)}, missing_shisho={sorted(exp_hids - shisho_exp_hids)}).",
+                flush=True,
+            )
+        roster_exp_hids = {int(r["heya_id"]) for r in roster_export}
+        if len(roster_export) >= 400 and len(roster_exp_hids) >= max(1, len(exp_hids) - 2):
+            tables_payload["heya_rikishi_roster"] = roster_export
+        else:
+            print(
+                f"[CloudUpdate] Warning: Refusing to export incomplete heya_rikishi_roster "
+                f"(rows={len(roster_export)}, stables={len(roster_exp_hids)}/{len(exp_hids)}).",
+                flush=True,
+            )
 
     # Per-table content fingerprinting over canonical scope so one-shot extras (off-basho intai,
     # historical measurements, off-banzuke newly retired wrestlers, sparse QA/related diffs) trigger

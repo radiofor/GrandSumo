@@ -622,44 +622,47 @@ def upsert_rikishi_bundle(
     )
 
     nsk_id = row["nsk_id"]
-    conn.execute("DELETE FROM rikishi_questionnaire WHERE nsk_id = ?", (nsk_id,))
-    for q in qa_rows:
-        conn.execute(
-            "INSERT INTO rikishi_questionnaire (nsk_id, sort_order, question, answer) VALUES (?, ?, ?, ?)",
-            (nsk_id, q["sort_order"], q["question"], q["answer"]),
-        )
+    if qa_rows:
+        conn.execute("DELETE FROM rikishi_questionnaire WHERE nsk_id = ?", (nsk_id,))
+        for q in qa_rows:
+            conn.execute(
+                "INSERT INTO rikishi_questionnaire (nsk_id, sort_order, question, answer) VALUES (?, ?, ?, ?)",
+                (nsk_id, q["sort_order"], q["question"], q["answer"]),
+            )
 
-    conn.execute("DELETE FROM rikishi_hoshitori WHERE nsk_id = ?", (nsk_id,))
-    for h in hoshitori_rows:
-        conn.execute(
-            """
-            INSERT INTO rikishi_hoshitori (
-                nsk_id, basho_order, basho_name_raw, basho_id, rank_name,
-                shikona_at_basho, record_raw, wins, losses, absences, prize, days_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                nsk_id, h["basho_order"], h["basho_name_raw"], h["basho_id"], h["rank_name"],
-                h["shikona_at_basho"], h["record_raw"], h["wins"], h["losses"], h["absences"], h["prize"], h["days_json"],
-            ),
-        )
+    if hoshitori_rows:
+        conn.execute("DELETE FROM rikishi_hoshitori WHERE nsk_id = ?", (nsk_id,))
+        for h in hoshitori_rows:
+            conn.execute(
+                """
+                INSERT INTO rikishi_hoshitori (
+                    nsk_id, basho_order, basho_name_raw, basho_id, rank_name,
+                    shikona_at_basho, record_raw, wins, losses, absences, prize, days_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    nsk_id, h["basho_order"], h["basho_name_raw"], h["basho_id"], h["rank_name"],
+                    h["shikona_at_basho"], h["record_raw"], h["wins"], h["losses"], h["absences"], h["prize"], h["days_json"],
+                ),
+            )
 
-    conn.execute("DELETE FROM rikishi_related WHERE source_nsk_id = ?", (nsk_id,))
-    for r in related_rows:
-        conn.execute(
-            """
-            INSERT OR REPLACE INTO rikishi_related (
-                source_nsk_id, relation_type, section_title, sort_order,
-                target_nsk_id, target_profile_url, target_rank, target_shikona,
-                target_info, target_heya_id, target_heya_url, target_thumb_url
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                nsk_id, r["relation_type"], r["section_title"], r["sort_order"],
-                r["target_nsk_id"], r["target_profile_url"], r["target_rank"], r["target_shikona"],
-                r["target_info"], r["target_heya_id"], r["target_heya_url"], r["target_thumb_url"],
-            ),
-        )
+    if related_rows:
+        conn.execute("DELETE FROM rikishi_related WHERE source_nsk_id = ?", (nsk_id,))
+        for r in related_rows:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO rikishi_related (
+                    source_nsk_id, relation_type, section_title, sort_order,
+                    target_nsk_id, target_profile_url, target_rank, target_shikona,
+                    target_info, target_heya_id, target_heya_url, target_thumb_url
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    nsk_id, r["relation_type"], r["section_title"], r["sort_order"],
+                    r["target_nsk_id"], r["target_profile_url"], r["target_rank"], r["target_shikona"],
+                    r["target_info"], r["target_heya_id"], r["target_heya_url"], r["target_thumb_url"],
+                ),
+            )
 
 
 def link_staff_to_rikishi(conn) -> Tuple[int, int]:
