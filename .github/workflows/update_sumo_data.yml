@@ -69,7 +69,19 @@ jobs:
           if [ -n "$PENDING_FILES" ]; then
             while IFS= read -r fn; do
               [ -z "$fn" ] && continue
-              gh release download data-latest -p "$fn" -D data/release/_prior_patches --clobber || true
+              ok=0
+              for attempt in 1 2 3; do
+                if gh release download data-latest -p "$fn" -D data/release/_prior_patches --clobber; then
+                  ok=1
+                  break
+                fi
+                echo "Retry $attempt failed downloading prior patch $fn; sleeping..."
+                sleep $((attempt * 3))
+              done
+              if [ "$ok" -ne 1 ]; then
+                echo "::error::Failed to download required prior patch $fn from data-latest"
+                exit 1
+              fi
             done <<< "$PENDING_FILES"
           fi
 
@@ -105,14 +117,21 @@ jobs:
           elif [ "$CRON_EXPR" = "30 12 * * *" ]; then
             # Daily evening comprehensive 3-source refresh
             ARGS="$ARGS --include-profiles"
-            # Auto-rebuild base DB + refresh heya/staff + full portrait ETag check whenever >= 6 days since last rebuild
-            NEEDS_BASE=$(python3 -c 'import datetime,json,pathlib; p=pathlib.Path("data/release/manifest.json"); mf=json.loads(p.read_text("utf-8")) if p.exists() else {}; ts=mf.get("base_db_rebuilt_at"); print("true" if (not ts or (datetime.datetime.now(datetime.timezone.utc)-datetime.datetime.fromisoformat(ts.replace("Z","+00:00"))).total_seconds()>=6*86400) else "false")')
+            # Auto-rebuild base DB + refresh heya/staff + full portrait ETag check whenever >= 6 days elapsed
+            # OR >= 15 unbaked patches accumulated since base_db_patch_id (prevents 30-patch cap from evicting base_db_patch_id)
+            NEEDS_BASE=$(python3 -c 'import datetime,json,pathlib; p=pathlib.Path("data/release/manifest.json"); mf=json.loads(p.read_text("utf-8")) if p.exists() else {}; ts=mf.get("base_db_rebuilt_at"); base=mf.get("base_db_patch_id") or ""; ps=mf.get("patches") or []; ids=[x.get("patch_id") for x in ps]; unbaked=(len(ps)-ids.index(base)-1) if (base and base in ids) else len(ps); age_due=(not ts or (datetime.datetime.now(datetime.timezone.utc)-datetime.datetime.fromisoformat(ts.replace("Z","+00:00"))).total_seconds()>=6*86400); print("true" if (age_due or unbaked>=15 or (bool(base) and base not in ids and len(ps)>0)) else "false")')
             if [ "$NEEDS_BASE" = "true" ]; then
               REBUILD_BASE="true"
               ARGS="$ARGS --rebuild-base --include-heya --check-all-etags"
             fi
+          else
+            # Match-day 30-min fast cron: stay fast (~15s), except force base rebuild if >= 22 unbaked patches piled up
+            EMERGENCY_BASE=$(python3 -c 'import json,pathlib; p=pathlib.Path("data/release/manifest.json"); mf=json.loads(p.read_text("utf-8")) if p.exists() else {}; base=mf.get("base_db_patch_id") or ""; ps=mf.get("patches") or []; ids=[x.get("patch_id") for x in ps]; unbaked=(len(ps)-ids.index(base)-1) if (base and base in ids) else len(ps); print("true" if (unbaked>=22 or (bool(base) and base not in ids and len(ps)>0)) else "false")')
+            if [ "$EMERGENCY_BASE" = "true" ]; then
+              REBUILD_BASE="true"
+              ARGS="$ARGS --rebuild-base"
+            fi
           fi
-          # Note: match-day 30-min cron ('*/30 6-9 8-28 1,3,5,7,9,11 *') stays in fast mode (~15s)
 
           echo "rebuild_base=$REBUILD_BASE" >> "$GITHUB_OUTPUT"
           echo "Running: python3 scraper/cloud_update.py $ARGS"
@@ -123,23 +142,34 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          retry_upload() {
+            for attempt in 1 2 3; do
+              if gh release upload data-latest "$@" --clobber; then
+                return 0
+              fi
+              echo "Retry $attempt failed uploading $*; sleeping..."
+              sleep $((attempt * 3))
+            done
+            echo "::error::Failed to upload release assets: $*"
+            return 1
+          }
           shopt -s nullglob
           PATCH_FILES=(data/release/patches/*.json.gz)
           UPLOADED_ANY="false"
           # 1. Upload incremental patch files FIRST so manifest never points to a 404 patch
           if [ ${#PATCH_FILES[@]} -gt 0 ]; then
-            gh release upload data-latest "${PATCH_FILES[@]}" --clobber
+            retry_upload "${PATCH_FILES[@]}"
             UPLOADED_ANY="true"
           fi
           # 2. Upload rebuilt base DB SECOND so manifest SHA-256 always matches the uploaded archive
           if [ "${{ steps.run_update.outputs.rebuild_base }}" = "true" ] && [ -f data/release/sumo_release.db.gz ]; then
-            gh release upload data-latest data/release/sumo_release.db.gz --clobber
+            retry_upload data/release/sumo_release.db.gz
             UPLOADED_ANY="true"
           fi
           # 3. Upload manifest.json LAST, and ONLY if artifacts were uploaded or manifest changed
           MANIFEST_AFTER=$(sha256sum data/release/manifest.json | awk '{print $1}')
           if [ "$UPLOADED_ANY" = "true" ] || [ "$MANIFEST_AFTER" != "${{ steps.download_base.outputs.manifest_before }}" ]; then
-            gh release upload data-latest data/release/manifest.json --clobber
+            retry_upload data/release/manifest.json
             echo "changed=true" >> "$GITHUB_OUTPUT"
           else
             echo "No changes to patches, base DB, or manifest.json; skipping Release upload."
@@ -147,7 +177,6 @@ jobs:
           fi
 
       - name: Mirror manifest.json & incremental patches to CDN branch (media)
-        if: steps.upload_release.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -161,6 +190,34 @@ jobs:
           for f in data/release/_prior_patches/*.json.gz data/release/patches/*.json.gz; do
             cp "$f" "$MEDIA_DIR/sync/patches/$(basename "$f")"
           done
+          # Ensure EVERY patch referenced by manifest.json exists in media/sync/patches (self-heals any prior mirror push failure)
+          MISSING_MEDIA=$(python3 -c '
+          import json, pathlib
+          mf = json.loads(pathlib.Path("/tmp/media_branch/sync/manifest.json").read_text("utf-8"))
+          pdir = pathlib.Path("/tmp/media_branch/sync/patches")
+          for p in (mf.get("patches") or []):
+              fn = pathlib.Path(p["file"]).name if p.get("file") else ""
+              if fn and not (pdir / fn).exists():
+                  print(fn)
+          ')
+          if [ -n "$MISSING_MEDIA" ]; then
+            while IFS= read -r fn; do
+              [ -z "$fn" ] && continue
+              echo "Backfilling missing CDN patch $fn from data-latest..."
+              ok=0
+              for attempt in 1 2 3; do
+                if gh release download data-latest -p "$fn" -D "$MEDIA_DIR/sync/patches" --clobber; then
+                  ok=1
+                  break
+                fi
+                sleep $((attempt * 3))
+              done
+              if [ "$ok" -ne 1 ]; then
+                echo "::error::Failed to backfill missing CDN patch $fn"
+                exit 1
+              fi
+            done <<< "$MISSING_MEDIA"
+          fi
           # Prune old patch files no longer referenced in manifest.json so media branch stays lightweight
           python3 -c '
           import json, pathlib

@@ -586,7 +586,8 @@ data class SyncHistoryEntry(
 data class LastSyncCheckSummary(
     val checkedAtMs: Long = 0L,
     val hadChanges: Boolean = false,
-    val statusMessage: String = ""
+    val statusMessage: String = "",
+    val outcomeKind: String = ""
 )
 
 @Immutable
@@ -678,7 +679,8 @@ data class LiveRefreshResult(
     val awardsUpdated: Boolean = false,
     val rikishiInserted: Boolean = false,
     val healedImagesCount: Int = 0,
-    val cloudWarning: String? = null
+    val cloudWarning: String? = null,
+    val cloudChecked: Boolean = true
 ) {
     val changed: Boolean get() =
         liveChanged || patchAppliedCount > 0 || !banzukeUpdatedBashoId.isNullOrBlank() || awardsUpdated || healedImagesCount > 0

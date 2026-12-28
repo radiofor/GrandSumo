@@ -139,9 +139,7 @@ fun RikishiBashoScreen(
 
     LaunchedEffect(rikishiId, selectedBashoId, dataRevision) {
         if (selectedBashoId.isNotBlank()) {
-            if (bashoInfo?.bashoId != selectedBashoId) {
-                bashoInfo = db.getBasho(selectedBashoId)
-            }
+            bashoInfo = db.getBasho(selectedBashoId)
             if (boutsRevCache[selectedBashoId] != dataRevision) {
                 val loaded = db.getRikishiBashoBouts(rikishiId, selectedBashoId)
                 boutsCache = boutsCache + (selectedBashoId to loaded)

@@ -125,20 +125,21 @@ private fun parseLiveSyncFallbackEntry(lastLiveSyncAt: String?): SyncHistoryEntr
     )
 }
 
-private fun mergeUpdateHistory(
+private fun mergeUpdateHistoryAll(
     prefsHistory: List<SyncHistoryEntry>,
     stats: DbOverviewStats?
 ): List<SyncHistoryEntry> {
-    val byId = LinkedHashMap<String, SyncHistoryEntry>(24)
+    val byId = LinkedHashMap<String, SyncHistoryEntry>(32)
     for (entry in prefsHistory) {
         byId[entry.id] = entry
     }
-    // Only backfill from bare scrape_meta fallbackHistory when prefsHistory is empty, or for entries
-    // that are not older than the retained prefsHistory window (prevents evicted baked patches from hijacking #1)
-    val minPrefsTs = prefsHistory.mapNotNull { it.timestampMs.takeIf { ts -> ts > 0L } }.minOrNull()
+    val hasRealUpdateInPrefs = prefsHistory.any { it.kind !in NON_DATA_LOG_KINDS }
+    val minRealPrefsTs = prefsHistory
+        .filter { it.kind !in NON_DATA_LOG_KINDS && it.timestampMs > 0L }
+        .minOfOrNull { it.timestampMs }
     val fbList = stats?.fallbackHistory.orEmpty()
     for (fb in fbList) {
-        if (fb.id !in byId && (prefsHistory.isEmpty() || minPrefsTs == null || fb.timestampMs >= minPrefsTs)) {
+        if (fb.id !in byId && (!hasRealUpdateInPrefs || minRealPrefsTs == null || fb.timestampMs >= minRealPrefsTs)) {
             byId[fb.id] = fb
         }
     }
@@ -154,7 +155,6 @@ private fun mergeUpdateHistory(
     }
     return byId.values
         .sortedWith(compareByDescending<SyncHistoryEntry> { it.timestampMs }.thenByDescending { it.id })
-        .take(15)
 }
 
 private data class KindBadgeStyle(
@@ -165,7 +165,7 @@ private data class KindBadgeStyle(
 
 private val NON_DATA_LOG_KINDS = setOf("up_to_date", "warning", "error")
 
-private fun styleForUpdateKind(kind: String): KindBadgeStyle = when (kind) {
+private fun styleForUpdateKind(kind: String, title: String = ""): KindBadgeStyle = when (kind) {
     "live" -> KindBadgeStyle("成功・取組速報", SumoColors.RankUpSoft, SumoColors.RankUp)
     "banzuke" -> KindBadgeStyle("成功・新番付", SumoColors.GoldSoft, SumoColors.AwardGold)
     "awards" -> KindBadgeStyle("成功・優勝三賞", SumoColors.GoldSoft, SumoColors.AwardGold)
@@ -173,7 +173,10 @@ private fun styleForUpdateKind(kind: String): KindBadgeStyle = when (kind) {
     "base_db" -> KindBadgeStyle("成功・ベースDB", SumoColors.IndigoSoft, SumoColors.IndigoMid)
     "up_to_date" -> KindBadgeStyle("成功・更新なし", Color(0xFFE8F5EE), Color(0xFF1F6F4A))
     "warning" -> KindBadgeStyle("通信一部失敗", Color(0xFFFFF4E5), Color(0xFFB7791F))
-    "error" -> KindBadgeStyle("通信失敗", Color(0xFFFDECEC), SumoColors.Crimson)
+    "error" -> {
+        val isNetErr = title.isBlank() || title.contains("ネットワーク") || title.contains("通信")
+        KindBadgeStyle(if (isNetErr) "通信失敗" else "更新失敗", Color(0xFFFDECEC), SumoColors.Crimson)
+    }
     else -> KindBadgeStyle("成功・クラウド", SumoColors.IndigoSoft, SumoColors.IndigoMid)
 }
 
@@ -209,12 +212,15 @@ fun DataSyncScreen(
         lastCheck = loadedCheck
     }
 
-    val mergedHistory = remember(prefsHistory, stats) {
-        mergeUpdateHistory(prefsHistory, stats)
+    val mergedHistoryAll = remember(prefsHistory, stats) {
+        mergeUpdateHistoryAll(prefsHistory, stats)
     }
-    // Highlight box always shows the latest REAL data update; the full log timeline shows every check (success / no-change / error)
-    val latestUpdate = remember(mergedHistory) {
-        mergedHistory.firstOrNull { it.kind !in NON_DATA_LOG_KINDS } ?: mergedHistory.firstOrNull()
+    val mergedHistory = remember(mergedHistoryAll) {
+        mergedHistoryAll.take(15)
+    }
+    // Highlight box always shows the latest REAL data update (searched across ALL merged history BEFORE .take(15))
+    val latestUpdate = remember(mergedHistoryAll) {
+        mergedHistoryAll.firstOrNull { it.kind !in NON_DATA_LOG_KINDS } ?: mergedHistoryAll.firstOrNull()
     }
 
     val layout = LocalSumoWindowLayout.current
@@ -311,10 +317,12 @@ fun DataSyncScreen(
                             else -> lastCheck.hadChanges
                         }
                         val activeKind = syncState.statusToast?.kind ?: syncState.lastOutcomeKind
-                        val persistedErr = lastCheck.statusMessage.contains("更新失敗") || lastCheck.statusMessage.contains("エラー")
-                        val persistedWarn = lastCheck.statusMessage.contains("クラウド") && lastCheck.statusMessage.contains("失敗")
+                        val persistedErr = lastCheck.outcomeKind == "error" ||
+                            (lastCheck.outcomeKind.isBlank() && (lastCheck.statusMessage.contains("更新失敗") || lastCheck.statusMessage.contains("エラー")))
+                        val persistedWarn = lastCheck.outcomeKind == "warning" ||
+                            (lastCheck.outcomeKind.isBlank() && lastCheck.statusMessage.contains("クラウド") && lastCheck.statusMessage.contains("失敗"))
                         val isErrorState = !isBusy && (activeKind == SyncFeedbackKind.ERROR || (!resolvedHadChanges && persistedErr && activeKind == null))
-                        val isWarnState = !isBusy && !isErrorState && (activeKind == SyncFeedbackKind.WARNING || (!resolvedHadChanges && persistedWarn))
+                        val isWarnState = !isBusy && !isErrorState && (activeKind == SyncFeedbackKind.WARNING || (!resolvedHadChanges && persistedWarn && activeKind == null))
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -343,11 +351,16 @@ fun DataSyncScreen(
                                             SumoColors.IndigoSoft,
                                             SumoColors.IndigoMid
                                         )
-                                        isErrorState -> Triple(
-                                            "更新失敗（通信）",
-                                            Color(0xFFFDECEC),
-                                            SumoColors.Crimson
-                                        )
+                                        isErrorState -> {
+                                            val errHintSrc = (syncState.statusToast?.message ?: syncState.lastOutcomeMessage ?: lastCheck.statusMessage)
+                                            val errHead = errHintSrc.substringBefore(':').substringBefore('：')
+                                            val isNetErr = errHead.isBlank() || errHead.contains("ネットワーク") || errHead.contains("通信")
+                                            Triple(
+                                                if (isNetErr) "更新失敗（通信）" else "更新失敗",
+                                                Color(0xFFFDECEC),
+                                                SumoColors.Crimson
+                                            )
+                                        }
                                         isWarnState -> Triple(
                                             "クラウド通信失敗",
                                             Color(0xFFFFF4E5),
@@ -483,7 +496,7 @@ fun DataSyncScreen(
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             if (latestUpdate != null) {
-                                val badge = styleForUpdateKind(latestUpdate.kind)
+                                val badge = styleForUpdateKind(latestUpdate.kind, latestUpdate.title)
                                 FlowRow(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -727,7 +740,7 @@ private fun UpdateHistoryRow(
     entry: SyncHistoryEntry,
     onClick: (() -> Unit)?
 ) {
-    val badge = styleForUpdateKind(entry.kind)
+    val badge = styleForUpdateKind(entry.kind, entry.title)
     Column(
         modifier = Modifier
             .fillMaxWidth()

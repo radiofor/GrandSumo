@@ -126,6 +126,9 @@ class GrandSumoApp : Application() {
     private var bootstrapInitialized = false
 
     private val syncInFlight = AtomicBoolean(false)
+    private val inFlightAllowedCooldown = AtomicBoolean(false)
+    private val pendingFullRefresh = AtomicBoolean(false)
+    private var activeSyncJob: Job? = null
     private val manualFeedbackRequested = AtomicBoolean(false)
     private val launchSyncTriggered = AtomicBoolean(false)
     private var toastDismissJob: Job? = null
@@ -138,10 +141,17 @@ class GrandSumoApp : Application() {
         appScope.launch(Dispatchers.IO) {
             val summary = runCatching { syncEngine.getLastCheckSummary() }.getOrNull()
             if (summary != null && summary.checkedAtMs > 0L) {
-                val initKind = when {
-                    summary.hadChanges -> SyncFeedbackKind.UPDATED
-                    summary.statusMessage.contains("失敗") || summary.statusMessage.contains("エラー") -> SyncFeedbackKind.WARNING
-                    else -> SyncFeedbackKind.UP_TO_DATE
+                val initKind = when (summary.outcomeKind) {
+                    "updated" -> SyncFeedbackKind.UPDATED
+                    "up_to_date" -> SyncFeedbackKind.UP_TO_DATE
+                    "warning" -> SyncFeedbackKind.WARNING
+                    "error" -> SyncFeedbackKind.ERROR
+                    else -> when {
+                        summary.hadChanges -> SyncFeedbackKind.UPDATED
+                        summary.statusMessage.contains("クラウド") && summary.statusMessage.contains("失敗") -> SyncFeedbackKind.WARNING
+                        summary.statusMessage.contains("失敗") || summary.statusMessage.contains("エラー") -> SyncFeedbackKind.ERROR
+                        else -> SyncFeedbackKind.UP_TO_DATE
+                    }
                 }
                 _syncState.update { st ->
                     if (st.lastSyncEpochMs == 0L) {
@@ -242,11 +252,15 @@ class GrandSumoApp : Application() {
         _dataRevision.update { it + 1 }
     }
 
-    fun notifyImagesUpdated() {
+    fun notifyImagesUpdated(inventoryAlreadyRefreshed: Boolean = false) {
         clearLocalBitmapCache()
-        appScope.launch(Dispatchers.IO) {
-            database.refreshImageInventory(force = true)
+        if (inventoryAlreadyRefreshed) {
             _imageReloadTick.update { it + 1 }
+        } else {
+            appScope.launch(Dispatchers.IO) {
+                database.refreshImageInventory(force = true)
+                _imageReloadTick.update { it + 1 }
+            }
         }
     }
 
@@ -271,29 +285,80 @@ class GrandSumoApp : Application() {
         }
     }
 
-    private fun buildShortSyncLabel(live: LiveRefreshResult, newBanzukeBid: String?): String = when {
-        live.patchAppliedCount > 0 && live.healedImagesCount > 0 ->
-            "更新${live.patchAppliedCount}・画像${live.healedImagesCount}枚"
-        live.patchAppliedCount > 0 && !live.liveChanged ->
-            "パッチ${live.patchAppliedCount}件反映"
-        live.healedImagesCount > 0 && !live.liveChanged ->
-            "画像${live.healedImagesCount}枚補完"
-        !newBanzukeBid.isNullOrBlank() ->
-            "新番付を反映"
-        live.upsertedCount > 0 ->
-            "取組${live.upsertedCount}番更新"
-        live.awardsUpdated ->
-            "優勝・三賞を更新"
-        else ->
-            "最新データを反映"
+    private fun buildShortSyncLabel(live: LiveRefreshResult, newBanzukeBid: String?): String {
+        val partialCloudFail = live.cloudWarning != null && live.patchAppliedCount == 0 && live.healedImagesCount == 0
+        if (partialCloudFail) {
+            return when {
+                !newBanzukeBid.isNullOrBlank() -> "新番付反映・クラウド失敗"
+                live.upsertedCount > 0 -> "取組更新・クラウド失敗"
+                else -> "一部更新・クラウド失敗"
+            }
+        }
+        return when {
+            live.patchAppliedCount > 0 && live.healedImagesCount > 0 ->
+                "更新${live.patchAppliedCount}・画像${live.healedImagesCount}枚"
+            live.patchAppliedCount > 0 && !live.liveChanged ->
+                "パッチ${live.patchAppliedCount}件反映"
+            live.healedImagesCount > 0 && !live.liveChanged ->
+                "画像${live.healedImagesCount}枚補完"
+            !newBanzukeBid.isNullOrBlank() ->
+                "新番付を反映"
+            live.upsertedCount > 0 ->
+                "取組${live.upsertedCount}番更新"
+            live.awardsUpdated ->
+                "優勝・三賞を更新"
+            else ->
+                "最新データを反映"
+        }
+    }
+
+    private fun isNetworkRelatedError(err: Throwable): Boolean {
+        if (err is java.io.IOException) {
+            val raw = err.message.orEmpty()
+            if (raw.contains("ENOSPC", ignoreCase = true) || raw.contains("No space left", ignoreCase = true)) return false
+            return true
+        }
+        val raw = err.message.orEmpty()
+        return raw.startsWith("HTTP ") ||
+            raw.contains("Unable to resolve host", ignoreCase = true) ||
+            raw.contains("timed out", ignoreCase = true) ||
+            raw.contains("ECONNREFUSED", ignoreCase = true) ||
+            raw.contains("SSL", ignoreCase = true) ||
+            raw.contains("プロキシ", ignoreCase = true) ||
+            raw.contains("ダウンロード", ignoreCase = true) ||
+            raw.contains("パッチ取得失敗", ignoreCase = true) ||
+            raw.contains("manifest取得失敗", ignoreCase = true)
+    }
+
+    private fun classifySyncFailure(err: Throwable): Triple<String, String, String> {
+        val raw = err.message?.trim().orEmpty()
+        return when {
+            raw.contains("ENOSPC", ignoreCase = true) || raw.contains("No space left", ignoreCase = true) ->
+                Triple("更新失敗（容量不足）", "端末の空き容量が不足しています", "容量不足・再試行")
+            raw.contains("SHA-256", ignoreCase = true) || raw.contains("整合性", ignoreCase = true) ->
+                Triple("更新失敗（整合性検証）", raw.ifBlank { "データの整合性検証に失敗しました" }, "検証失敗・再試行")
+            raw.contains("スキーマ", ignoreCase = true) || raw.contains("新しいアプリバージョン", ignoreCase = true) ->
+                Triple("更新失敗（アプリ更新必要）", raw, "アプリ更新が必要")
+            err is android.database.sqlite.SQLiteException ->
+                Triple("更新失敗（DBエラー）", raw.take(64).ifBlank { "ローカルDBの更新中にエラーが発生しました" }, "DB失敗・再試行")
+            isNetworkRelatedError(err) ->
+                Triple("更新失敗（ネットワーク問題）", syncEngine.formatNetworkFailureDetail(err), "通信失敗・再試行")
+            else ->
+                Triple("更新失敗", raw.take(64).ifBlank { syncEngine.formatNetworkFailureDetail(err) }, "更新失敗・再試行")
+        }
     }
 
     fun startUnifiedRefresh() {
         if (!syncInFlight.compareAndSet(false, true)) {
             // If cold-launch auto-sync is already running, promote it so completion ALWAYS shows feedback!
             manualFeedbackRequested.set(true)
+            // If the in-flight sync allowed GitHub cooldown (e.g. Torikumi pull-to-refresh), queue a full check next.
+            if (inFlightAllowedCooldown.get()) {
+                pendingFullRefresh.set(true)
+            }
             return
         }
+        inFlightAllowedCooldown.set(false)
         manualFeedbackRequested.set(true)
         _syncState.update {
             it.copy(
@@ -301,7 +366,7 @@ class GrandSumoApp : Application() {
                 statusToast = null
             )
         }
-        appScope.launch {
+        activeSyncJob = appScope.launch {
             runRefreshLocked(
                 forceLiveCheck = true,
                 allowGitHubCooldown = false,
@@ -312,26 +377,35 @@ class GrandSumoApp : Application() {
 
     /**
      * Fast live refresh intended for Torikumi Pull-to-Refresh:
-     * suspends until completion (including awaiting any already-running sync) so PullToRefreshBox stops smoothly.
+     * runs the actual sync job inside appScope (so navigating away never cancels DB/image commits mid-flight)
+     * and suspends the caller only to await completion for PullToRefreshBox.
      */
     suspend fun runFastLiveRefresh() {
-        if (!syncInFlight.compareAndSet(false, true)) {
+        val jobToAwait = if (!syncInFlight.compareAndSet(false, true)) {
             manualFeedbackRequested.set(true)
+            activeSyncJob
+        } else {
+            inFlightAllowedCooldown.set(true)
+            manualFeedbackRequested.set(true)
+            _syncState.update {
+                it.copy(
+                    progress = SyncProgress(true, "最新データを確認中..."),
+                    statusToast = null
+                )
+            }
+            appScope.launch {
+                runRefreshLocked(
+                    forceLiveCheck = true,
+                    allowGitHubCooldown = true,
+                    showErrors = true
+                )
+            }.also { activeSyncJob = it }
+        }
+        if (jobToAwait != null) {
+            jobToAwait.join()
+        } else {
             _syncState.first { !it.progress.busy }
-            return
         }
-        manualFeedbackRequested.set(true)
-        _syncState.update {
-            it.copy(
-                progress = SyncProgress(true, "最新データを確認中..."),
-                statusToast = null
-            )
-        }
-        runRefreshLocked(
-            forceLiveCheck = true,
-            allowGitHubCooldown = true,
-            showErrors = true
-        )
     }
 
     /**
@@ -343,14 +417,17 @@ class GrandSumoApp : Application() {
         appScope.launch {
             delay(600L)
             if (!syncInFlight.compareAndSet(false, true)) return@launch
+            inFlightAllowedCooldown.set(false)
             _syncState.update {
                 it.copy(progress = SyncProgress(true, "最新データを確認中..."))
             }
-            runRefreshLocked(
-                forceLiveCheck = true,
-                allowGitHubCooldown = false,
-                showErrors = true
-            )
+            activeSyncJob = appScope.launch {
+                runRefreshLocked(
+                    forceLiveCheck = true,
+                    allowGitHubCooldown = false,
+                    showErrors = true
+                )
+            }
         }
     }
 
@@ -439,14 +516,13 @@ class GrandSumoApp : Application() {
                     scheduleToastAutoDismiss(toastId, kind)
                 } else if (live.cloudWarning != null && effectiveShowErrors) {
                     val toastId = System.currentTimeMillis()
-                    syncEngine.recordSyncCheckLog(
+                    val loggedAt = syncEngine.recordSyncCheckLog(
                         kind = "warning",
                         title = "クラウド通信失敗（ネットワーク問題）",
                         details = listOf(live.cloudWarning),
                         hadChanges = false,
                         statusMessage = live.cloudWarning
                     )
-                    val loggedAt = syncEngine.getLastSyncCompletedEpochMs()
                     _syncState.update {
                         SyncUiState(
                             progress = SyncProgress(),
@@ -466,24 +542,33 @@ class GrandSumoApp : Application() {
                     scheduleToastAutoDismiss(toastId, SyncFeedbackKind.WARNING)
                 } else if (effectiveShowErrors) {
                     val toastId = System.currentTimeMillis()
-                    syncEngine.recordSyncCheckLog(
+                    val upToDateDetail = if (live.cloudChecked) {
+                        "クラウド・取組ともに最新状態です"
+                    } else {
+                        "取組は最新状態です（クラウドは直近確認済）"
+                    }
+                    val upToDateStatus = if (live.cloudChecked) {
+                        "確認成功（更新内容なし・最新状態です）"
+                    } else {
+                        "確認成功（取組最新・クラウド直近確認済）"
+                    }
+                    val loggedAt = syncEngine.recordSyncCheckLog(
                         kind = "up_to_date",
                         title = "確認成功（更新内容なし）",
-                        details = listOf("クラウド・取組ともに最新状態です"),
+                        details = listOf(upToDateDetail),
                         hadChanges = false,
-                        statusMessage = "確認成功（更新内容なし・最新状態です）"
+                        statusMessage = upToDateStatus
                     )
-                    val loggedAt = syncEngine.getLastSyncCompletedEpochMs()
                     _syncState.update {
                         SyncUiState(
                             progress = SyncProgress(),
                             lastSyncEpochMs = loggedAt,
                             lastCheckHadChanges = false,
                             lastOutcomeKind = SyncFeedbackKind.UP_TO_DATE,
-                            lastOutcomeMessage = "確認成功（更新内容なし・最新状態です）",
+                            lastOutcomeMessage = upToDateStatus,
                             statusToast = SyncStatusToastData(
                                 id = toastId,
-                                message = "確認成功（更新内容なし・最新状態です）",
+                                message = upToDateStatus,
                                 shortMessage = "最新・更新なし",
                                 kind = SyncFeedbackKind.UP_TO_DATE,
                                 isError = false
@@ -493,7 +578,7 @@ class GrandSumoApp : Application() {
                     scheduleToastAutoDismiss(toastId, SyncFeedbackKind.UP_TO_DATE)
                 } else {
                     val bgKind = if (live.cloudWarning != null) SyncFeedbackKind.WARNING else SyncFeedbackKind.UP_TO_DATE
-                    if (live.cloudWarning != null) {
+                    val loggedAt = if (live.cloudWarning != null) {
                         syncEngine.recordSyncCheckLog(
                             kind = "warning",
                             title = "クラウド通信失敗（ネットワーク問題）",
@@ -501,11 +586,19 @@ class GrandSumoApp : Application() {
                             hadChanges = false,
                             statusMessage = live.cloudWarning
                         )
+                    } else {
+                        syncEngine.recordSyncCheckLog(
+                            kind = "up_to_date",
+                            title = "確認成功（更新内容なし）",
+                            details = listOf(if (live.cloudChecked) "クラウド・取組ともに最新状態です" else "取組は最新状態です"),
+                            hadChanges = false,
+                            statusMessage = "確認成功（更新内容なし・最新状態です）"
+                        )
                     }
                     _syncState.update {
                         it.copy(
                             progress = SyncProgress(),
-                            lastSyncEpochMs = syncedAt,
+                            lastSyncEpochMs = loggedAt,
                             lastCheckHadChanges = false,
                             lastOutcomeKind = bgKind,
                             lastOutcomeMessage = live.cloudWarning ?: "確認成功（更新内容なし・最新状態です）"
@@ -515,16 +608,20 @@ class GrandSumoApp : Application() {
             }.onFailure { err ->
                 if (err is CancellationException) throw err
                 val effectiveShowErrors = showErrors || manualFeedbackRequested.getAndSet(false)
-                val brief = syncEngine.formatNetworkFailureDetail(err)
-                val errMsg = "更新失敗（ネットワーク問題）: $brief"
-                syncEngine.recordSyncCheckLog(
+                val (errTitle, brief, shortLabel) = classifySyncFailure(err)
+                val errMsg = "$errTitle: $brief"
+                val hintDetail = if (isNetworkRelatedError(err)) {
+                    "ネットワーク接続や回線状況をご確認のうえ再試行してください"
+                } else {
+                    "状況をご確認のうえ再試行してください"
+                }
+                val loggedAt = syncEngine.recordSyncCheckLog(
                     kind = "error",
-                    title = "更新失敗（ネットワーク問題）",
-                    details = listOf(brief, "ネットワーク接続や回線状況をご確認のうえ再試行してください"),
+                    title = errTitle,
+                    details = listOf(brief, hintDetail),
                     hadChanges = false,
                     statusMessage = errMsg
                 )
-                val loggedAt = syncEngine.getLastSyncCompletedEpochMs()
                 if (effectiveShowErrors) {
                     val toastId = System.currentTimeMillis()
                     _syncState.update {
@@ -537,7 +634,7 @@ class GrandSumoApp : Application() {
                             statusToast = SyncStatusToastData(
                                 id = toastId,
                                 message = errMsg,
-                                shortMessage = "通信失敗・再試行",
+                                shortMessage = shortLabel,
                                 kind = SyncFeedbackKind.ERROR,
                                 isError = true
                             )
@@ -558,8 +655,12 @@ class GrandSumoApp : Application() {
             }
         } finally {
             manualFeedbackRequested.set(false)
+            inFlightAllowedCooldown.set(false)
             _syncState.update { it.copy(progress = SyncProgress()) }
             syncInFlight.set(false)
+            if (pendingFullRefresh.getAndSet(false)) {
+                startUnifiedRefresh()
+            }
         }
     }
 
@@ -654,7 +755,17 @@ class GrandSumoApp : Application() {
         bootstrapJob?.cancel()
         bootstrapJob = null
         bootstrapInitialized = true
-        _bootstrapState.update { it.copy(isPaused = false, errorMsg = null) }
+        _bootstrapState.update { st ->
+            st.copy(
+                isPaused = false,
+                errorMsg = null,
+                progress = st.progress.copy(
+                    stage = BootstrapStage.Checking,
+                    message = "再開準備中...",
+                    speedBytesPerSec = 0L
+                )
+            )
+        }
         launchBootstrapJob(gen)
     }
 
@@ -689,7 +800,7 @@ class GrandSumoApp : Application() {
                     }
                     if (bootstrapGen.get() != gen) return@launch
                     if (ready) {
-                        notifyImagesUpdated()
+                        notifyImagesUpdated(inventoryAlreadyRefreshed = true)
                         _bootstrapState.update { it.copy(completed = true, hasDbReady = true, errorMsg = null) }
                     } else {
                         _bootstrapState.update {
@@ -701,12 +812,15 @@ class GrandSumoApp : Application() {
                     if (bootstrapGen.get() != gen) return@launch
                     val (saved, total, hasDb) = withContext(Dispatchers.IO) { syncEngine.peekPartialBootstrapState() }
                     if (bootstrapGen.get() != gen) return@launch
+                    val cleanTotal = if (saved > 0L) total.coerceAtLeast(saved) else 0L
+                    val cleanFrac = if (saved > 0L && cleanTotal > 0L) (saved.toFloat() / cleanTotal.toFloat()).coerceIn(0f, 0.99f) else null
                     _bootstrapState.update { st ->
                         st.copy(
                             hasDbReady = hasDb,
                             progress = st.progress.copy(
+                                fraction = cleanFrac,
                                 downloadedBytes = saved,
-                                totalBytes = total.coerceAtLeast(st.progress.totalBytes),
+                                totalBytes = cleanTotal,
                                 speedBytesPerSec = 0L
                             ),
                             errorMsg = friendlyBootstrapError(err)
@@ -722,6 +836,8 @@ class GrandSumoApp : Application() {
     private fun friendlyBootstrapError(err: Throwable): String {
         val raw = err.message.orEmpty()
         return when {
+            raw.contains("ENOSPC", ignoreCase = true) || raw.contains("No space left", ignoreCase = true) ->
+                "端末の空き容量が不足しています。空き容量を確保してから再試行してください。"
             err is java.net.UnknownHostException || raw.contains("Unable to resolve host", ignoreCase = true) ->
                 "ネットワークに接続できません。Wi-Fiまたはモバイル通信を確認してください。"
             err is java.net.SocketTimeoutException || raw.contains("timed out", ignoreCase = true) ->

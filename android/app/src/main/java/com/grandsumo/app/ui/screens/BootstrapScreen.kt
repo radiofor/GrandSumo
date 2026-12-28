@@ -265,8 +265,17 @@ fun LaunchSplashScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    val errorHeadline = when {
+                        errorMsg == null -> progress.message
+                        errorMsg.contains("容量") -> "空き容量不足により中断しました"
+                        errorMsg.contains("SHA-256") || errorMsg.contains("整合性") || errorMsg.contains("完全性") ->
+                            "データ整合性検証に失敗しました"
+                        errorMsg.contains("スキーマ") || errorMsg.contains("新しいアプリバージョン") ->
+                            "アプリのアップデートが必要です"
+                        else -> "通信エラーにより中断しました"
+                    }
                     Text(
-                        text = if (errorMsg != null) "通信エラーにより中断しました" else progress.message,
+                        text = errorHeadline,
                         color = if (errorMsg != null) Color(0xFFFFB4A8) else Color.White,
                         fontSize = 13.sp,
                         lineHeight = 18.sp,

@@ -1168,7 +1168,7 @@ private fun HomeSyncControls(
             }
 
             HomeSyncBarMode.IDLE -> {
-                val hideTightSyncLabel = compactTime && LocalDensity.current.fontScale > 1.15f
+                val hideTightSyncLabel = compactTime && LocalDensity.current.fontScale > 1.08f
                 val lastFailed = syncState.lastOutcomeKind == SyncFeedbackKind.ERROR ||
                     syncState.lastOutcomeKind == SyncFeedbackKind.WARNING
                 Row(
@@ -1177,7 +1177,14 @@ private fun HomeSyncControls(
                 ) {
                     if (!hideTightSyncLabel && (lastFailed || !lastSyncLabel.isNullOrBlank())) {
                         val statusHintText = when (syncState.lastOutcomeKind) {
-                            SyncFeedbackKind.ERROR -> "通信失敗"
+                            SyncFeedbackKind.ERROR -> {
+                                val msgHead = syncState.lastOutcomeMessage.orEmpty().substringBefore(':').substringBefore('：')
+                                if (msgHead.isBlank() || msgHead.contains("ネットワーク") || msgHead.contains("通信")) {
+                                    "通信失敗"
+                                } else {
+                                    "更新失敗"
+                                }
+                            }
                             SyncFeedbackKind.WARNING -> "クラウド失敗"
                             else -> lastSyncLabel.orEmpty()
                         }
@@ -1196,7 +1203,7 @@ private fun HomeSyncControls(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             softWrap = false,
-                            modifier = Modifier.widthIn(max = if (compactTime) 96.dp else 132.dp)
+                            modifier = Modifier.widthIn(max = if (compactTime) 106.dp else 138.dp)
                         )
                     }
                     val btnBg = when (syncState.lastOutcomeKind) {

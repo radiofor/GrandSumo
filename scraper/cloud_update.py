@@ -417,7 +417,10 @@ def discover_latest_state() -> Tuple[str, Optional[str], int, bool, Optional[str
     try:
         bz_html = http_get_text(f"{SUMODB_BASE}/Banzuke.aspx?l=j")
         bz_basho, bz_label = _extract_selected_basho(bz_html)
-        time.sleep(0.35)
+    except Exception as e:
+        print(f"[CloudUpdate] Warning: SumoDB Banzuke.aspx discovery failed ({e}); continuing with Results.aspx / JSA.", flush=True)
+    time.sleep(0.35)
+    try:
         res_html = http_get_text(f"{SUMODB_BASE}/Results.aspx?l=j")
         res_basho, res_label = _extract_selected_basho(res_html)
         m_rd = re.search(r"<select[^>]*id=['\"]xday['\"][^>]*>(.*?)</select>", res_html, re.S | re.I)
@@ -431,7 +434,7 @@ def discover_latest_state() -> Tuple[str, Optional[str], int, bool, Optional[str
             if md:
                 res_day = int(md.group(1))
     except Exception as e:
-        print(f"[CloudUpdate] Warning: SumoDB discovery failed ({e}); relying on JSA official.", flush=True)
+        print(f"[CloudUpdate] Warning: SumoDB Results.aspx discovery failed ({e}); relying on Banzuke / JSA.", flush=True)
 
     candidates = [x for x in (jsa_basho, bz_basho, res_basho) if x]
     if not candidates:
@@ -488,7 +491,7 @@ def _resolve_or_create_rikishi(
     heya_name = tip.get("heya")
     heya_id = heya_to_id.get(heya_name) if heya_name else None
     # Reconcile against any active JSA-first rikishi row (sumodb_id IS NULL) so SumoDB enrichment never duplicates rookies
-    norm_s = normalize_search_text(shikona)
+    norm_s = normalize_search_text(_base_shikona(shikona))
     if norm_s:
         cands = conn.execute(
             """
@@ -497,16 +500,19 @@ def _resolve_or_create_rikishi(
               AND (data_source IN ('live_sumodb', 'jsa')
                    OR (current_rank IS NOT NULL AND current_rank != '')
                    OR (debut_basho IS NOT NULL AND debut_basho >= '202001'))
-              AND (shikona_search = ? OR shikona = ? OR shikona LIKE ?)
+              AND (shikona_search = ? OR shikona_search LIKE ? OR shikona = ? OR shikona LIKE ?)
             """,
-            (norm_s, shikona, f"{shikona} %"),
+            (norm_s, f"{norm_s}%", shikona, f"{shikona}%"),
         ).fetchall()
         clean_h = clean_text(heya_name).removesuffix("部屋") if heya_name else ""
         compatible = [
             c_row for c_row in cands
-            if (not clean_h)
-            or (not clean_text(c_row["heya_name"] or "").removesuffix("部屋"))
-            or (clean_text(c_row["heya_name"] or "").removesuffix("部屋") == clean_h)
+            if _norm_shikona_glyphs(_base_shikona(c_row["shikona"] or "")) == _norm_shikona_glyphs(_base_shikona(shikona))
+            and (
+                (not clean_h)
+                or (not clean_text(c_row["heya_name"] or "").removesuffix("部屋"))
+                or (clean_text(c_row["heya_name"] or "").removesuffix("部屋") == clean_h)
+            )
         ]
         matched_rid = int(compatible[0]["id"]) if len(compatible) == 1 else None
         if matched_rid is not None:
@@ -700,7 +706,7 @@ def update_banzuke_from_jsa(
             # Reconcile ONLY genuinely recent/active Maezumo/SumoDB rookies (nsk_id IS NULL) — never pre-1958 historical ghosts!
             if existing_r is None:
                 recent_cutoff = f"{int(basho_id[:4]) - 3}01"
-                norm_j = normalize_search_text(jsa_name)
+                norm_j = normalize_search_text(_base_shikona(jsa_name))
                 if norm_j:
                     cands = conn.execute(
                         """
@@ -708,17 +714,24 @@ def update_banzuke_from_jsa(
                         WHERE nsk_id IS NULL AND is_retired = 0
                           AND (data_source IN ('live_sumodb', 'jsa')
                                OR (current_rank IS NOT NULL AND current_rank != '')
-                               OR (debut_basho IS NOT NULL AND debut_basho >= ?))
-                          AND (shikona_search = ? OR shikona = ? OR shikona LIKE ?)
+                               OR (debut_basho IS NOT NULL AND debut_basho >= ?)
+                               OR (data_source = 'sumodb' AND (
+                                   EXISTS (SELECT 1 FROM banzuke b WHERE b.rikishi_id = rikishi.id AND b.basho_id >= ?)
+                                   OR EXISTS (SELECT 1 FROM torikumi t WHERE (t.east_rikishi_id = rikishi.id OR t.west_rikishi_id = rikishi.id) AND t.basho_id >= ?)
+                               )))
+                          AND (shikona_search = ? OR shikona_search LIKE ? OR shikona = ? OR shikona LIKE ?)
                         """,
-                        (recent_cutoff, norm_j, jsa_name, f"{jsa_name} %"),
+                        (recent_cutoff, recent_cutoff, recent_cutoff, norm_j, f"{norm_j}%", jsa_name, f"{jsa_name}%"),
                     ).fetchall()
                     clean_h = clean_text(heya_name).removesuffix("部屋") if heya_name else ""
                     compatible = [
                         c_row for c_row in cands
-                        if (not clean_h)
-                        or (not clean_text(c_row["heya_name"] or "").removesuffix("部屋"))
-                        or (clean_text(c_row["heya_name"] or "").removesuffix("部屋") == clean_h)
+                        if _norm_shikona_glyphs(_base_shikona(c_row["shikona"] or "")) == _norm_shikona_glyphs(_base_shikona(jsa_name))
+                        and (
+                            (not clean_h)
+                            or (not clean_text(c_row["heya_name"] or "").removesuffix("部屋"))
+                            or (clean_text(c_row["heya_name"] or "").removesuffix("部屋") == clean_h)
+                        )
                     ]
                     matched = compatible[0] if len(compatible) == 1 else None
                     if matched is not None:
@@ -1166,8 +1179,6 @@ def update_banzuke_and_events(
             conn.execute("DELETE FROM basho_kaimei WHERE basho_id = ?", (basho_id,))
             for km in parsed["kaimei"]:
                 rid = sdb_to_rid.get(km["sumodb_id"]) if km["sumodb_id"] else None
-                if rid:
-                    touched_rids.add(rid)
                 conn.execute(
                     """
                     INSERT INTO basho_kaimei (basho_id, sort_order, rank_jp, sumodb_id, rikishi_id, new_shikona, kana, old_shikona)
@@ -1182,24 +1193,28 @@ def update_banzuke_and_events(
                 if rid and km["new_shikona"]:
                     _append_shikona_history_db(conn, rid, basho_id, km["old_shikona"], km["new_shikona"], km["kana"])
                     if is_latest_basho:
-                        ex_r = conn.execute("SELECT shikona FROM rikishi WHERE id = ?", (rid,)).fetchone()
+                        ex_r = conn.execute("SELECT shikona, shikona_kana FROM rikishi WHERE id = ?", (rid,)).fetchone()
                         ex_sh = str(ex_r[0] or "").strip() if ex_r else ""
+                        ex_kn = ex_r[1] if ex_r else None
                         ex_parts = re.split(r"[\s\u3000]+", ex_sh, maxsplit=1)
                         km_base = _base_shikona(km["new_shikona"])
                         final_sh = (
                             ex_sh if (ex_parts and _norm_shikona_glyphs(ex_parts[0]) == _norm_shikona_glyphs(km_base))
                             else (f"{km_base} {ex_parts[1].strip()}" if len(ex_parts) == 2 and ex_parts[1].strip() else km["new_shikona"])
                         )
-                        conn.execute(
-                            """
-                            UPDATE rikishi SET
-                                shikona = ?,
-                                shikona_search = ?,
-                                shikona_kana = COALESCE(?, shikona_kana)
-                            WHERE id = ?
-                            """,
-                            (final_sh, normalize_search_text(final_sh), km["kana"], rid),
-                        )
+                        new_kn = km["kana"] if km["kana"] else ex_kn
+                        if final_sh != ex_sh or new_kn != ex_kn:
+                            conn.execute(
+                                """
+                                UPDATE rikishi SET
+                                    shikona = ?,
+                                    shikona_search = ?,
+                                    shikona_kana = COALESCE(?, shikona_kana)
+                                WHERE id = ?
+                                """,
+                                (final_sh, normalize_search_text(final_sh), km["kana"], rid),
+                            )
+                            touched_rids.add(rid)
                         conn.execute(
                             "UPDATE banzuke SET shikona = ? WHERE basho_id = ? AND rikishi_id = ?",
                             (final_sh, basho_id, rid),
@@ -1213,8 +1228,6 @@ def update_banzuke_and_events(
             conn.execute("DELETE FROM basho_shindeshi WHERE basho_id = ?", (basho_id,))
             for sd in parsed["shindeshi"]:
                 rid = sdb_to_rid.get(sd["sumodb_id"]) if sd["sumodb_id"] else None
-                if rid:
-                    touched_rids.add(rid)
                 conn.execute(
                     """
                     INSERT INTO basho_shindeshi (basho_id, sort_order, sumodb_id, rikishi_id, shikona, kana, heya_name, shusshin, birth_date_raw, birth_date)
@@ -1234,8 +1247,17 @@ def update_banzuke_and_events(
         for it in parsed["intai"]:
             rid = sdb_to_rid.get(it["sumodb_id"]) if it["sumodb_id"] else None
             if rid:
-                touched_rids.add(rid)
-                conn.execute("UPDATE rikishi SET is_retired = 1, current_rank = NULL, intai_basho = COALESCE(intai_basho, ?) WHERE id = ?", (basho_id, rid))
+                cur_ret = conn.execute(
+                    """
+                    UPDATE rikishi
+                    SET is_retired = 1, current_rank = NULL, intai_basho = COALESCE(intai_basho, ?)
+                    WHERE id = ?
+                      AND (COALESCE(is_retired, 0) != 1 OR current_rank IS NOT NULL OR intai_basho IS NULL)
+                    """,
+                    (basho_id, rid),
+                )
+                if cur_ret.rowcount > 0:
+                    touched_rids.add(rid)
         if len(parsed["intai"]) >= ex_it:
             conn.execute("DELETE FROM basho_intai WHERE basho_id = ?", (basho_id,))
             for it in parsed["intai"]:
@@ -2035,31 +2057,49 @@ def _recompute_banzuke_and_rikishi_aggregates(conn: sqlite3.Connection, basho_id
             per_rik.setdefault(e_rid, {})[day] = e_ch
             per_rik.setdefault(w_rid, {})[day] = w_ch
 
-        for rid, day_map in per_rik.items():
-            bz = conn.execute(
-                "SELECT wins, losses, absences, hoshi_str, record_raw, division_code, is_retired_at_basho FROM banzuke WHERE basho_id = ? AND rikishi_id = ?",
-                (basho_id, rid),
-            ).fetchone()
-            if not bz:
+        max_decided_any = max((max(ds) for ds in decided_days_by_div.values() if ds), default=0)
+        makuuchi_days_pre = decided_days_by_div.get(1, set())
+        makuuchi_contiguous_pre = bool(makuuchi_days_pre) and all(d in makuuchi_days_pre for d in range(1, max(makuuchi_days_pre) + 1))
+
+        for bz in conn.execute(
+            "SELECT rikishi_id, wins, losses, absences, hoshi_str, record_raw, division_code, is_retired_at_basho FROM banzuke WHERE basho_id = ? AND division_code BETWEEN 1 AND 6",
+            (basho_id,),
+        ).fetchall():
+            rid = int(bz[0])
+            cur_dec = int(bz[1] or 0) + int(bz[2] or 0)
+            cur_abs = int(bz[3] or 0)
+            cur_hoshi = str(bz[4] or "")
+            cur_rec = str(bz[5] or "")
+            div_c = int(bz[6] or 1)
+            is_ret_at_b = int(bz[7] or 0) == 1
+            div_days = decided_days_by_div.get(div_c, set())
+            if not div_days:
                 continue
-            cur_dec = int(bz[0] or 0) + int(bz[1] or 0)
-            cur_abs = int(bz[2] or 0)
-            cur_hoshi = str(bz[3] or "")
-            cur_rec = str(bz[4] or "")
-            div_c = int(bz[5] or 1)
-            is_ret_at_b = int(bz[6] or 0) == 1
+            day_map = per_rik.get(rid, {})
             w_cnt, l_cnt, d_cnt = wl_counts.get(rid, [0, 0, 0])
             new_dec = w_cnt + l_cnt
 
-            div_days = decided_days_by_div.get(div_c, set())
-            target_day = max(div_days) if div_days else max(day_map.keys())
+            target_day = max(div_days) if div_c in (1, 2) else max_decided_any
             rik_undec = undecided_on_day_by_rik.get(rid, set())
             eff_day = target_day - 1 if (target_day in rik_undec and target_day not in day_map) else target_day
-            eff_day = max(eff_day, max(day_map.keys()))
-            contiguous = all(d in div_days for d in range(1, eff_day + 1))
+            if day_map:
+                eff_day = max(eff_day, max(day_map.keys()))
+            if eff_day <= 0:
+                continue
+            contiguous = (
+                all(d in div_days for d in range(1, eff_day + 1))
+                if div_c in (1, 2)
+                else (makuuchi_contiguous_pre and max(makuuchi_days_pre) >= eff_day)
+            )
+            # Match Android recomputeBanzukeFromTorikumi: skip lower-division 0-bout rows until Day 15 completes
+            if new_dec == 0 and d_cnt == 0 and div_c >= 3 and not (eff_day == 15 and contiguous and div_c not in undecided_day15_divs):
+                continue
+
             abs_cnt = cur_abs
             if div_c in (1, 2):
-                hoshi = "".join(day_map.get(d, "-") for d in range(1, eff_day + 1))
+                # Use '休' for absent Sekitori days when days 1..eff_day are contiguous (matches Android)
+                fill_ch = "休" if contiguous else "-"
+                hoshi = "".join(day_map.get(d, fill_ch) for d in range(1, eff_day + 1))
                 if contiguous:
                     abs_cnt = max(0, eff_day - new_dec - d_cnt)
             else:
@@ -2072,10 +2112,17 @@ def _recompute_banzuke_and_rikishi_aggregates(conn: sqlite3.Connection, basho_id
                 new_dec == cur_dec
                 and not is_ret_at_b
                 and not has_rich_suffix
-                and (abs_cnt > cur_abs or (contiguous and len(hoshi) > len(cur_hoshi)))
+                and (
+                    abs_cnt > cur_abs
+                    or (contiguous and len(hoshi) > len(cur_hoshi))
+                    or (new_dec == 0 and d_cnt == 0 and abs_cnt > 0 and bz[1] is None)
+                )
             )
             if should_update:
-                rec_raw = f"{w_cnt}勝{l_cnt}敗{f'{abs_cnt}休' if abs_cnt > 0 else ''}"
+                if new_dec == 0 and d_cnt == 0 and abs_cnt > 0:
+                    rec_raw = "全休" if ((div_c in (1, 2) and eff_day >= 15) or (div_c >= 3 and eff_day >= 15)) else f"{abs_cnt}休"
+                else:
+                    rec_raw = f"{w_cnt}勝{l_cnt}敗{f'{abs_cnt}休' if abs_cnt > 0 else ''}"
                 conn.execute(
                     "UPDATE banzuke SET wins = ?, losses = ?, absences = ?, hoshi_str = ?, record_raw = ? WHERE basho_id = ? AND rikishi_id = ?",
                     (w_cnt, l_cnt, abs_cnt, hoshi, rec_raw, basho_id, rid),
@@ -2701,11 +2748,16 @@ def update_intai_and_shindeshi_from_jsa(
                     if found["nsk_id"] is not None:
                         conn.execute("DELETE FROM heya_rikishi_roster WHERE nsk_id = ?", (int(found["nsk_id"]),))
 
-                # Populate basho_intai when SumoDB has fewer entries for intai_bid
+                # Populate basho_intai when SumoDB has fewer insertable entries for intai_bid
+                insertable_rows = [
+                    (item, found, (_base_shikona(found["shikona"]) if (found and found["shikona"]) else (item["kana"] or "")))
+                    for item, found in matched_rows
+                ]
+                insertable_rows = [(item, found, sh_name) for item, found, sh_name in insertable_rows if sh_name]
                 ex_cnt = conn.execute("SELECT COUNT(*) FROM basho_intai WHERE basho_id = ?", (intai_bid,)).fetchone()[0]
-                if len(parsed_retirees) > int(ex_cnt or 0):
+                if len(insertable_rows) > int(ex_cnt or 0):
                     conn.execute("DELETE FROM basho_intai WHERE basho_id = ?", (intai_bid,))
-                    for idx, (item, found) in enumerate(matched_rows, 1):
+                    for idx, (item, found, sh_name) in enumerate(insertable_rows, 1):
                         rk_clean = clean_text(item["rank_raw"])
                         if any(tok in rk_clean for tok in ("番付外", "前相", "新弟子")):
                             rk_disp = rk_clean
@@ -2720,12 +2772,6 @@ def update_intai_and_shindeshi_from_jsa(
                             )
                             side, _, rs, _ = _parse_jsa_rank(rk_clean, inferred_div)
                             rk_disp = f"{'東' if side == 'east' else '西'}{rs}"
-                        sh_name = (
-                            _base_shikona(found["shikona"]) if (found and found["shikona"])
-                            else (item["kana"] or "")
-                        )
-                        if not sh_name:
-                            continue
                         conn.execute(
                             """
                             INSERT INTO basho_intai (
@@ -3132,6 +3178,7 @@ def update_active_profiles_from_jsa(
 def update_heya_and_staff_from_jsa(
     conn: sqlite3.Connection,
     image_etags: Dict[str, str],
+    check_all_etags: bool = False,
 ) -> Tuple[bool, List[Dict[str, Any]]]:
     """Fetch official JSA Heya index + all ~45 detail pages to refresh heya, heya_rikishi_roster,
     and heya_staff (preserving existing staff detail/photo columns and fetching profile pages for
@@ -3347,10 +3394,13 @@ def update_heya_and_staff_from_jsa(
             used_staff_ids.add(int(kept["id"]))
             new_staff_rows.append(kept)
 
-    # When every listed stable was scraped cleanly, prune closed stables from active roster
-    if len(active_heya_ids) == len(heya_list) and active_heya_ids:
+    # When every listed stable was scraped cleanly, prune closed stables from heya & active roster
+    # so a closed stable never leaves an orphan row in heya without a shisho (which would block heya_staff export).
+    if len(active_heya_ids) == len(heya_list) and len(active_heya_ids) >= 35:
         h_ph = ",".join("?" for _ in active_heya_ids)
-        conn.execute(f"DELETE FROM heya_rikishi_roster WHERE heya_id NOT IN ({h_ph})", tuple(sorted(active_heya_ids)))
+        active_tup = tuple(sorted(active_heya_ids))
+        conn.execute(f"DELETE FROM heya_rikishi_roster WHERE heya_id NOT IN ({h_ph})", active_tup)
+        conn.execute(f"DELETE FROM heya WHERE heya_id NOT IN ({h_ph})", active_tup)
 
     # Fetch individual profile pages for any newly appointed staff members (usually 0..10)
     if new_staff_to_fetch:
@@ -3402,6 +3452,33 @@ def update_heya_and_staff_from_jsa(
                 st["linked_rikishi_nsk_id"] = rik_by_real_bd.get(
                     (normalize_search_text(str(st["real_name"])), str(st["birth_date"]))
                 )
+
+    # On weekly ETag sweeps, HEAD-check existing staff portraits to detect in-place JSA photo replacements
+    if check_all_etags and new_staff_rows:
+        staff_img_cands: List[Tuple[str, str]] = []
+        seen_s_lp: Set[str] = set()
+        for st in new_staff_rows:
+            for lp_k, u_k in (("photo_local_path", "photo_url"), ("former_rikishi_photo_local_path", "former_rikishi_photo_url")):
+                lp_v = str(st.get(lp_k) or "").strip()
+                u_v = str(st.get(u_k) or "").strip()
+                if lp_v and u_v and lp_v not in seen_s_lp:
+                    seen_s_lp.add(lp_v)
+                    full_u = u_v if u_v.startswith("http") else f"{JSA_BASE}{u_v}"
+                    staff_img_cands.append((lp_v, full_u))
+
+        def _head_staff_img(item: Tuple[str, str]) -> Tuple[str, str, Optional[str]]:
+            lp_v, full_u = item
+            return lp_v, full_u, http_head_signature(full_u, timeout=10)
+
+        if staff_img_cands:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+                for lp_v, full_u, fp in pool.map(_head_staff_img, staff_img_cands):
+                    if not fp:
+                        continue
+                    prev_fp = image_etags.get(lp_v)
+                    image_etags[lp_v] = fp
+                    if prev_fp and prev_fp != fp:
+                        changed_images.append({"local_path": lp_v, "url": full_u, "force": True})
 
     shisho_heyas = {int(r["heya_id"]) for r in new_staff_rows if r.get("role") == "shisho"}
     missing_shisho = listed_heya_ids - shisho_heyas
@@ -3503,9 +3580,17 @@ def enrich_active_sumodb_profiles(
             if ef_json != row["sumodb_extra_fields_json"]:
                 updates["sumodb_extra_fields_json"] = ef_json
         if parsed.get("photo_url") and not row["sumodb_photo_url"]:
-            updates["sumodb_photo_url"] = parsed["photo_url"]
+            pu = str(parsed["photo_url"]).strip()
+            updates["sumodb_photo_url"] = pu
+            fname = Path(urllib.parse.urlparse(pu).path).name
+            if fname:
+                updates["sumodb_photo_local_path"] = f"images/sumodb/rikishi/{fname}"
         if parsed.get("tegata_url") and not row["tegata_url"]:
-            updates["tegata_url"] = parsed["tegata_url"]
+            tu = str(parsed["tegata_url"]).strip()
+            updates["tegata_url"] = tu
+            fname = Path(urllib.parse.urlparse(tu).path).name
+            if fname:
+                updates["tegata_local_path"] = f"images/sumodb/tegata/{fname}"
 
         if updates:
             set_sql = ", ".join(f"{k} = ?" for k in updates)
@@ -3628,13 +3713,15 @@ def replay_pending_patches(
         pfile = next((d / fn for d in search_dirs if (d / fn).exists()), None)
         if pfile is None:
             missing += 1
-            continue
+            raise RuntimeError(
+                f"Missing required prior patch file '{fn}' (patch_id={pid}) during replay_pending_patches; "
+                "refusing to continue with out-of-order patch state."
+            )
         try:
             with gzip.open(pfile, "rb") as f:
                 doc = json.loads(f.read().decode("utf-8"))
         except Exception as e:
-            print(f"[CloudUpdate] Warning: could not read prior patch {pfile.name} ({e})", flush=True)
-            continue
+            raise RuntimeError(f"Failed to read/parse prior patch {pfile.name}: {e}") from e
         tables = doc.get("tables") or {}
         ordered_tbls = sorted(tables.keys(), key=lambda t: (0 if t == "rikishi" else 1, t))
         with conn:
@@ -3664,16 +3751,28 @@ def replay_pending_patches(
                                     f"UPDATE rikishi SET {ucol} = NULL WHERE {ucol} = ? AND id != ?",
                                     (uval, pid_int),
                                 )
+                elif tbl == "heya" and len(rows) >= 35:
+                    # Full authoritative stable list: prune closed stables so heya stays consistent with heya_staff
+                    patch_heya_ids = sorted({int(r["heya_id"]) for r in rows if r.get("heya_id") is not None})
+                    if len(patch_heya_ids) >= 35:
+                        h_ph = ",".join("?" for _ in patch_heya_ids)
+                        conn.execute(f"DELETE FROM heya WHERE heya_id NOT IN ({h_ph})", tuple(patch_heya_ids))
                 elif tbl == "torikumi":
                     slices = {
-                        (str(r.get("basho_id") or ""), int(r.get("day") or 0), int(r.get("is_playoff") or 0))
+                        (str(r.get("basho_id") or ""), int(r.get("day") or 0), int(r.get("is_playoff") or 0), int(r.get("division_code") or 0))
                         for r in rows if r.get("basho_id")
                     }
-                    for bid, day_v, po_v in slices:
-                        conn.execute(
-                            "DELETE FROM torikumi WHERE basho_id = ? AND day = ? AND is_playoff = ?",
-                            (bid, day_v, po_v),
-                        )
+                    for bid, day_v, po_v, div_v in slices:
+                        if div_v > 0:
+                            conn.execute(
+                                "DELETE FROM torikumi WHERE basho_id = ? AND day = ? AND is_playoff = ? AND division_code = ?",
+                                (bid, day_v, po_v, div_v),
+                            )
+                        else:
+                            conn.execute(
+                                "DELETE FROM torikumi WHERE basho_id = ? AND day = ? AND is_playoff = ?",
+                                (bid, day_v, po_v),
+                            )
                 elif tbl in _BASHO_SCOPED_PATCH_TABLES:
                     bid_counts: Dict[str, int] = {}
                     for r in rows:
@@ -3688,19 +3787,19 @@ def replay_pending_patches(
                                 conn.execute("DELETE FROM banzuke WHERE basho_id = ?", (bid,))
                         else:
                             conn.execute(f"DELETE FROM {tbl} WHERE basho_id = ?", (bid,))
-                elif tbl in ("heya_rikishi_roster", "heya_staff") and len(rows) >= 100:
+                elif tbl in ("heya_rikishi_roster", "heya_staff") and len(rows) > 0:
                     known_hids = {int(r[0]) for r in conn.execute("SELECT heya_id FROM heya").fetchall()}
                     if "heya" in tables and tables["heya"]:
                         known_hids = {int(r["heya_id"]) for r in tables["heya"] if r.get("heya_id") is not None}
                     patch_hids = {int(r["heya_id"]) for r in rows if r.get("heya_id") is not None}
-                    complete_cover = bool(known_hids) and known_hids.issubset(patch_hids)
+                    complete_cover = len(rows) >= 100 and bool(known_hids) and known_hids.issubset(patch_hids)
                     if tbl == "heya_staff":
                         shisho_hids = {int(r["heya_id"]) for r in rows if r.get("role") == "shisho" and r.get("heya_id") is not None}
                         complete_cover = complete_cover and known_hids.issubset(shisho_hids)
                     if complete_cover:
                         conn.execute(f"DELETE FROM {tbl}")
                     else:
-                        # Incomplete patch: replace ONLY the stables actually present in this patch (never wipe missing stables!)
+                        # Incomplete or single-stable repair patch: replace ONLY the stables present in this patch
                         for hid_v in patch_hids:
                             conn.execute(f"DELETE FROM {tbl} WHERE heya_id = ?", (hid_v,))
                 elif tbl == "rikishi_questionnaire":
@@ -3993,6 +4092,10 @@ def export_patch_from_release_db(
             canonical_rids.add(int(r["east_rikishi_id"]))
         if r.get("west_rikishi_id") is not None:
             canonical_rids.add(int(r["west_rikishi_id"]))
+    for ev_tbl in ("basho_kaimei", "basho_shindeshi", "basho_intai"):
+        for r in tables_payload.get(ev_tbl, []):
+            if r.get("rikishi_id") is not None and str(r.get("basho_id") or "") in basho_id_set:
+                canonical_rids.add(int(r["rikishi_id"]))
     for r in conn.execute(
         "SELECT id FROM rikishi WHERE is_retired = 0 AND ((current_rank IS NOT NULL AND current_rank != '') OR nsk_id IS NOT NULL)"
     ).fetchall():
@@ -4019,8 +4122,8 @@ def export_patch_from_release_db(
             for lp_col, url_col, base in [
                 ("photo_local_path", "photo_url", JSA_BASE),
                 ("thumb_local_path", "thumb_url", JSA_BASE),
-                ("sumodb_photo_local_path", "sumodb_photo_url", ""),
-                ("tegata_local_path", "tegata_url", ""),
+                ("sumodb_photo_local_path", "sumodb_photo_url", SUMODB_BASE),
+                ("tegata_local_path", "tegata_url", SUMODB_BASE),
             ]:
                 lp, u = rr.get(lp_col), rr.get(url_col)
                 if lp and u and lp not in seen_img:
@@ -4154,7 +4257,34 @@ def export_patch_from_release_db(
     }
     patches_list = [p for p in patches_list if p.get("patch_id") != patch_id]
     patches_list.append(entry)
-    patches_list = patches_list[-30:]
+    # Never prune base_db_patch_id or any unbaked patch newer than base_db_patch_id
+    # (prevents busy honbasho 30-min crons from evicting base_db_patch_id before --rebuild-base runs).
+    base_pid_keep = str(mf.get("base_db_patch_id") or "").strip()
+    if len(patches_list) > 30:
+        keep_from = len(patches_list) - 30
+        if base_pid_keep:
+            p_ids_cur = [str(p.get("patch_id") or "").strip() for p in patches_list]
+            if base_pid_keep in p_ids_cur:
+                keep_from = min(keep_from, p_ids_cur.index(base_pid_keep))
+        patches_list = patches_list[keep_from:]
+    # Track portraits replaced in-place since images_pack.zip was created so fresh installs refresh them too
+    if forced_images:
+        upd_imgs_map: Dict[str, Dict[str, Any]] = {
+            str(x.get("local_path") or ""): x
+            for x in (mf.get("updated_images") or [])
+            if isinstance(x, dict) and x.get("local_path") and x.get("url")
+        }
+        for fi in forced_images:
+            lp_fi = str(fi.get("local_path") or "").strip()
+            u_fi = str(fi.get("url") or "").strip()
+            if lp_fi and u_fi:
+                upd_imgs_map[lp_fi] = {
+                    "local_path": lp_fi,
+                    "url": u_fi,
+                    "updated_at": patch_doc["created_at"],
+                }
+        upd_imgs_sorted = sorted(upd_imgs_map.values(), key=lambda x: str(x.get("updated_at") or ""))[-250:]
+        mf["updated_images"] = upd_imgs_sorted
     merged_tbl_hashes = dict(prev_tbl_hashes)
     merged_tbl_hashes.update(cur_tbl_hashes)
     all_table_hashes[primary_basho] = merged_tbl_hashes
@@ -4275,7 +4405,9 @@ def main() -> None:
 
         # 5. Comprehensive 3-source profile/heya/intai sync (daily evening, banzuke window, weekly, or manual)
         if args.include_heya:
-            heya_refreshed, heya_imgs = update_heya_and_staff_from_jsa(conn, image_etags)
+            heya_refreshed, heya_imgs = update_heya_and_staff_from_jsa(
+                conn, image_etags, check_all_etags=args.check_all_etags or args.rebuild_base
+            )
             forced_images.extend(heya_imgs)
             # Refresh heya_to_id after scraping latest official stables
             heya_to_id.clear()
@@ -4371,6 +4503,12 @@ def main() -> None:
         compress_db_gz(release_db, gz_out)
         if mf_path.exists():
             arts = mf.setdefault("artifacts", {})
+            arts["sumo_release.db"] = {
+                "file": "sumo_release.db",
+                "size_bytes": release_db.stat().st_size,
+                "size_mb": round(release_db.stat().st_size / (1024 * 1024), 2),
+                "sha256": sha256_file(release_db),
+            }
             arts["sumo_release.db.gz"] = {
                 "file": "sumo_release.db.gz",
                 "size_bytes": gz_out.stat().st_size,

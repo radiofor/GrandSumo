@@ -69,15 +69,29 @@ class SyncEngine(
             "https://raw.githubusercontent.com/radiofor/GrandSumo/media"
         )
 
+        /** GitHub Release asset mirrors supporting HTTP Range (206) for China no-VPN bootstrap & base DB refresh. */
+        private val RELEASE_ASSET_PROXY_BASES = listOf(
+            "https://gh-proxy.org/$DEFAULT_RELEASE_BASE_URL",
+            "https://hk.gh-proxy.org/$DEFAULT_RELEASE_BASE_URL",
+            "https://v6.gh-proxy.com/$DEFAULT_RELEASE_BASE_URL",
+            "https://cdn.gh-proxy.org/$DEFAULT_RELEASE_BASE_URL",
+            "https://ghproxy.net/$DEFAULT_RELEASE_BASE_URL"
+        )
+
         private const val SYNC_PREFS_NAME = "grandsumo_sync_prefs"
         private const val KEY_LAST_LIVE_CHECK_MS = "last_live_check_epoch_ms"
         private const val KEY_LAST_SYNC_COMPLETED_MS = "last_sync_completed_epoch_ms"
         private const val KEY_LAST_CHECK_HAD_CHANGES = "last_check_had_changes"
         private const val KEY_LAST_CHECK_STATUS_MSG = "last_check_status_msg"
+        private const val KEY_LAST_CHECK_OUTCOME_KIND = "last_check_outcome_kind"
         private const val KEY_SYNC_HISTORY_JSON = "sync_update_history_v1"
+        private const val KEY_PENDING_FORCED_IMAGES = "pending_forced_images_v1"
+        private const val KEY_MISSING_IMAGE_404_JSON = "missing_image_404_ttl_v1"
         private const val KEY_LAST_GITHUB_CHECK_MS = "last_github_check_epoch_ms"
         private const val KEY_RESULTS_ETAG = "results_latest_etag"
         private const val KEY_RESULTS_LAST_MODIFIED = "results_latest_last_modified"
+        private const val MISSING_404_TTL_MS = 7L * 86_400_000L
+        private val NON_DATA_LOG_KINDS = setOf("up_to_date", "warning", "error")
         private const val SUMODB_LATEST_RESULTS_URL = "https://sumodb.sumogames.de/Results.aspx?l=j"
         private const val SUMODB_YUSHO_URL = "https://sumodb.sumogames.de/Yusho.aspx?l=j"
         private const val SUMODB_SANSHO_URL = "https://sumodb.sumogames.de/Sansho.aspx?l=j"
@@ -130,7 +144,7 @@ class SyncEngine(
 
         private val BASHO_SCOPED_REPLACE_TABLES = setOf(
             "banzuke", "basho_awards", "basho_kaimei", "basho_shindeshi",
-            "basho_intai", "all_time_yusho", "all_time_sansho"
+            "basho_intai", "all_time_yusho", "all_time_sansho", "rikishi_shikona_history"
         )
 
         private val KANJI_VARIANT_CODEPOINTS: Map<Int, Int> = mapOf(
@@ -191,10 +205,137 @@ class SyncEngine(
         return Triple(saved, total, !needDb)
     }
 
+    private class HttpStatusException(val code: Int, urlStr: String) : java.io.IOException("HTTP $code: $urlStr")
+
+    private data class TorikumiSliceKey(
+        val bashoId: String,
+        val day: Int,
+        val isPlayoff: Int,
+        val divisionCode: Int
+    )
+
+    private fun sweepOrphanBootstrapTempFiles() {
+        runCatching {
+            clearResumablePart(dbPartFile)
+            clearResumablePart(imagesPartFile)
+            val tmpDb = File(database.dataRootDir, "sumo_release.db.tmp")
+            if (tmpDb.exists()) tmpDb.delete()
+        }
+    }
+
+    private fun enqueuePendingForcedImages(entries: List<Pair<String, String>>) {
+        if (entries.isEmpty()) return
+        synchronized(syncPrefs) {
+            val map = LinkedHashMap<String, String>()
+            runCatching {
+                val raw = syncPrefs.getString(KEY_PENDING_FORCED_IMAGES, null)
+                if (!raw.isNullOrBlank()) {
+                    val arr = JSONArray(raw)
+                    for (i in 0 until arr.length()) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        val lp = normalizeRelPath(o.optString("lp", ""))
+                        val u = o.optString("url", "").trim()
+                        if (lp.isNotBlank() && u.isNotBlank()) map[lp] = u
+                    }
+                }
+            }
+            for ((rawLp, rawUrl) in entries) {
+                val lp = normalizeRelPath(rawLp)
+                val u = rawUrl.trim()
+                if (lp.isNotBlank() && u.isNotBlank()) map[lp] = u
+            }
+            val trimmed = map.entries.toList().takeLast(300)
+            val outArr = JSONArray()
+            for ((lp, u) in trimmed) {
+                outArr.put(JSONObject().put("lp", lp).put("url", u))
+            }
+            syncPrefs.edit().putString(KEY_PENDING_FORCED_IMAGES, outArr.toString()).apply()
+        }
+    }
+
+    private fun loadPendingForcedImages(): List<Pair<String, String>> = synchronized(syncPrefs) {
+        val raw = syncPrefs.getString(KEY_PENDING_FORCED_IMAGES, null) ?: return emptyList()
+        runCatching {
+            val arr = JSONArray(raw)
+            buildList(arr.length()) {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val lp = normalizeRelPath(o.optString("lp", ""))
+                    val u = o.optString("url", "").trim()
+                    if (lp.isNotBlank() && u.isNotBlank()) add(lp to u)
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun removePendingForcedImages(succeededRelPaths: Set<String>) {
+        if (succeededRelPaths.isEmpty()) return
+        synchronized(syncPrefs) {
+            val current = loadPendingForcedImages().filter { it.first !in succeededRelPaths }
+            val outArr = JSONArray()
+            for ((lp, u) in current) {
+                outArr.put(JSONObject().put("lp", lp).put("url", u))
+            }
+            syncPrefs.edit().putString(KEY_PENDING_FORCED_IMAGES, outArr.toString()).apply()
+        }
+    }
+
+    private fun enqueueManifestUpdatedImages(mf: JSONObject) {
+        val arr = mf.optJSONArray("updated_images") ?: return
+        val list = ArrayList<Pair<String, String>>(arr.length())
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val lp = normalizeRelPath(o.optString("local_path", ""))
+            val u = o.optString("url", "").trim()
+            if (lp.isNotBlank() && u.isNotBlank()) list.add(lp to u)
+        }
+        enqueuePendingForcedImages(list)
+    }
+
+    private fun loadActive404CooldownSet(nowMs: Long = System.currentTimeMillis()): Set<String> = synchronized(syncPrefs) {
+        val raw = syncPrefs.getString(KEY_MISSING_IMAGE_404_JSON, null) ?: return emptySet()
+        runCatching {
+            val o = JSONObject(raw)
+            val active = HashSet<String>()
+            val it = o.keys()
+            while (it.hasNext()) {
+                val k = it.next()
+                val exp = o.optLong(k, 0L)
+                if (exp > nowMs) active.add(k)
+            }
+            active
+        }.getOrDefault(emptySet())
+    }
+
+    private fun recordMissingImage404s(relPaths: Set<String>, nowMs: Long = System.currentTimeMillis()) {
+        if (relPaths.isEmpty()) return
+        synchronized(syncPrefs) {
+            val map = LinkedHashMap<String, Long>()
+            runCatching {
+                val raw = syncPrefs.getString(KEY_MISSING_IMAGE_404_JSON, null)
+                if (!raw.isNullOrBlank()) {
+                    val o = JSONObject(raw)
+                    val it = o.keys()
+                    while (it.hasNext()) {
+                        val k = it.next()
+                        val exp = o.optLong(k, 0L)
+                        if (exp > nowMs) map[k] = exp
+                    }
+                }
+            }
+            val expAt = nowMs + MISSING_404_TTL_MS
+            for (rel in relPaths) map[rel] = expAt
+            val trimmed = map.entries.toList().takeLast(600)
+            val out = JSONObject()
+            for ((k, v) in trimmed) out.put(k, v)
+            syncPrefs.edit().putString(KEY_MISSING_IMAGE_404_JSON, out.toString()).apply()
+        }
+    }
+
     /**
      * Prepares BOTH the complete SQLite database AND the 3,759-image portrait/kimarite pack
      * before entering the main app so Frame 0 has 100% complete data & portraits:
-     *  - Both downloads support HTTP Range (206 Partial Content) resumable download + Pause/Resume.
+     *  - Both downloads support HTTP Range (206 Partial Content) resumable download + multi-mirror fallback + Pause/Resume.
      *  - Both enforce full SHA-256 verification before extraction.
      *  - DB enforces PRAGMA quick_check + core 4-table non-empty validation + `.db_complete_v1` marker.
      *  - Images enforce full unzip + `.unpacked_v2` marker + immediate O(1) inventory build.
@@ -206,6 +347,7 @@ class SyncEngine(
                     val dbAlreadyReady = database.isReady()
                     val imagesAlreadyReady = database.hasImagesReadyQuick()
                     if (dbAlreadyReady && imagesAlreadyReady) {
+                        sweepOrphanBootstrapTempFiles()
                         database.refreshImageInventory()
                         onProgress(BootstrapProgress(BootstrapStage.Ready, "準備完了", 1f))
                         return@withLock Result.success(Unit)
@@ -213,9 +355,12 @@ class SyncEngine(
 
                     database.dataRootDir.mkdirs()
                     val assetList = context.assets.list("") ?: emptyArray()
+                    var cachedManifestResult: ManifestFetchResult? = null
                     var cachedManifest: JSONObject? = null
-                    suspend fun fetchManifestOnce(): JSONObject {
-                        cachedManifest?.let { return it }
+                    suspend fun fetchManifestOnce(forceAuthoritative: Boolean = false): JSONObject {
+                        if (!forceAuthoritative) {
+                            cachedManifest?.let { return it }
+                        }
                         val (saved, savedTot, isImg) = peekPartialBootstrapState()
                         onProgress(
                             BootstrapProgress(
@@ -227,8 +372,10 @@ class SyncEngine(
                                 resumedFromBytes = saved
                             )
                         )
-                        val loaded = JSONObject(fetchManifestResilient().text)
+                        val fetched = if (forceAuthoritative) fetchManifestAuthoritative() else fetchManifestResilient()
+                        val loaded = JSONObject(fetched.text)
                         currentCoroutineContext().ensureActive()
+                        cachedManifestResult = fetched
                         cachedManifest = loaded
                         return loaded
                     }
@@ -260,25 +407,28 @@ class SyncEngine(
                                 validateTempDatabase(tmpFile, onProgress)
                                 swapDatabaseFileAndMarkComplete(tmpFile, sha256 = "bundled")
                             } else {
-                                val mf = fetchManifestOnce()
-                                val remoteSchemaVer = mf.optInt("schema_version", SumoDatabase.REQUIRED_DB_SCHEMA_VERSION)
+                                var mf = fetchManifestOnce()
+                                var remoteSchemaVer = mf.optInt("schema_version", SumoDatabase.REQUIRED_DB_SCHEMA_VERSION)
                                 if (remoteSchemaVer > SumoDatabase.REQUIRED_DB_SCHEMA_VERSION) {
                                     error("新しいアプリバージョンが必要です（DBスキーマ v$remoteSchemaVer）")
                                 }
                                 val artifacts = mf.optJSONObject("artifacts")
                                 val gzMeta = artifacts?.optJSONObject("sumo_release.db.gz")
                                 val dbMeta = artifacts?.optJSONObject("sumo_release.db")
-                                val expectedGzSha = gzMeta?.optString("sha256", "")?.ifBlank { null }
+                                var expectedGzSha = gzMeta?.optString("sha256", "")?.ifBlank { null }
                                 val manifestGzBytes = gzMeta?.optLong("size_bytes", 0L) ?: 0L
                                 val estUncompressedBytes = (dbMeta?.optLong("size_bytes", 0L) ?: 0L)
                                     .takeIf { it > 0L } ?: (320L * 1024 * 1024)
 
                                 val partFile = dbPartFile
-                                val actualGzSha = downloadFileResumable(
-                                    urlStr = "$baseUrl/sumo_release.db.gz",
+                                val actualGzSha = downloadReleaseAssetResumable(
+                                    assetName = "sumo_release.db.gz",
                                     partFile = partFile,
                                     expectedSha = expectedGzSha,
                                     expectedTotalBytes = manifestGzBytes,
+                                    preferMirror = cachedManifestResult?.viaCdnMirror == true,
+                                    strictExpectedSize = cachedManifestResult?.fromAuthoritativeOrigin == true || expectedGzSha == null,
+                                    expectedMagic = byteArrayOf(0x1F.toByte(), 0x8B.toByte()),
                                     onDownloading = { done, total, speed, resumedFrom ->
                                         val frac = if (total > 0L) (done.toFloat() / total.toFloat()).coerceIn(0f, 1f) else null
                                         val msg = if (resumedFrom > 0L) {
@@ -311,6 +461,25 @@ class SyncEngine(
                                     }
                                 )
 
+                                // If manifest came from a cached CDN POP during a weekly base rebuild, re-fetch
+                                // authoritative manifest and re-check SHA-256 before discarding an 80 MB download!
+                                if (expectedGzSha != null && !actualGzSha.equals(expectedGzSha, ignoreCase = true) &&
+                                    cachedManifestResult?.fromAuthoritativeOrigin != true
+                                ) {
+                                    val freshMf = runCatching { fetchManifestOnce(forceAuthoritative = true) }.getOrNull()
+                                    if (freshMf != null) {
+                                        mf = freshMf
+                                        remoteSchemaVer = mf.optInt("schema_version", SumoDatabase.REQUIRED_DB_SCHEMA_VERSION)
+                                        expectedGzSha = mf.optJSONObject("artifacts")
+                                            ?.optJSONObject("sumo_release.db.gz")
+                                            ?.optString("sha256", "")
+                                            ?.ifBlank { null }
+                                    }
+                                }
+                                if (remoteSchemaVer > SumoDatabase.REQUIRED_DB_SCHEMA_VERSION) {
+                                    clearResumablePart(partFile)
+                                    error("新しいアプリバージョンが必要です（DBスキーマ v$remoteSchemaVer）")
+                                }
                                 if (expectedGzSha != null && !actualGzSha.equals(expectedGzSha, ignoreCase = true)) {
                                     clearResumablePart(partFile)
                                     error("データベースの整合性検証（SHA-256）に失敗しました。再試行してください。")
@@ -343,7 +512,7 @@ class SyncEngine(
 
                                 validateTempDatabase(tmpFile, onProgress)
                                 swapDatabaseFileAndMarkComplete(tmpFile, sha256 = actualGzSha, schemaVersion = remoteSchemaVer)
-                                markBakedPatchesApplied(mf)
+                                runCatching { markBakedPatchesApplied(mf) }
                                 clearResumablePart(partFile)
                             }
                         } finally {
@@ -386,19 +555,22 @@ class SyncEngine(
                             }
                             marker.writeText("ok")
                         } else {
-                            val mf = fetchManifestOnce()
+                            var mf = fetchManifestOnce()
                             val zipMeta = mf.optJSONObject("artifacts")?.optJSONObject("images_pack.zip")
                             val imgCountExpected = mf.optJSONObject("images")?.optInt("file_count", 3759)
                                 ?.takeIf { it > 0 } ?: 3759
-                            val expectedZipSha = zipMeta?.optString("sha256", "")?.ifBlank { null }
+                            var expectedZipSha = zipMeta?.optString("sha256", "")?.ifBlank { null }
                             val expectedZipBytes = zipMeta?.optLong("size_bytes", 0L) ?: 0L
 
                             val partFile = imagesPartFile
-                            val actualZipSha = downloadFileResumable(
-                                urlStr = "$baseUrl/images_pack.zip",
+                            val actualZipSha = downloadReleaseAssetResumable(
+                                assetName = "images_pack.zip",
                                 partFile = partFile,
                                 expectedSha = expectedZipSha,
                                 expectedTotalBytes = expectedZipBytes,
+                                preferMirror = cachedManifestResult?.viaCdnMirror == true,
+                                strictExpectedSize = cachedManifestResult?.fromAuthoritativeOrigin == true || expectedZipSha == null,
+                                expectedMagic = byteArrayOf(0x50, 0x4B, 0x03, 0x04),
                                 onDownloading = { done, total, speed, resumedFrom ->
                                     val frac = if (total > 0L) (done.toFloat() / total.toFloat()).coerceIn(0f, 1f) else null
                                     val msg = if (resumedFrom > 0L) {
@@ -431,6 +603,18 @@ class SyncEngine(
                                 }
                             )
 
+                            if (expectedZipSha != null && !actualZipSha.equals(expectedZipSha, ignoreCase = true) &&
+                                cachedManifestResult?.fromAuthoritativeOrigin != true
+                            ) {
+                                val freshMf = runCatching { fetchManifestOnce(forceAuthoritative = true) }.getOrNull()
+                                if (freshMf != null) {
+                                    mf = freshMf
+                                    expectedZipSha = mf.optJSONObject("artifacts")
+                                        ?.optJSONObject("images_pack.zip")
+                                        ?.optString("sha256", "")
+                                        ?.ifBlank { null }
+                                }
+                            }
                             if (expectedZipSha != null && !actualZipSha.equals(expectedZipSha, ignoreCase = true)) {
                                 clearResumablePart(partFile)
                                 error("画像パックの整合性検証（SHA-256）に失敗しました。再試行してください。")
@@ -463,10 +647,12 @@ class SyncEngine(
                                 }
                             }
                             marker.writeText("ok|$actualZipSha|${Instant.now()}")
+                            enqueueManifestUpdatedImages(mf)
                             clearResumablePart(partFile)
                         }
                     }
 
+                    sweepOrphanBootstrapTempFiles()
                     database.refreshImageInventory(force = true)
                     onProgress(BootstrapProgress(BootstrapStage.Ready, "準備完了", 1f))
                     Result.success(Unit)
@@ -705,12 +891,15 @@ class SyncEngine(
             setRequestProperty("Accept-Encoding", "gzip")
         }
         val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
-            if (cause != null) runCatching { conn.disconnect() }
+            if (cause != null) {
+                CoroutineScope(Dispatchers.IO).launch { runCatching { conn.disconnect() } }
+            }
         }
         try {
             currentCoroutineContext().ensureActive()
-            if (conn.responseCode !in 200..299) {
-                error("HTTP ${conn.responseCode}: $urlStr")
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                throw HttpStatusException(code, urlStr)
             }
             val isGzip = conn.contentEncoding?.equals("gzip", ignoreCase = true) == true
             val stream = if (isGzip) GZIPInputStream(BufferedInputStream(conn.inputStream)) else BufferedInputStream(conn.inputStream)
@@ -721,22 +910,84 @@ class SyncEngine(
         }
     }
 
-    private fun extractManifestFreshnessKey(jsonText: String): Pair<String, String> =
+    private data class ManifestFreshnessKey(
+        val updatedAt: String,
+        val patchStamp: String,
+        val latestPatchId: String,
+        val patchCount: Int
+    )
+
+    private fun extractManifestFreshnessKey(jsonText: String): ManifestFreshnessKey =
         runCatching {
             val o = JSONObject(jsonText)
-            o.optString("latest_patch_id", "").trim() to o.optString("updated_at", "").trim()
-        }.getOrDefault("" to "")
+            val pid = o.optString("latest_patch_id", "").trim()
+            val stamp = if ('_' in pid) pid.substringAfter('_') else ""
+            ManifestFreshnessKey(
+                updatedAt = o.optString("updated_at", "").trim(),
+                patchStamp = stamp,
+                latestPatchId = pid,
+                patchCount = o.optJSONArray("patches")?.length() ?: 0
+            )
+        }.getOrDefault(ManifestFreshnessKey("", "", "", 0))
 
     private fun pickFresherManifest(a: ManifestFetchResult?, b: ManifestFetchResult?): ManifestFetchResult? {
         if (a == null) return b
         if (b == null) return a
-        val (pidA, tsA) = extractManifestFreshnessKey(a.text)
-        val (pidB, tsB) = extractManifestFreshnessKey(b.text)
+        val ka = extractManifestFreshnessKey(a.text)
+        val kb = extractManifestFreshnessKey(b.text)
         return when {
-            pidA != pidB && pidA.isNotBlank() && pidB.isNotBlank() -> if (pidA > pidB) a else b
-            tsA != tsB && tsA.isNotBlank() && tsB.isNotBlank() -> if (tsA > tsB) a else b
+            ka.updatedAt != kb.updatedAt && ka.updatedAt.isNotBlank() && kb.updatedAt.isNotBlank() ->
+                if (ka.updatedAt > kb.updatedAt) a else b
+            ka.patchStamp != kb.patchStamp && ka.patchStamp.isNotBlank() && kb.patchStamp.isNotBlank() ->
+                if (ka.patchStamp > kb.patchStamp) a else b
+            ka.latestPatchId != kb.latestPatchId && (ka.latestPatchId.isNotBlank() || kb.latestPatchId.isNotBlank()) ->
+                when {
+                    ka.latestPatchId.isBlank() -> b
+                    kb.latestPatchId.isBlank() -> a
+                    else -> if (ka.latestPatchId > kb.latestPatchId) a else b
+                }
+            ka.patchCount != kb.patchCount -> if (ka.patchCount > kb.patchCount) a else b
             a.fromAuthoritativeOrigin && !b.fromAuthoritativeOrigin -> a
             else -> b
+        }
+    }
+
+    /**
+     * Fetches manifest.json strictly from zero-cache / authoritative origins (direct GitHub Release,
+     * raw.githubusercontent.com, or zero-cache origin proxies) to resolve stale CDN SHA-256 mismatches.
+     */
+    private suspend fun fetchManifestAuthoritative(): ManifestFetchResult {
+        val urls = listOf(
+            "$baseUrl/manifest.json" to false,
+            "https://gh-proxy.org/$baseUrl/manifest.json" to true,
+            "https://gh-proxy.com/https://raw.githubusercontent.com/radiofor/GrandSumo/media/sync/manifest.json" to true,
+            "https://raw.githubusercontent.com/radiofor/GrandSumo/media/sync/manifest.json" to true
+        )
+        val raceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val parentHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+            if (cause != null) raceScope.cancel()
+        }
+        val winner = CompletableDeferred<ManifestFetchResult>()
+        val remaining = AtomicInteger(urls.size)
+        try {
+            for ((u, viaMirror) in urls) {
+                raceScope.launch {
+                    try {
+                        val txt = fetchTextCancellable(u, connectTimeoutMs = 6_000, readTimeoutMs = 8_000)
+                        val obj = JSONObject(txt)
+                        if (!obj.has("patches") && !obj.has("artifacts")) error("Invalid manifest JSON")
+                        winner.complete(ManifestFetchResult(txt, viaCdnMirror = viaMirror, fromAuthoritativeOrigin = true))
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (t: Throwable) {
+                        if (remaining.decrementAndGet() == 0) winner.completeExceptionally(t)
+                    }
+                }
+            }
+            return winner.await()
+        } finally {
+            parentHandle?.dispose()
+            raceScope.cancel()
         }
     }
 
@@ -844,38 +1095,81 @@ class SyncEngine(
             if (fastGh != null && fastGh.isSuccess) {
                 return fastGh.getOrThrow()
             }
-            // If China-friendly parallel mirrors already succeeded, return immediately (merging fresher origin if also done)
-            val cdnRes = if (cdnJob.isCompleted) cdnJob.await() else null
-            if (cdnRes != null && cdnRes.isSuccess) {
-                var best: ManifestFetchResult = cdnRes.getOrThrow()
+            // Race China-friendly parallel mirrors alongside raw.githubusercontent.com with zero artificial stall
+            val firstNonGh = CompletableDeferred<ManifestFetchResult?>()
+            val nonGhRemaining = AtomicInteger(2)
+            raceScope.launch {
+                val r = runCatching { cdnJob.await() }.getOrNull()
+                if (r != null && r.isSuccess) {
+                    firstNonGh.complete(r.getOrThrow())
+                } else if (nonGhRemaining.decrementAndGet() == 0) {
+                    firstNonGh.complete(null)
+                }
+            }
+            raceScope.launch {
+                val r = runCatching { rawJob.await() }.getOrNull()
+                if (r != null && r.isSuccess) {
+                    firstNonGh.complete(r.getOrThrow())
+                } else if (nonGhRemaining.decrementAndGet() == 0) {
+                    firstNonGh.complete(null)
+                }
+            }
+            val raced = firstNonGh.await()
+            if (raced != null) {
+                var best: ManifestFetchResult = raced
                 if (ghJob.isCompleted) pickFresherManifest(best, runCatching { ghJob.await().getOrNull() }.getOrNull())?.let { best = it }
                 if (rawJob.isCompleted) pickFresherManifest(best, runCatching { rawJob.await().getOrNull() }.getOrNull())?.let { best = it }
+                if (cdnJob.isCompleted) pickFresherManifest(best, runCatching { cdnJob.await().getOrNull() }.getOrNull())?.let { best = it }
                 return best
-            }
-            val fastRaw = withTimeoutOrNull(800L) { rawJob.await() }
-            if (fastRaw != null && fastRaw.isSuccess) {
-                return fastRaw.getOrThrow()
-            }
-            val waitedCdn = cdnRes ?: cdnJob.await()
-            if (waitedCdn.isSuccess) {
-                var best: ManifestFetchResult = waitedCdn.getOrThrow()
-                if (ghJob.isCompleted) pickFresherManifest(best, runCatching { ghJob.await().getOrNull() }.getOrNull())?.let { best = it }
-                if (rawJob.isCompleted) pickFresherManifest(best, runCatching { rawJob.await().getOrNull() }.getOrNull())?.let { best = it }
-                return best
-            }
-            val slowRaw = fastRaw ?: rawJob.await()
-            if (slowRaw.isSuccess) {
-                return slowRaw.getOrThrow()
             }
             val slowGh = fastGh ?: ghJob.await()
             if (slowGh.isSuccess) {
                 return slowGh.getOrThrow()
             }
-            throw (slowGh.exceptionOrNull() ?: slowRaw.exceptionOrNull() ?: waitedCdn.exceptionOrNull() ?: IllegalStateException("manifest取得失敗"))
+            val cdnErr = runCatching { cdnJob.await().exceptionOrNull() }.getOrNull()
+            val rawErr = runCatching { rawJob.await().exceptionOrNull() }.getOrNull()
+            throw (slowGh.exceptionOrNull() ?: rawErr ?: cdnErr ?: IllegalStateException("manifest取得失敗"))
         } finally {
             parentHandle?.dispose()
             raceScope.cancel()
         }
+    }
+
+    private suspend fun downloadReleaseAssetResumable(
+        assetName: String,
+        partFile: File,
+        expectedSha: String?,
+        expectedTotalBytes: Long,
+        preferMirror: Boolean,
+        strictExpectedSize: Boolean = true,
+        expectedMagic: ByteArray?,
+        onDownloading: (done: Long, total: Long, speedBps: Long, resumedFrom: Long) -> Unit,
+        onVerifying: (total: Long) -> Unit
+    ): String {
+        val directUrl = "$baseUrl/$assetName"
+        val mirrorUrls = RELEASE_ASSET_PROXY_BASES.map { "$it/$assetName" }
+        val candidates = if (preferMirror) mirrorUrls + directUrl else listOf(directUrl) + mirrorUrls
+        var lastErr: Throwable? = null
+        for (url in candidates) {
+            currentCoroutineContext().ensureActive()
+            try {
+                return downloadFileResumable(
+                    urlStr = url,
+                    partFile = partFile,
+                    expectedSha = expectedSha,
+                    expectedTotalBytes = expectedTotalBytes,
+                    strictExpectedSize = strictExpectedSize,
+                    expectedMagic = expectedMagic,
+                    onDownloading = onDownloading,
+                    onVerifying = onVerifying
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                lastErr = t
+            }
+        }
+        throw (lastErr ?: IllegalStateException("ダウンロードに失敗しました: $assetName"))
     }
 
     private suspend fun downloadPatchWithMirrors(
@@ -887,10 +1181,7 @@ class SyncEngine(
         onBytes: (Long, Long) -> Unit
     ): Pair<String, Boolean> {
         val cleanName = relFile.substringAfterLast('/')
-        val ghUrls = buildList {
-            add("$root/$relFile")
-            if (!relFile.contains("/")) add("$root/patches/$relFile")
-        }
+        val ghUrls = listOf("$root/$cleanName")
         val cdnUrls = MEDIA_CDN_BASES.map { "$it/sync/patches/$cleanName" }
         val candidates = if (preferCdn) {
             cdnUrls.map { it to true } + ghUrls.map { it to false }
@@ -901,7 +1192,7 @@ class SyncEngine(
         for ((url, isCdn) in candidates) {
             currentCoroutineContext().ensureActive()
             try {
-                val sha = downloadFile(url, dest, readTimeoutMs = 25_000, onBytes = onBytes)
+                val sha = downloadFile(url, dest, verifyGzip = cleanName.endsWith(".gz"), readTimeoutMs = 25_000, onBytes = onBytes)
                 if (expectedSha != null && !sha.equals(expectedSha, ignoreCase = true)) {
                     if (dest.exists()) dest.delete()
                     error("SHA-256不一致: $url")
@@ -928,6 +1219,8 @@ class SyncEngine(
             listOf(urlStr)
         }
         var lastErr: Throwable? = null
+        var confirmed404: HttpStatusException? = null
+        var cdn404Count = 0
         for (candidate in candidates) {
             currentCoroutineContext().ensureActive()
             try {
@@ -938,7 +1231,20 @@ class SyncEngine(
                 throw ce
             } catch (t: Throwable) {
                 lastErr = t
+                if (t is HttpStatusException && (t.code == 404 || t.code == 410)) {
+                    cdn404Count++
+                    if (confirmed404 == null || candidate.contains("gh-proxy.com") || candidate.startsWith("https://raw.githubusercontent.com/")) {
+                        confirmed404 = t
+                    }
+                    // Authoritative zero-cache origin proxy confirmed 404 -> no need to wait on GFW-blocked raw.githubusercontent.com
+                    if (candidate.contains("gh-proxy.com") || candidate.startsWith("https://raw.githubusercontent.com/")) {
+                        throw t
+                    }
+                }
             }
+        }
+        if (confirmed404 != null && cdn404Count >= 2) {
+            throw confirmed404
         }
         throw (lastErr ?: IllegalStateException("画像取得失敗: $urlStr"))
     }
@@ -992,9 +1298,14 @@ class SyncEngine(
                 arrayOf(localLatestBasho)
             ).use { c -> !c.moveToFirst() || c.getInt(0) == 0 }
         } else false
+        val localAppliedBeforeSwap = HashSet<String>()
+        d.rawQuery("SELECT key FROM scrape_meta WHERE key LIKE 'patch_applied:%'", null).use { c ->
+            while (c.moveToNext()) localAppliedBeforeSwap.add(c.getString(0).removePrefix("patch_applied:"))
+        }
+        val remoteBasePatchId = mf.optString("base_db_patch_id", "").trim().ifBlank { null }
         var replacedBase = false
-        if (needsFullBaseRefresh(localLatestBasho, remoteLatestBasho, patches, localLatestIncomplete)) {
-            refreshBaseDatabaseFromManifestLocked(mf, remoteSchemaVer, onProgress)
+        if (needsFullBaseRefresh(localLatestBasho, remoteLatestBasho, patches, localLatestIncomplete, localAppliedBeforeSwap, remoteBasePatchId)) {
+            refreshBaseDatabaseFromManifestLocked(mf, remoteSchemaVer, mfFetched, onProgress)
             replacedBase = true
             d = database.open()
         }
@@ -1117,16 +1428,40 @@ class SyncEngine(
 
     /**
      * Checks whether the local DB is too old to be brought up to date by the retained incremental
-     * patches in manifest.json alone (i.e. one or more intermediate honbasho are no longer in patches[]).
+     * patches in manifest.json alone (either missing intermediate honbasho OR pruned intermediate patches
+     * within the same honbasho when base_db_patch_id has already moved past local applied patches).
      */
     private fun needsFullBaseRefresh(
         localLatestBasho: String?,
         remoteLatestBasho: String?,
         patches: JSONArray,
-        localLatestIncomplete: Boolean = false
+        localLatestIncomplete: Boolean = false,
+        localAppliedPatches: Set<String> = emptySet(),
+        remoteBasePatchId: String? = null
     ): Boolean {
         if (remoteLatestBasho.isNullOrBlank() || !BASHO_ID_REGEX.matches(remoteLatestBasho)) return false
         if (localLatestBasho.isNullOrBlank() || !BASHO_ID_REGEX.matches(localLatestBasho)) return true
+        // Even within the same basho, if local DB has applied patches older than patches[0] while base_db_patch_id
+        // is already present in patches[] (and not applied locally), intermediate patches were evicted -> base refresh!
+        if (patches.length() > 0 && !remoteBasePatchId.isNullOrBlank() && remoteBasePatchId !in localAppliedPatches && localAppliedPatches.isNotEmpty()) {
+            val firstPatchId = patches.optJSONObject(0)?.optString("patch_id", "")?.trim().orEmpty()
+            val firstStamp = if ('_' in firstPatchId) firstPatchId.substringAfter('_') else ""
+            val maxLocalStamp = localAppliedPatches
+                .mapNotNull { pid -> if ('_' in pid) pid.substringAfter('_') else null }
+                .maxOrNull()
+                .orEmpty()
+            var anyOverlap = false
+            for (i in 0 until patches.length()) {
+                val pid = patches.optJSONObject(i)?.optString("patch_id", "")?.trim().orEmpty()
+                if (pid in localAppliedPatches) {
+                    anyOverlap = true
+                    break
+                }
+            }
+            if (!anyOverlap && firstStamp.isNotBlank() && maxLocalStamp.isNotBlank() && maxLocalStamp < firstStamp) {
+                return true
+            }
+        }
         if (localLatestBasho >= remoteLatestBasho) return false
 
         val patchBashos = HashSet<String>()
@@ -1166,14 +1501,17 @@ class SyncEngine(
      * Existing local DB remains completely intact if download is interrupted mid-way.
      */
     private suspend fun refreshBaseDatabaseFromManifestLocked(
-        mf: JSONObject,
-        remoteSchemaVer: Int,
+        mfInitial: JSONObject,
+        remoteSchemaVerInitial: Int,
+        mfFetched: ManifestFetchResult,
         onProgress: (SyncProgress) -> Unit
     ) {
+        var mf = mfInitial
+        var remoteSchemaVer = remoteSchemaVerInitial
         val artifacts = mf.optJSONObject("artifacts")
         val gzMeta = artifacts?.optJSONObject("sumo_release.db.gz")
         val dbMeta = artifacts?.optJSONObject("sumo_release.db")
-        val expectedGzSha = gzMeta?.optString("sha256", "")?.ifBlank { null }
+        var expectedGzSha = gzMeta?.optString("sha256", "")?.ifBlank { null }
         val manifestGzBytes = gzMeta?.optLong("size_bytes", 0L) ?: 0L
         val estUncompressedBytes = (dbMeta?.optLong("size_bytes", 0L) ?: 0L)
             .takeIf { it > 0L } ?: (320L * 1024 * 1024)
@@ -1182,11 +1520,14 @@ class SyncEngine(
         val tmpFile = File(database.dataRootDir, "sumo_release.db.tmp")
         try {
             if (tmpFile.exists()) tmpFile.delete()
-            val actualGzSha = downloadFileResumable(
-                urlStr = "$baseUrl/sumo_release.db.gz",
+            val actualGzSha = downloadReleaseAssetResumable(
+                assetName = "sumo_release.db.gz",
                 partFile = partFile,
                 expectedSha = expectedGzSha,
                 expectedTotalBytes = manifestGzBytes,
+                preferMirror = mfFetched.viaCdnMirror,
+                strictExpectedSize = mfFetched.fromAuthoritativeOrigin || expectedGzSha == null,
+                expectedMagic = byteArrayOf(0x1F.toByte(), 0x8B.toByte()),
                 onDownloading = { done, total, _, _ ->
                     val frac = if (total > 0L) (done.toFloat() / total.toFloat()).coerceIn(0f, 0.85f) else null
                     val label = if (total > 0L) {
@@ -1200,6 +1541,21 @@ class SyncEngine(
                     onProgress(SyncProgress(true, "ベースDBの整合性を検証中...", 0.86f))
                 }
             )
+            if (expectedGzSha != null && !actualGzSha.equals(expectedGzSha, ignoreCase = true) && !mfFetched.fromAuthoritativeOrigin) {
+                val freshMf = runCatching { JSONObject(fetchManifestAuthoritative().text) }.getOrNull()
+                if (freshMf != null) {
+                    mf = freshMf
+                    remoteSchemaVer = mf.optInt("schema_version", SumoDatabase.REQUIRED_DB_SCHEMA_VERSION)
+                    expectedGzSha = mf.optJSONObject("artifacts")
+                        ?.optJSONObject("sumo_release.db.gz")
+                        ?.optString("sha256", "")
+                        ?.ifBlank { null }
+                }
+            }
+            if (remoteSchemaVer > SumoDatabase.REQUIRED_DB_SCHEMA_VERSION) {
+                clearResumablePart(partFile)
+                error("新しいアプリバージョンが必要です（DBスキーマ v$remoteSchemaVer）")
+            }
             if (expectedGzSha != null && !actualGzSha.equals(expectedGzSha, ignoreCase = true)) {
                 clearResumablePart(partFile)
                 error("ベースDBのSHA-256検証に失敗しました")
@@ -1217,7 +1573,8 @@ class SyncEngine(
                 onProgress(SyncProgress(true, "データベース完全性を検証中...", 0.97f))
             }
             swapDatabaseFileAndMarkComplete(tmpFile, sha256 = actualGzSha, schemaVersion = remoteSchemaVer)
-            markBakedPatchesApplied(mf)
+            runCatching { markBakedPatchesApplied(mf) }
+            enqueueManifestUpdatedImages(mf)
             clearResumablePart(partFile)
             val remoteBid = mf.optString("latest_basho_id", "").trim().ifBlank { null }
             recordSyncHistoryEntries(
@@ -1262,10 +1619,10 @@ class SyncEngine(
             }.sortedBy { if (it == "rikishi") 0 else 1 }
 
             val patchedBanzukeBashos = HashSet<String>()
+            val patchedTorikumiBashos = HashSet<String>()
             val patchedKaimeiBashos = HashSet<String>()
             val awardPatchedBashos = HashSet<String>()
             val patchedRikishiIds = HashSet<Int>()
-            val localAdvancedBashos = HashSet<String>()
             var patchedHeyaRoster = false
             for (tbl in orderedTables) {
                 if (tbl !in ALLOWED_PATCH_TABLES) continue
@@ -1278,41 +1635,71 @@ class SyncEngine(
                 }
                 if (validCols.isEmpty()) continue
 
-                val skippedTorikumiSlices = HashSet<Triple<String, Int, Int>>()
+                val skippedTorikumiSlices = HashSet<TorikumiSliceKey>()
                 if (tbl == "rikishi") {
                     reconcilePatchedRikishiIds(d, rows)
                     for (i in 0 until rows.length()) {
                         val rid = rows.getJSONObject(i).optInt("id", -1)
                         if (rid > 0) patchedRikishiIds.add(rid)
                     }
+                } else if (tbl == "heya" && rows.length() >= 35) {
+                    val patchHeyaIds = ArrayList<Int>(rows.length())
+                    for (i in 0 until rows.length()) {
+                        val hid = rows.getJSONObject(i).optInt("heya_id", 0)
+                        if (hid > 0) patchHeyaIds.add(hid)
+                    }
+                    if (patchHeyaIds.size >= 35) {
+                        val ph = patchHeyaIds.joinToString(",") { "?" }
+                        d.execSQL(
+                            "DELETE FROM heya WHERE heya_id NOT IN ($ph)",
+                            patchHeyaIds.map { it as Any }.toTypedArray()
+                        )
+                    }
                 } else if (tbl == "torikumi") {
-                    // Replace only the exact (basho_id, day, is_playoff) slices present in this patch,
-                    // preserving any newer match day OR already-decided live results pulled on the phone!
-                    val sliceDecidedCount = HashMap<Triple<String, Int, Int>, Int>()
+                    // Replace per (basho_id, day, is_playoff, division_code) so fresher live Makuuchi/Juryo results
+                    // are NEVER overwritten by a lower-division-heavy older cloud patch!
+                    val sliceDecidedCount = HashMap<TorikumiSliceKey, Int>()
                     for (i in 0 until rows.length()) {
                         val r = rows.getJSONObject(i)
                         val bid = r.optString("basho_id", "")
                         if (bid.isNotBlank() && r.has("day")) {
-                            val key = Triple(bid, r.optInt("day", 0), r.optInt("is_playoff", 0))
+                            val key = TorikumiSliceKey(
+                                bashoId = bid,
+                                day = r.optInt("day", 0),
+                                isPlayoff = r.optInt("is_playoff", 0),
+                                divisionCode = r.optInt("division_code", 0)
+                            )
                             val ws = r.optString("winner_side", "").trim().lowercase(Locale.US)
                             val decidedInc = if ((ws.isNotEmpty() && ws != "none") || r.optInt("is_fusensho", 0) == 1) 1 else 0
                             sliceDecidedCount[key] = (sliceDecidedCount[key] ?: 0) + decidedInc
+                            patchedTorikumiBashos.add(bid)
                         }
                     }
                     sliceDecidedCount.forEach { (slice, patchDecided) ->
-                        val (bid, dayVal, poVal) = slice
-                        val localDecided = d.rawQuery(
-                            "SELECT SUM(CASE WHEN (winner_side IS NOT NULL AND winner_side != '' AND winner_side != 'none') OR is_fusensho = 1 THEN 1 ELSE 0 END) " +
-                                "FROM torikumi WHERE basho_id = ? AND day = ? AND is_playoff = ?",
-                            arrayOf(bid, dayVal.toString(), poVal.toString())
-                        ).use { c -> if (c.moveToFirst() && !c.isNull(0)) c.getInt(0) else 0 }
+                        val localDecided = if (slice.divisionCode > 0) {
+                            d.rawQuery(
+                                "SELECT SUM(CASE WHEN (winner_side IS NOT NULL AND winner_side != '' AND winner_side != 'none') OR is_fusensho = 1 THEN 1 ELSE 0 END) " +
+                                    "FROM torikumi WHERE basho_id = ? AND day = ? AND is_playoff = ? AND division_code = ?",
+                                arrayOf(slice.bashoId, slice.day.toString(), slice.isPlayoff.toString(), slice.divisionCode.toString())
+                            ).use { c -> if (c.moveToFirst() && !c.isNull(0)) c.getInt(0) else 0 }
+                        } else {
+                            d.rawQuery(
+                                "SELECT SUM(CASE WHEN (winner_side IS NOT NULL AND winner_side != '' AND winner_side != 'none') OR is_fusensho = 1 THEN 1 ELSE 0 END) " +
+                                    "FROM torikumi WHERE basho_id = ? AND day = ? AND is_playoff = ?",
+                                arrayOf(slice.bashoId, slice.day.toString(), slice.isPlayoff.toString())
+                            ).use { c -> if (c.moveToFirst() && !c.isNull(0)) c.getInt(0) else 0 }
+                        }
                         if (localDecided > patchDecided) {
                             skippedTorikumiSlices.add(slice)
-                            localAdvancedBashos.add(bid)
+                        } else if (slice.divisionCode > 0) {
+                            d.execSQL(
+                                "DELETE FROM torikumi WHERE basho_id = ? AND day = ? AND is_playoff = ? AND division_code = ?",
+                                arrayOf<Any>(slice.bashoId, slice.day, slice.isPlayoff, slice.divisionCode)
+                            )
                         } else {
                             d.execSQL(
                                 "DELETE FROM torikumi WHERE basho_id = ? AND day = ? AND is_playoff = ?",
-                                arrayOf<Any>(bid, dayVal, poVal)
+                                arrayOf<Any>(slice.bashoId, slice.day, slice.isPlayoff)
                             )
                         }
                     }
@@ -1338,7 +1725,7 @@ class SyncEngine(
                     if (tbl == "banzuke") patchedBanzukeBashos.addAll(bidCounts.keys)
                     if (tbl == "basho_kaimei") patchedKaimeiBashos.addAll(bidCounts.keys)
                     if (tbl == "all_time_yusho" || tbl == "all_time_sansho") awardPatchedBashos.addAll(bidCounts.keys)
-                } else if ((tbl == "heya_rikishi_roster" || tbl == "heya_staff") && rows.length() >= 100) {
+                } else if ((tbl == "heya_rikishi_roster" || tbl == "heya_staff") && rows.length() > 0) {
                     val knownHeyaIds = HashSet<Int>()
                     val patchHeyaArr = tablesObj.optJSONArray("heya")
                     if (patchHeyaArr != null && patchHeyaArr.length() > 0) {
@@ -1363,13 +1750,14 @@ class SyncEngine(
                             }
                         }
                     }
-                    val completeCover = knownHeyaIds.isNotEmpty() &&
+                    val completeCover = rows.length() >= 100 &&
+                        knownHeyaIds.isNotEmpty() &&
                         patchHeyaIds.containsAll(knownHeyaIds) &&
                         (tbl != "heya_staff" || shishoHeyaIds.containsAll(knownHeyaIds))
                     if (completeCover) {
                         d.execSQL("DELETE FROM $tbl")
                     } else {
-                        // Guard against incomplete cloud patches: replace only stables present in this patch
+                        // Guard against incomplete or single-stable repair patches: replace only stables present in this patch
                         patchHeyaIds.forEach { hid ->
                             d.execSQL("DELETE FROM $tbl WHERE heya_id = ?", arrayOf<Any>(hid))
                         }
@@ -1396,10 +1784,11 @@ class SyncEngine(
                 for (i in 0 until rows.length()) {
                     val row = rows.getJSONObject(i)
                     if (tbl == "torikumi" && skippedTorikumiSlices.isNotEmpty()) {
-                        val slice = Triple(
-                            row.optString("basho_id", ""),
-                            row.optInt("day", 0),
-                            row.optInt("is_playoff", 0)
+                        val slice = TorikumiSliceKey(
+                            bashoId = row.optString("basho_id", ""),
+                            day = row.optInt("day", 0),
+                            isPlayoff = row.optInt("is_playoff", 0),
+                            divisionCode = row.optInt("division_code", 0)
                         )
                         if (slice in skippedTorikumiSlices) continue
                     }
@@ -1432,9 +1821,22 @@ class SyncEngine(
                     if (tbl == "torikumi") {
                         d.insert(tbl, null, cv)
                     } else if (tbl == "rikishi" && cv.containsKey("id")) {
+                        // Clear any non-PK UNIQUE collisions on other rows before upsert so split/reassigned IDs
+                        // never fail with SQLiteConstraintException or get silently skipped by CONFLICT_IGNORE.
+                        val ridVal = cv.getAsLong("id")
+                        if (ridVal != null) {
+                            for (ucol in arrayOf("nsk_id", "sumo_api_id", "sumodb_id")) {
+                                val uval = cv.get(ucol)
+                                if (uval != null) {
+                                    d.execSQL(
+                                        "UPDATE rikishi SET $ucol = NULL WHERE $ucol = ? AND id != ?",
+                                        arrayOf(uval, ridVal)
+                                    )
+                                }
+                            }
+                        }
                         // Partial-column upsert preserves columns absent from older patches (e.g. v9 win-rate/streak)
                         // and never overwrites existing non-empty local portrait/tegata paths with null/blank.
-                        val ridVal = cv.getAsLong("id")
                         val inserted = d.insertWithOnConflict(tbl, null, cv, SQLiteDatabase.CONFLICT_IGNORE)
                         if (inserted == -1L && ridVal != null) {
                             val updateCols = ArrayList<String>(cv.size())
@@ -1466,30 +1868,48 @@ class SyncEngine(
                 }
             }
 
-            // Re-apply any newer local torikumi results onto replaced banzuke rows & recompute rikishi aggregates
-            val aggregateBashos = LinkedHashSet<String>(patchedBanzukeBashos).apply {
+            // Re-apply any newer local torikumi results onto replaced banzuke/torikumi bashos & recompute rikishi aggregates
+            val recomputeBanzukeBashos = LinkedHashSet<String>(patchedBanzukeBashos).apply {
+                addAll(patchedTorikumiBashos)
+            }
+            val aggregateBashos = LinkedHashSet<String>(recomputeBanzukeBashos).apply {
                 addAll(patchedKaimeiBashos)
                 addAll(awardPatchedBashos)
                 if (bashoId.isNotBlank()) add(bashoId)
             }
-            for (bid in patchedBanzukeBashos) {
+            for (bid in recomputeBanzukeBashos) {
                 val hasLocalTori = d.rawQuery(
                     "SELECT 1 FROM torikumi WHERE basho_id = ? LIMIT 1",
                     arrayOf(bid)
                 ).use { it.moveToFirst() }
-                if (hasLocalTori && SumoDatabase.recomputeBanzukeFromTorikumi(d, bid)) {
-                    localAdvancedBashos.add(bid)
+                if (hasLocalTori) {
+                    SumoDatabase.recomputeBanzukeFromTorikumi(d, bid)
                 }
             }
             for (bid in aggregateBashos) {
                 SumoDatabase.recomputeRikishiAggregatesForBasho(d, bid, skipCareerRikishiIds = emptySet())
                 SumoDatabase.reconcileBashoDerivedFields(d, bid, skipRoster = patchedHeyaRoster)
             }
-            // Ensure patched rikishi (e.g. historical fixes outside aggregateBashos or older 82-col patches)
-            // never have stale/NULL win rates or consecutive bout streaks.
+            // Ensure patched rikishi outside aggregateBashos (e.g. historical fixes or older 82-col patches)
+            // never have stale/NULL win rates or consecutive bout streaks without re-scanning wrestlers already refreshed above.
             if (patchedRikishiIds.isNotEmpty()) {
+                val alreadyRefreshedInAgg = HashSet<Int>(patchedRikishiIds.size)
+                for (bid in aggregateBashos) {
+                    d.rawQuery("SELECT rikishi_id FROM banzuke WHERE basho_id = ?", arrayOf(bid)).use { c ->
+                        while (c.moveToNext()) alreadyRefreshedInAgg.add(c.getInt(0))
+                    }
+                    d.rawQuery(
+                        "SELECT east_rikishi_id, west_rikishi_id FROM torikumi WHERE basho_id = ?",
+                        arrayOf(bid)
+                    ).use { c ->
+                        while (c.moveToNext()) {
+                            alreadyRefreshedInAgg.add(c.getInt(0))
+                            alreadyRefreshedInAgg.add(c.getInt(1))
+                        }
+                    }
+                }
                 val patchedList = patchedRikishiIds.toList()
-                val missingStreakIds = ArrayList<Int>()
+                val streakRefreshIds = ArrayList<Int>()
                 for (start in patchedList.indices step 400) {
                     val sub = patchedList.subList(start, (start + 400).coerceAtMost(patchedList.size))
                     val ph = sub.joinToString(",") { "?" }
@@ -1512,14 +1932,19 @@ class SyncEngine(
                         args
                     )
                     d.rawQuery(
-                        "SELECT id FROM rikishi WHERE id IN ($ph) AND max_consecutive_bouts IS NULL AND (COALESCE(career_wins, 0) + COALESCE(career_losses, 0)) > 0",
+                        "SELECT id, max_consecutive_bouts FROM rikishi WHERE id IN ($ph) AND (COALESCE(career_wins, 0) + COALESCE(career_losses, 0)) > 0",
                         args
                     ).use { c ->
-                        while (c.moveToNext()) missingStreakIds.add(c.getInt(0))
+                        while (c.moveToNext()) {
+                            val rid = c.getInt(0)
+                            if (rid !in alreadyRefreshedInAgg || c.isNull(1)) {
+                                streakRefreshIds.add(rid)
+                            }
+                        }
                     }
                 }
-                if (missingStreakIds.isNotEmpty()) {
-                    SumoDatabase.recomputeConsecutiveStreaksForRikishiIds(d, missingStreakIds)
+                if (streakRefreshIds.isNotEmpty()) {
+                    SumoDatabase.recomputeConsecutiveStreaksForRikishiIds(d, streakRefreshIds)
                 }
             }
 
@@ -1549,8 +1974,8 @@ class SyncEngine(
                 }.getOrNull()
                 if (canonicalRootPrefix != null) {
                     val seenCanonical = HashSet<String>(120)
-                    val forcedDownloads = ArrayList<Pair<String, File>>()
-                    val missingDownloads = ArrayList<Pair<String, File>>()
+                    val forcedDownloads = ArrayList<Triple<String, String, File>>()
+                    val missingDownloads = ArrayList<Triple<String, String, File>>()
                     for (i in 0 until newImages.length()) {
                         val im = newImages.optJSONObject(i) ?: continue
                         val lp = normalizeRelPath(im.optString("local_path", ""))
@@ -1562,18 +1987,19 @@ class SyncEngine(
                         if (!canonPath.startsWith(canonicalRootPrefix)) continue
                         if (!seenCanonical.add(canonPath)) continue
                         if (forceOverwrite) {
-                            forcedDownloads.add(url to dest)
+                            forcedDownloads.add(Triple(lp, url, dest))
                         } else if (!dest.exists() || dest.length() == 0L) {
-                            missingDownloads.add(url to dest)
+                            missingDownloads.add(Triple(lp, url, dest))
                         }
                     }
                     val forcedCapped = forcedDownloads.take(1_500)
                     val missingCapped = missingDownloads.take((120 - forcedCapped.size).coerceAtLeast(0))
-                    val toDownload = forcedCapped + missingCapped
+                    val toDownload = forcedCapped.map { it to true } + missingCapped.map { it to false }
+                    val failedForced = java.util.Collections.synchronizedList(ArrayList<Pair<String, String>>())
                     if (toDownload.isNotEmpty()) {
                         attemptedImagePathsOut?.let { out ->
-                            for ((_, dest) in toDownload) {
-                                runCatching { dest.canonicalPath }.getOrNull()?.let { out.add(it) }
+                            for ((item, _) in toDownload) {
+                                runCatching { item.third.canonicalPath }.getOrNull()?.let { out.add(it) }
                             }
                         }
                         val completed = AtomicInteger(0)
@@ -1581,34 +2007,49 @@ class SyncEngine(
                         val totalImg = toDownload.size
                         val sem = Semaphore(6)
                         onProgress(SyncProgress(true, "画像取得 (0/$totalImg)", fraction = 0f))
-                        coroutineScope {
-                            val jobs = toDownload.map { (url, dest) ->
-                                async(Dispatchers.IO) {
-                                    sem.withPermit {
-                                        if (consecutiveFailures.get() >= 8) return@withPermit
-                                        val ok = suspendCancellableCatching {
-                                            downloadImageWithMirrors(url, dest, readTimeoutMs = 12_000)
-                                        }.isSuccess
-                                        if (ok) {
-                                            consecutiveFailures.set(0)
-                                            downloaded.incrementAndGet()
-                                        } else {
-                                            consecutiveFailures.incrementAndGet()
-                                        }
-                                        val doneNow = completed.incrementAndGet()
-                                        if (doneNow == totalImg || doneNow % 3 == 0) {
-                                            onProgress(
-                                                SyncProgress(
-                                                    true,
-                                                    "画像取得 ($doneNow/$totalImg)",
-                                                    fraction = (doneNow.toFloat() / totalImg.toFloat()).coerceIn(0.02f, 0.99f)
+                        try {
+                            coroutineScope {
+                                val jobs = toDownload.map { (item, isForced) ->
+                                    val (lp, url, dest) = item
+                                    async(Dispatchers.IO) {
+                                        sem.withPermit {
+                                            if (consecutiveFailures.get() >= 8) {
+                                                if (isForced) failedForced.add(lp to url)
+                                                return@withPermit
+                                            }
+                                            val res = suspendCancellableCatching {
+                                                downloadImageWithMirrors(url, dest, readTimeoutMs = 12_000)
+                                            }
+                                            if (res.isSuccess) {
+                                                consecutiveFailures.set(0)
+                                                downloaded.incrementAndGet()
+                                            } else {
+                                                val err = res.exceptionOrNull()
+                                                val is404 = err is HttpStatusException && (err.code == 404 || err.code == 410)
+                                                if (!is404) {
+                                                    consecutiveFailures.incrementAndGet()
+                                                    if (isForced) failedForced.add(lp to url)
+                                                }
+                                            }
+                                            val doneNow = completed.incrementAndGet()
+                                            if (doneNow == totalImg || doneNow % 3 == 0) {
+                                                onProgress(
+                                                    SyncProgress(
+                                                        true,
+                                                        "画像取得 ($doneNow/$totalImg)",
+                                                        fraction = (doneNow.toFloat() / totalImg.toFloat()).coerceIn(0.02f, 0.99f)
+                                                    )
                                                 )
-                                            )
+                                            }
                                         }
                                     }
                                 }
+                                for (j in jobs) j.await()
                             }
-                            for (j in jobs) j.await()
+                        } finally {
+                            if (failedForced.isNotEmpty()) {
+                                enqueuePendingForcedImages(failedForced.toList())
+                            }
                         }
                     }
                 }
@@ -1628,10 +2069,11 @@ class SyncEngine(
     }
 
     /**
-     * Self-healing portrait backfill: scans local DB image references (`ext/`, official `rikishi/`,
-     * `yokozuna/`, `sumodb/rikishi/`, `sumodb/tegata/`, `heya_staff`) and downloads any files missing
-     * on disk using multi-mirror fallback.
-     * Fast-paths via SumoDatabase's in-memory image inventory (<2ms, zero disk syscalls when complete).
+     * Self-healing portrait backfill:
+     *  1. Retries any persisted failed `force: true` portrait overwrites (from patches or fresh-install updated_images).
+     *  2. Scans local DB image references (`ext/`, official `rikishi/`, `yokozuna/`, `sumodb/`, `heya_staff`, `kimarite`)
+     *     and downloads missing files using multi-mirror fallback.
+     *  3. Separates HTTP 404/410 (7-day cooldown, never trips circuit breaker) from network/5xx errors.
      */
     private suspend fun healMissingLocalImagesLocked(
         d: SQLiteDatabase,
@@ -1642,12 +2084,23 @@ class SyncEngine(
         database.refreshImageInventory(force = false)
         val canonicalRootPrefix = database.imagesDir.canonicalPath.trimEnd(File.separatorChar) + File.separator
         val seenCanonical = HashSet<String>(512)
-        val missing = ArrayList<Pair<String, File>>()
+        val active404s = loadActive404CooldownSet()
+        // (relPath, url, dest, isForcedRetry)
+        val queue = ArrayList<Pair<Triple<String, String, File>, Boolean>>()
+
+        // 1. Persisted pending force-overwrites (portrait updated in-place on JSA / fresh install after images_pack.zip)
+        for ((rel, url) in loadPendingForcedImages()) {
+            val dest = File(database.imagesDir, rel)
+            val canon = runCatching { dest.canonicalPath }.getOrNull() ?: continue
+            if (!canon.startsWith(canonicalRootPrefix)) continue
+            if (canon in skipCanonicalPaths || !seenCanonical.add(canon)) continue
+            queue.add(Triple(rel, url, dest) to true)
+        }
 
         fun checkRel(raw: String?, explicitUrl: String? = null) {
             if (raw.isNullOrBlank()) return
             val rel = normalizeRelPath(raw)
-            if (rel.isBlank()) return
+            if (rel.isBlank() || rel in active404s) return
             // O(1) memory check avoids ~10,000 blocking stat/realpath syscalls per sync when images are intact
             if (database.hasImageSync(rel)) return
             val dest = File(database.imagesDir, rel)
@@ -1655,10 +2108,17 @@ class SyncEngine(
             if (!canon.startsWith(canonicalRootPrefix)) return
             if (canon in skipCanonicalPaths || !seenCanonical.add(canon)) return
             if (dest.exists() && dest.length() > 0L) return
-            val cleanExplicit = explicitUrl?.trim()?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+            val cleanExplicit = explicitUrl?.trim()?.let { u ->
+                when {
+                    u.startsWith("http://") || u.startsWith("https://") -> u
+                    u.startsWith("/") -> "$JSA_BASE$u"
+                    else -> null
+                }
+            }
             val url = when {
                 rel.startsWith("ext/") -> "${MEDIA_CDN_BASES[0]}/$rel"
                 rel.startsWith("yokozuna/") -> cleanExplicit ?: "https://www.sumo.or.jp/images/$rel"
+                rel.startsWith("img/") -> cleanExplicit ?: "https://www.sumo.or.jp/$rel"
                 rel.startsWith("rikishi/") || rel.startsWith("oyakata/") || rel.startsWith("gyoji/") ||
                     rel.startsWith("yobidashi/") || rel.startsWith("tokoyama/") ->
                     cleanExplicit ?: "https://www.sumo.or.jp/img/sumo_data/$rel"
@@ -1666,7 +2126,7 @@ class SyncEngine(
                     cleanExplicit ?: "https://sumodb.sumogames.de/pics/${rel.substringAfterLast('/')}"
                 else -> return
             }
-            missing.add(url to dest)
+            queue.add(Triple(rel, url, dest) to false)
         }
 
         d.rawQuery(
@@ -1694,37 +2154,62 @@ class SyncEngine(
         }
         runCatching {
             d.rawQuery(
-                "SELECT photo_local_path FROM heya_staff WHERE photo_local_path IS NOT NULL",
+                "SELECT photo_local_path, photo_url, former_rikishi_photo_local_path, former_rikishi_photo_url " +
+                    "FROM heya_staff WHERE photo_local_path IS NOT NULL OR former_rikishi_photo_local_path IS NOT NULL",
                 null
             ).use { c ->
                 while (c.moveToNext()) {
-                    if (!c.isNull(0)) checkRel(c.getString(0))
+                    if (!c.isNull(0)) checkRel(c.getString(0), if (c.isNull(1)) null else c.getString(1))
+                    if (!c.isNull(2)) checkRel(c.getString(2), if (c.isNull(3)) null else c.getString(3))
                 }
             }
         }
-        if (missing.isEmpty()) return 0
+        runCatching {
+            d.rawQuery(
+                "SELECT photo_local_path, thumb_local_path, illust_text_local_path, illust_action_local_path FROM kimarite",
+                null
+            ).use { c ->
+                while (c.moveToNext()) {
+                    for (idx in 0..3) {
+                        if (!c.isNull(idx)) checkRel(c.getString(idx))
+                    }
+                }
+            }
+        }
+        if (queue.isEmpty()) return 0
 
-        val batch = missing.take(300)
+        val batch = queue.take(300)
         val total = batch.size
         val downloaded = AtomicInteger(0)
         val completed = AtomicInteger(0)
-        val consecutiveFailures = AtomicInteger(0)
+        val consecutiveNetFailures = AtomicInteger(0)
+        val resolvedForcedRels = java.util.Collections.synchronizedSet(HashSet<String>())
+        val newly404Rels = java.util.Collections.synchronizedSet(HashSet<String>())
         val sem = Semaphore(6)
         onProgress(SyncProgress(true, "画像補完 (0/$total)", fraction = 0f))
         try {
             coroutineScope {
-                val jobs = batch.map { (url, dest) ->
+                val jobs = batch.map { (item, isForcedRetry) ->
+                    val (rel, url, dest) = item
                     async(Dispatchers.IO) {
                         sem.withPermit {
-                            if (consecutiveFailures.get() >= 8) return@withPermit
-                            val ok = suspendCancellableCatching {
+                            if (consecutiveNetFailures.get() >= 8) return@withPermit
+                            val res = suspendCancellableCatching {
                                 downloadImageWithMirrors(url, dest, readTimeoutMs = 12_000)
-                            }.isSuccess
-                            if (ok) {
-                                consecutiveFailures.set(0)
+                            }
+                            if (res.isSuccess) {
+                                consecutiveNetFailures.set(0)
                                 downloaded.incrementAndGet()
+                                if (isForcedRetry) resolvedForcedRels.add(rel)
                             } else {
-                                consecutiveFailures.incrementAndGet()
+                                val err = res.exceptionOrNull()
+                                val is404 = err is HttpStatusException && (err.code == 404 || err.code == 410)
+                                if (is404) {
+                                    newly404Rels.add(rel)
+                                    if (isForcedRetry) resolvedForcedRels.add(rel)
+                                } else {
+                                    consecutiveNetFailures.incrementAndGet()
+                                }
                             }
                             val doneNow = completed.incrementAndGet()
                             if (doneNow == total || doneNow % 3 == 0) {
@@ -1742,6 +2227,12 @@ class SyncEngine(
                 for (j in jobs) j.await()
             }
         } finally {
+            if (resolvedForcedRels.isNotEmpty()) {
+                removePendingForcedImages(resolvedForcedRels)
+            }
+            if (newly404Rels.isNotEmpty()) {
+                recordMissingImage404s(newly404Rels)
+            }
             if (downloaded.get() > 0) {
                 database.refreshImageInventory(force = true)
                 com.grandsumo.app.ui.theme.clearLocalBitmapCache()
@@ -1799,9 +2290,8 @@ class SyncEngine(
                 }
             }
         }
-        // Collect all remaps first, then apply in two phases (oldId -> temp negative ID -> canonical patchId)
-        // so swapping IDs or reconciling BOTH a local sumodb row and a local nsk/api row never collides.
-        val remaps = ArrayList<Pair<Int, Int>>()
+        // Collect all canonical patch rows FIRST so we NEVER merge/delete a local row whose id is itself
+        // another canonical wrestler in this patch (protects split-mismerge repairs!).
         val patchRowsById = HashMap<Int, Triple<Int?, Int?, Int?>>(rikishiRows.length())
         for (i in 0 until rikishiRows.length()) {
             val row = rikishiRows.getJSONObject(i)
@@ -1811,12 +2301,17 @@ class SyncEngine(
             val nsk = if (row.isNull("nsk_id")) null else row.optInt("nsk_id", 0).takeIf { it > 0 }
             val api = if (row.isNull("sumo_api_id")) null else row.optInt("sumo_api_id", 0).takeIf { it > 0 }
             patchRowsById[patchId] = Triple(sdb, nsk, api)
+        }
+        val remaps = ArrayList<Pair<Int, Int>>()
+        val alreadyRemappedSources = HashSet<Int>()
+        for ((patchId, idsTriple) in patchRowsById) {
+            val (sdb, nsk, api) = idsTriple
             val localMatches = LinkedHashSet<Int>(3)
             sdb?.let { localBySumodb[it] }?.let { localMatches.add(it) }
             nsk?.let { localByNsk[it] }?.let { localMatches.add(it) }
             api?.let { localByApi[it] }?.let { localMatches.add(it) }
             for (existingLocalId in localMatches) {
-                if (existingLocalId != patchId) {
+                if (existingLocalId != patchId && existingLocalId !in patchRowsById && alreadyRemappedSources.add(existingLocalId)) {
                     remaps.add(existingLocalId to patchId)
                 }
             }
@@ -1980,7 +2475,8 @@ class SyncEngine(
         LastSyncCheckSummary(
             checkedAtMs = syncPrefs.getLong(KEY_LAST_SYNC_COMPLETED_MS, 0L),
             hadChanges = syncPrefs.getBoolean(KEY_LAST_CHECK_HAD_CHANGES, false),
-            statusMessage = syncPrefs.getString(KEY_LAST_CHECK_STATUS_MSG, "").orEmpty()
+            statusMessage = syncPrefs.getString(KEY_LAST_CHECK_STATUS_MSG, "").orEmpty(),
+            outcomeKind = syncPrefs.getString(KEY_LAST_CHECK_OUTCOME_KIND, "").orEmpty()
         )
     }
 
@@ -2017,13 +2513,15 @@ class SyncEngine(
 
     private fun recordSyncCompletedNow(
         hadChanges: Boolean = false,
-        statusMessage: String = ""
+        statusMessage: String = "",
+        outcomeKind: String = if (hadChanges) "updated" else "up_to_date"
     ): Long = synchronized(syncPrefs) {
         val now = System.currentTimeMillis()
         syncPrefs.edit()
             .putLong(KEY_LAST_SYNC_COMPLETED_MS, now)
             .putBoolean(KEY_LAST_CHECK_HAD_CHANGES, hadChanges)
             .putString(KEY_LAST_CHECK_STATUS_MSG, statusMessage)
+            .putString(KEY_LAST_CHECK_OUTCOME_KIND, outcomeKind)
             .apply()
         now
     }
@@ -2120,19 +2618,22 @@ class SyncEngine(
         return hint
     }
 
-    fun recordSyncCheckLog(
+    suspend fun recordSyncCheckLog(
         kind: String,
         title: String,
         details: List<String>,
         hadChanges: Boolean,
         statusMessage: String
-    ) {
-        val nowMs = System.currentTimeMillis()
-        recordSyncCompletedNow(hadChanges = hadChanges, statusMessage = statusMessage)
+    ): Long = withContext(Dispatchers.IO) {
+        val nowMs = recordSyncCompletedNow(
+            hadChanges = hadChanges,
+            statusMessage = statusMessage,
+            outcomeKind = kind
+        )
         recordSyncHistoryEntries(
             listOf(
                 SyncHistoryEntry(
-                    id = "check:${kind}_$nowMs",
+                    id = if (kind == "up_to_date") "check:up_to_date_latest" else "check:${kind}_$nowMs",
                     timestampMs = nowMs,
                     kind = kind,
                     bashoId = null,
@@ -2141,6 +2642,7 @@ class SyncEngine(
                 )
             )
         )
+        nowMs
     }
 
     fun formatNetworkFailureDetail(err: Throwable?): String = formatNetworkErrorBrief(err)
@@ -2153,6 +2655,16 @@ class SyncEngine(
                 merged[e.id] = e
             }
             for (e in newEntries) {
+                if (e.kind == "up_to_date") {
+                    // Coalesce repeated no-change checks into the single latest up_to_date log entry
+                    // so routine launches never spam or evict real data-update history!
+                    val existingUpToDateKeys = merged.entries
+                        .filter { it.value.kind == "up_to_date" }
+                        .map { it.key }
+                    for (k in existingUpToDateKeys) merged.remove(k)
+                    merged[e.id] = e
+                    continue
+                }
                 val existing = merged[e.id]
                 // Prefer newer or richer details when deduplicating by id
                 if (existing == null ||
@@ -2164,9 +2676,11 @@ class SyncEngine(
                     merged[e.id] = e
                 }
             }
-            val sorted = merged.values
-                .sortedByDescending { it.timestampMs }
-                .take(30)
+            // Partition retention: real data updates (up to 20) are NEVER evicted by check/error logs (up to 10)
+            val allValues = merged.values.sortedByDescending { it.timestampMs }
+            val realUpdates = allValues.filter { it.kind !in NON_DATA_LOG_KINDS }.take(20)
+            val checkLogs = allValues.filter { it.kind in NON_DATA_LOG_KINDS }.take(10)
+            val sorted = (realUpdates + checkLogs).sortedByDescending { it.timestampMs }
             val arr = JSONArray()
             for (e in sorted) {
                 arr.put(
@@ -2356,7 +2870,10 @@ class SyncEngine(
         onInterimLiveUpdated: (insertedNewBasho: Boolean) -> Unit = {}
     ): Result<LiveRefreshResult> = withContext(Dispatchers.IO) {
         writeMutex.withLock {
-            suspendCancellableCatching {
+            var anyDbCommitted = false
+            var returnedNormally = false
+            try {
+                suspendCancellableCatching {
                 val shouldCheckGitHub = baseUrl.isNotBlank() &&
                     (!allowGitHubCooldown || shouldCheckGitHubNow())
                 val shouldCheckSite = forceLiveCheck || shouldAutoCheckWebsite(database.open())
@@ -2408,6 +2925,7 @@ class SyncEngine(
                         }.onSuccess { res ->
                             patchApplied = res.appliedCount
                             if (res.changed) {
+                                anyDbCommitted = true
                                 patchNote = res.message
                                 clearResultsHttpCache()
                             }
@@ -2449,10 +2967,14 @@ class SyncEngine(
                     }
                     val changedNow = patchApplied > 0 || healedImages > 0
                     val msg = listOfNotNull(patchNote, healedNote).joinToString(" ／ ").ifBlank { "最新状態です" }
-                    recordSyncCompletedNow(
-                        hadChanges = changedNow,
-                        statusMessage = if (changedNow) msg else "新規更新なし（最新状態です）"
-                    )
+                    if (changedNow) {
+                        recordSyncCompletedNow(
+                            hadChanges = true,
+                            statusMessage = msg,
+                            outcomeKind = "updated"
+                        )
+                    }
+                    returnedNormally = true
                     return@suspendCancellableCatching LiveRefreshResult(
                         bashoId = localBid,
                         dayParam = localDay,
@@ -2462,7 +2984,8 @@ class SyncEngine(
                         liveChecked = false,
                         liveChanged = false,
                         healedImagesCount = healedImages,
-                        cloudWarning = cloudWarn
+                        cloudWarning = cloudWarn,
+                        cloudChecked = shouldCheckGitHub
                     )
                 }
 
@@ -2476,6 +2999,7 @@ class SyncEngine(
                     )
                 }.onSuccess { res ->
                     if (res != null) {
+                        anyDbCommitted = true
                         jsaBanzukeUpdatedId = res.first
                         jsaBanzukeNote = res.second
                     }
@@ -2511,7 +3035,7 @@ class SyncEngine(
                 if (liveAttempt.isFailure) {
                     if (patchApplied > 0 || healedImages > 0 || jsaBanzukeUpdatedId != null) {
                         val nowMs = System.currentTimeMillis()
-                        val hist = ArrayList<SyncHistoryEntry>(2)
+                        val hist = ArrayList<SyncHistoryEntry>(3)
                         if (jsaBanzukeUpdatedId != null) {
                             hist.add(
                                 SyncHistoryEntry(
@@ -2535,12 +3059,30 @@ class SyncEngine(
                                 )
                             )
                         }
+                        if (cloudWarn != null && patchApplied == 0) {
+                            hist.add(
+                                SyncHistoryEntry(
+                                    id = "check:warning_$nowMs",
+                                    timestampMs = nowMs,
+                                    kind = "warning",
+                                    bashoId = null,
+                                    title = "クラウド通信失敗（ネットワーク問題）",
+                                    details = listOf(cloudWarn)
+                                )
+                            )
+                        }
                         recordSyncHistoryEntries(hist)
                         val (localBid, localDay) = getLocalLatestBashoAndDay(database.open())
                         val msg = listOfNotNull(jsaBanzukeNote, patchNote, healedNote)
                             .joinToString(" ／ ")
                             .ifBlank { "最新データを適用しました" }
-                        recordSyncCompletedNow(hadChanges = true, statusMessage = msg)
+                        val partialWarn = cloudWarn != null && patchApplied == 0 && healedImages == 0
+                        recordSyncCompletedNow(
+                            hadChanges = true,
+                            statusMessage = if (partialWarn) "$msg（$cloudWarn）" else msg,
+                            outcomeKind = if (partialWarn) "warning" else "updated"
+                        )
+                        returnedNormally = true
                         return@suspendCancellableCatching LiveRefreshResult(
                             bashoId = jsaBanzukeUpdatedId ?: localBid,
                             dayParam = if (jsaBanzukeUpdatedId != null) 0 else localDay,
@@ -2552,21 +3094,24 @@ class SyncEngine(
                             insertedNewBasho = jsaBanzukeUpdatedId != null,
                             banzukeUpdatedBashoId = jsaBanzukeUpdatedId,
                             healedImagesCount = healedImages,
-                            cloudWarning = cloudWarn
+                            cloudWarning = cloudWarn,
+                            cloudChecked = shouldCheckGitHub
                         )
                     }
                     throw liveAttempt.exceptionOrNull()!!
                 }
 
                 val liveRes = liveAttempt.getOrThrow()
+                if (liveRes.liveChanged) anyDbCommitted = true
                 // After Senshuraku (day 15 decided), check JSA official first then SumoDB fallback for Yusho & Sansho
                 val awardsPair = suspendCancellableCatching {
                     checkAndSyncChampionsAndSanshoLocked(database.open(), onProgress)
                 }.getOrNull()
                 val awardsBashoId = awardsPair?.first
                 val awardsNote = awardsPair?.second
+                if (awardsNote != null) anyDbCommitted = true
                 val nowMs = System.currentTimeMillis()
-                val newHist = ArrayList<SyncHistoryEntry>(4)
+                val newHist = ArrayList<SyncHistoryEntry>(5)
                 if (jsaBanzukeUpdatedId != null) {
                     newHist.add(
                         SyncHistoryEntry(
@@ -2630,6 +3175,18 @@ class SyncEngine(
                         )
                     )
                 }
+                if (cloudWarn != null && patchApplied == 0 && (liveRes.liveChanged || jsaBanzukeUpdatedId != null || awardsNote != null)) {
+                    newHist.add(
+                        SyncHistoryEntry(
+                            id = "check:warning_$nowMs",
+                            timestampMs = nowMs,
+                            kind = "warning",
+                            bashoId = null,
+                            title = "クラウド通信失敗（取組のみ反映）",
+                            details = listOf(cloudWarn)
+                        )
+                    )
+                }
                 recordSyncHistoryEntries(newHist)
                 // Cache invalidation is performed once atomically by GrandSumoApp.notifyDataUpdated()
                 // right before bumping dataRevision, avoiding triple redundant wipes of search/image caches.
@@ -2648,17 +3205,24 @@ class SyncEngine(
                     banzukeUpdatedBashoId = jsaBanzukeUpdatedId,
                     awardsUpdated = awardsNote != null,
                     healedImagesCount = healedImages,
-                    cloudWarning = cloudWarn
+                    cloudWarning = cloudWarn,
+                    cloudChecked = shouldCheckGitHub
                 )
-                recordSyncCompletedNow(
-                    hadChanges = finalResult.changed,
-                    statusMessage = when {
-                        finalResult.changed -> combined
-                        cloudWarn != null -> cloudWarn
-                        else -> "新規更新なし（最新状態です）"
-                    }
-                )
+                if (finalResult.changed) {
+                    val isPartialWarn = cloudWarn != null && patchApplied == 0 && healedImages == 0
+                    recordSyncCompletedNow(
+                        hadChanges = true,
+                        statusMessage = if (isPartialWarn) "$combined（$cloudWarn）" else combined,
+                        outcomeKind = if (isPartialWarn) "warning" else "updated"
+                    )
+                }
+                returnedNormally = true
                 finalResult
+                }
+            } finally {
+                if (anyDbCommitted && !returnedNormally) {
+                    database.invalidateCaches(preserveImageInventory = true)
+                }
             }
         }
     }
@@ -2681,7 +3245,11 @@ class SyncEngine(
             var gapWritten = 0
             var gapDaysUpdated = 0
             var gapRikishiInserted = false
-            val maxCheckDay = minOf(localDay, 15) - 1
+            val hasLocalPlayoff = localBid.isNotBlank() && d.rawQuery(
+                "SELECT 1 FROM torikumi WHERE basho_id = ? AND is_playoff = 1 LIMIT 1",
+                arrayOf(localBid)
+            ).use { it.moveToFirst() }
+            val maxCheckDay = if (hasLocalPlayoff) 15 else (minOf(localDay, 15) - 1)
             if (localBid.isNotBlank() && maxCheckDay >= 1) {
                 val (gapDays, _) = findGapTorikumiDays(d, localBid, maxCheckDay, MAX_GAP_BACKFILL_DAYS)
                 try {
@@ -2789,8 +3357,9 @@ class SyncEngine(
                 }.onFailure { hadSubFetchFailure = true }
             }
 
-            // Politely backfill up to MAX_GAP_BACKFILL_DAYS recent earlier days if missing or still undecided
-            val maxCheckDay = minOf(latestDayParam, 15) - 1
+            // Politely backfill up to MAX_GAP_BACKFILL_DAYS recent earlier days if missing or still undecided.
+            // When SumoDB defaults to d=16 (playoff day), Day 15 regulation bouts MUST still be checked!
+            val maxCheckDay = if (latestDayParam == 16) 15 else (latestDayParam - 1).coerceAtLeast(0)
             if (maxCheckDay >= 1) {
                 val (gapDays, moreGaps) = findGapTorikumiDays(d, latestBashoId, maxCheckDay, MAX_GAP_BACKFILL_DAYS)
                 hasMoreGapDays = moreGaps
@@ -3265,7 +3834,14 @@ class SyncEngine(
                     )
                 }
                 for (r in divRows) {
+                    var preservedBoutOrder = r.boutOrder
                     if (hadSkipped) {
+                        val existingOrder = d.rawQuery(
+                            "SELECT bout_order FROM torikumi WHERE basho_id = ? AND day = ? AND is_playoff = 0 AND division_code = ? " +
+                                "AND ((east_rikishi_id = ? AND west_rikishi_id = ?) OR (east_rikishi_id = ? AND west_rikishi_id = ?)) LIMIT 1",
+                            arrayOf(bashoId, targetDay.toString(), divCode.toString(), r.eRid.toString(), r.wRid.toString(), r.wRid.toString(), r.eRid.toString())
+                        ).use { c -> if (c.moveToFirst() && !c.isNull(0)) c.getInt(0) else null }
+                        if (existingOrder != null) preservedBoutOrder = existingOrder
                         d.execSQL(
                             "DELETE FROM torikumi WHERE basho_id = ? AND day = ? AND is_playoff = 0 AND division_code = ? " +
                                 "AND ((east_rikishi_id = ? AND west_rikishi_id = ?) OR (east_rikishi_id = ? AND west_rikishi_id = ?))",
@@ -3278,7 +3854,7 @@ class SyncEngine(
                         put("day", targetDay)
                         if (!boutDateStr.isNullOrBlank()) put("bout_date", boutDateStr)
                         put("is_playoff", 0)
-                        put("bout_order", r.boutOrder)
+                        put("bout_order", preservedBoutOrder)
                         put("east_rikishi_id", r.eRid)
                         put("east_rank", r.eRank)
                         put("east_shikona", r.eShikona)
@@ -3591,21 +4167,8 @@ class SyncEngine(
         if (bExists && isSliceIdenticalToDb(d, bashoId, storeDay, isPlayoff, liveBoutDate, parsed, sdbToRid)) {
             return SliceUpsertOutcome(writtenCount = 0, changed = false, insertedNewBasho = false, parsedCount = parsed.size)
         }
-        // Regression guard: never wipe fresher local decided results (e.g. from sumo-api fallback) if SumoDB is lagging
-        if (bExists) {
-            val localDecided = d.rawQuery(
-                "SELECT SUM(CASE WHEN (winner_side IS NOT NULL AND winner_side != '' AND winner_side != 'none') OR is_fusensho = 1 THEN 1 ELSE 0 END) " +
-                    "FROM torikumi WHERE basho_id = ? AND day = ? AND is_playoff = ?",
-                arrayOf(bashoId, storeDay.toString(), isPlayoff.toString())
-            ).use { c -> if (c.moveToFirst() && !c.isNull(0)) c.getInt(0) else 0 }
-            val incomingDecided = parsed.count { pb ->
-                val (ws, fs, _) = resolveBoutOutcome(pb, 1, 2)
-                (ws.isNotBlank() && ws != "none") || fs == 1
-            }
-            if (localDecided > incomingDecided) {
-                return SliceUpsertOutcome(writtenCount = 0, changed = false, insertedNewBasho = false, parsedCount = parsed.size)
-            }
-        }
+        // Per-division regression guard is enforced inside the division loop below so fresher results in one division
+        // never block valid updates in another division.
 
         val kimNameToId = HashMap<String, Int>()
         d.rawQuery("SELECT name, torikumi_kimarite_id FROM kimarite WHERE torikumi_kimarite_id IS NOT NULL", null).use { c ->
@@ -5223,6 +5786,8 @@ class SyncEngine(
         partFile: File,
         expectedSha: String?,
         expectedTotalBytes: Long,
+        strictExpectedSize: Boolean = true,
+        expectedMagic: ByteArray? = null,
         onDownloading: (done: Long, total: Long, speedBps: Long, resumedFrom: Long) -> Unit,
         onVerifying: (total: Long) -> Unit
     ): String {
@@ -5236,7 +5801,13 @@ class SyncEngine(
             val len = partFile.length()
             val metaMatches = expectedSha == null || savedMeta == targetMeta
             val sizeValid = len > 0L && (expectedTotalBytes <= 0L || len <= expectedTotalBytes)
-            if (metaMatches && sizeValid) {
+            val magicValid = if (expectedMagic != null && len >= expectedMagic.size) {
+                runCatching {
+                    val hdr = ByteArray(expectedMagic.size)
+                    FileInputStream(partFile).use { it.read(hdr) == expectedMagic.size && hdr.contentEquals(expectedMagic) }
+                }.getOrDefault(false)
+            } else true
+            if (metaMatches && sizeValid && magicValid) {
                 existingBytes = len
             } else {
                 clearResumablePart(partFile)
@@ -5256,16 +5827,21 @@ class SyncEngine(
             attempt++
             currentCoroutineContext().ensureActive()
             val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 20_000
-                readTimeout = 60_000
+                connectTimeout = 15_000
+                readTimeout = 45_000
                 instanceFollowRedirects = true
+                useCaches = false
+                setRequestProperty("Cache-Control", "no-cache")
+                setRequestProperty("Accept-Encoding", "identity")
                 setRequestProperty("User-Agent", "GrandSumoAndroid/1.0")
                 if (existingBytes > 0L) {
                     setRequestProperty("Range", "bytes=$existingBytes-")
                 }
             }
             val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
-                if (cause != null) runCatching { conn.disconnect() }
+                if (cause != null) {
+                    CoroutineScope(Dispatchers.IO).launch { runCatching { conn.disconnect() } }
+                }
             }
             try {
                 val code = conn.responseCode
@@ -5277,7 +5853,18 @@ class SyncEngine(
                     continue
                 }
                 if (code != 200 && code != 206) {
-                    error("HTTP $code: $urlStr")
+                    throw HttpStatusException(code, urlStr)
+                }
+
+                if (code == 206 && existingBytes > 0L) {
+                    val cr = conn.getHeaderField("Content-Range")?.trim().orEmpty()
+                    if (cr.isNotBlank() && !cr.startsWith("bytes $existingBytes-", ignoreCase = true)) {
+                        clearResumablePart(partFile)
+                        existingBytes = 0L
+                        metaFile.writeText(targetMeta)
+                        if (attempt == 1) continue
+                        error("Content-Range不一致: $cr")
+                    }
                 }
 
                 val isResuming = (code == 206 && existingBytes > 0L)
@@ -5297,14 +5884,30 @@ class SyncEngine(
                 var lastEmitTimeNs = System.nanoTime()
                 var lastEmitBytes = done
                 var smoothSpeed = 0.0
+                var checkedMagic = isResuming || expectedMagic == null
 
                 BufferedInputStream(conn.inputStream, 64 * 1024).use { input ->
                     BufferedOutputStream(FileOutputStream(partFile, isResuming), 64 * 1024).use { out ->
                         val buf = ByteArray(64 * 1024)
+                        val hdrBuf = if (!checkedMagic) ByteArray(expectedMagic!!.size) else null
+                        var hdrFilled = 0
                         while (true) {
                             currentCoroutineContext().ensureActive()
                             val n = input.read(buf)
                             if (n <= 0) break
+                            if (!checkedMagic && hdrBuf != null && expectedMagic != null) {
+                                val take = minOf(n, hdrBuf.size - hdrFilled)
+                                System.arraycopy(buf, 0, hdrBuf, hdrFilled, take)
+                                hdrFilled += take
+                                if (hdrFilled >= expectedMagic.size) {
+                                    checkedMagic = true
+                                    if (!hdrBuf.contentEquals(expectedMagic)) {
+                                        out.close()
+                                        clearResumablePart(partFile)
+                                        error("受信データ形式が不正です（プロキシまたは認証画面の応答）: $urlStr")
+                                    }
+                                }
+                            }
                             out.write(buf, 0, n)
                             streamMd?.update(buf, 0, n)
                             done += n
@@ -5324,7 +5927,14 @@ class SyncEngine(
                     }
                 }
 
-                if (expectedTotalBytes > 0L && done != expectedTotalBytes) {
+                // Detect real mid-stream truncation against HTTP Content-Length first.
+                // Only reject mismatch against manifest expectedTotalBytes when strictExpectedSize is true
+                // (or Content-Length was absent), so a stale CDN manifest during weekly rebuild can still
+                // reach the caller's authoritative manifest re-fetch & SHA-256 verification without wasting 80 MB x 6!
+                if (contentLen > 0L && done != totalBytes) {
+                    error("ダウンロードが途中で中断されました（${String.format(Locale.US, "%.1f", done / 1048576.0)} / ${String.format(Locale.US, "%.1f", totalBytes / 1048576.0)} MB）。続きから再試行できます。")
+                }
+                if ((strictExpectedSize || contentLen <= 0L) && expectedTotalBytes > 0L && done != expectedTotalBytes) {
                     error("ダウンロードが途中で中断されました（${String.format(Locale.US, "%.1f", done / 1048576.0)} / ${String.format(Locale.US, "%.1f", expectedTotalBytes / 1048576.0)} MB）。続きから再試行できます。")
                 }
 
@@ -5347,6 +5957,7 @@ class SyncEngine(
         urlStr: String,
         dest: File,
         verifyImage: Boolean = false,
+        verifyGzip: Boolean = false,
         readTimeoutMs: Int = 60_000,
         onBytes: (Long, Long) -> Unit
     ): String {
@@ -5358,15 +5969,19 @@ class SyncEngine(
             instanceFollowRedirects = true
             useCaches = false
             setRequestProperty("Cache-Control", "no-cache")
+            setRequestProperty("Accept-Encoding", "identity")
             setRequestProperty("User-Agent", MOBILE_BROWSER_UA)
         }
         val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
-            if (cause != null) runCatching { conn.disconnect() }
+            if (cause != null) {
+                CoroutineScope(Dispatchers.IO).launch { runCatching { conn.disconnect() } }
+            }
         }
         try {
             currentCoroutineContext().ensureActive()
-            if (conn.responseCode !in 200..299) {
-                error("HTTP ${conn.responseCode}: $urlStr")
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                throw HttpStatusException(code, urlStr)
             }
             val total = conn.contentLengthLong
             var done = 0L
@@ -5400,6 +6015,9 @@ class SyncEngine(
             }
             if (verifyImage && !hasValidImageSignature(headerBytes, headerLen)) {
                 error("画像形式が不正です: $urlStr")
+            }
+            if (verifyGzip && (headerLen < 2 || (headerBytes[0].toInt() and 0xFF) != 0x1F || (headerBytes[1].toInt() and 0xFF) != 0x8B)) {
+                error("GZIP形式が不正です: $urlStr")
             }
             // Atomic POSIX replace on Android; only fallback to copyTo if cross-filesystem rename fails
             if (!tmp.renameTo(dest)) {
