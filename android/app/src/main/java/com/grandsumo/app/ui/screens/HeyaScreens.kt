@@ -118,7 +118,7 @@ fun HeyaListScreen(
                     selected = sortMode,
                     columnsPerRow = 4,
                     useGoldActive = true,
-                    modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 7.dp, bottom = 5.dp),
+                    modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 7.dp, bottom = 6.dp),
                     onSelect = { sortMode = it }
                 )
 
@@ -155,7 +155,7 @@ fun HeyaListScreen(
                         title = "相撲部屋一覧",
                         itemCount = sortedList.size,
                         alwaysFull = true,
-                        headerItemCount = 1,
+                        headerItemCount = 0,
                         itemsPerRow = cols
                     )
                     Box(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
@@ -164,7 +164,6 @@ fun HeyaListScreen(
                             modifier = Modifier.fillMaxSize().captureViewport(heyaListCaptureTarget),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            item(key = "heya_top", contentType = "spacer") { Spacer(Modifier.height(2.dp)) }
                             if (hasLoaded && sortedList.isEmpty()) {
                                 item(key = "heya_empty", contentType = "empty") {
                                     Box(Modifier.fillMaxWidth().padding(36.dp), contentAlignment = Alignment.Center) {
@@ -335,14 +334,19 @@ fun HeyaDetailScreen(
                 }
             }
         )
+        val detailLayout = LocalSumoWindowLayout.current
+        val detailCols = detailLayout.listColumns
+        val staffRows = remember(staff, detailCols) { staff.chunked(detailCols) }
+        val rosterRows = remember(roster, detailCols) { roster.chunked(detailCols) }
         val heyaDetailCaptureTarget = rememberLazyCaptureTarget(
             listState = listState,
             title = heya?.name ?: "部屋詳細",
             itemCount = roster.size + staff.size,
-            alwaysFull = true
+            alwaysFull = true,
+            itemsPerRow = detailCols
         )
         Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-        Box(modifier = Modifier.widthIn(max = 900.dp).fillMaxSize()) {
+        Box(modifier = Modifier.widthIn(max = if (detailCols > 1) 1140.dp else 900.dp).fillMaxSize()) {
             LazyColumn(state = listState, modifier = Modifier.fillMaxSize().captureViewport(heyaDetailCaptureTarget)) {
                 if (hasLoaded && heya == null) {
                     item {
@@ -368,16 +372,20 @@ fun HeyaDetailScreen(
 
                 if (staff.isNotEmpty()) {
                     item { SectionBanner("部屋スタッフ", "${staff.size}名") }
-                    items(staff, key = { "st_${it.id}" }) { s ->
+                    items(staffRows, key = { row -> "st_${row.first().id}" }) { rowItems ->
+                        AdaptiveGridRow(
+                            rowItems = rowItems,
+                            columns = detailCols,
+                            horizontalSpacing = 8.dp,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 3.dp)
+                        ) { s, itemMod ->
                         val isOyakata = s.role == "shisho" || s.role == "toshiyori"
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 3.dp)
+                            modifier = itemMod
                                 .defaultMinSize(minHeight = 68.dp)
-                                .clip(RoundedCornerShape(11.dp))
+                                .clip(RoundedCornerShape(12.dp))
                                 .background(SumoColors.CardBg)
-                                .border(0.7.dp, SumoColors.TableBorder, RoundedCornerShape(11.dp))
+                                .border(0.8.dp, SumoColors.TableBorder, RoundedCornerShape(12.dp))
                                 .clickable { selectedStaff = s }
                                 .padding(horizontal = 10.dp, vertical = 8.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -462,22 +470,27 @@ fun HeyaDetailScreen(
                             }
                             ChevronGlyph(isLeft = false, color = SumoColors.MutedText, size = 11.dp)
                         }
+                        }
                     }
                 }
 
                 if (roster.isNotEmpty()) {
                     item { SectionBanner("所属現役力士", "${roster.size}名") }
-                    items(roster, key = { "rk_${it.nskId}" }) { r ->
+                    items(rosterRows, key = { row -> "rk_${row.first().nskId}" }) { rowItems ->
+                        AdaptiveGridRow(
+                            rowItems = rowItems,
+                            columns = detailCols,
+                            horizontalSpacing = 8.dp,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 3.dp)
+                        ) { r, itemMod ->
                         val cleanName = remember(r.shikona) { cleanShikonaDisplay(r.shikona).ifBlank { r.shikona } }
                         val showDivBadge = r.division.isNotBlank() && !r.rankName.contains(r.division)
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 3.dp)
+                            modifier = itemMod
                                 .defaultMinSize(minHeight = 68.dp)
-                                .clip(RoundedCornerShape(11.dp))
+                                .clip(RoundedCornerShape(12.dp))
                                 .background(SumoColors.CardBg)
-                                .border(0.7.dp, SumoColors.TableBorder, RoundedCornerShape(11.dp))
+                                .border(0.8.dp, SumoColors.TableBorder, RoundedCornerShape(12.dp))
                                 .let { m -> if (r.rikishiId != null) m.clickable { onOpenRikishi(r.rikishiId) } else m }
                                 .padding(horizontal = 10.dp, vertical = 8.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -521,12 +534,22 @@ fun HeyaDetailScreen(
                                             Text(r.division, style = SumoTightTextStyle, fontSize = 10.5.sp, lineHeight = 12.5.sp, fontWeight = FontWeight.SemiBold, color = SumoColors.Indigo, maxLines = 1, softWrap = false)
                                         }
                                     }
-                                    Text(r.rankName, style = SumoTightTextStyle, fontSize = 11.5.sp, lineHeight = 14.sp, color = SumoColors.MutedText, fontWeight = FontWeight.Medium)
+                                    Text(
+                                        r.rankName,
+                                        style = SumoTightTextStyle,
+                                        fontSize = 11.5.sp,
+                                        lineHeight = 14.sp,
+                                        color = SumoColors.MutedText,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                             }
                             if (r.rikishiId != null) {
                                 ChevronGlyph(isLeft = false, color = SumoColors.MutedText, size = 11.dp)
                             }
+                        }
                         }
                     }
                 }
@@ -569,10 +592,10 @@ fun HeyaDetailScreen(
                         )
                         Spacer(Modifier.height(6.dp))
                     }
-                    InfoKeyValueRow("かな", st.nameKana, outerHorizontalPadding = 0.dp, keyWidth = 76.dp)
-                    InfoKeyValueRow("階級・職務", st.titleGrade, outerHorizontalPadding = 0.dp, keyWidth = 76.dp)
-                    InfoKeyValueRow("本名", st.realName, outerHorizontalPadding = 0.dp, keyWidth = 76.dp)
-                    InfoKeyValueRow("生年月日", formatBirthDateJp(st.birthDateRaw, null), outerHorizontalPadding = 0.dp, keyWidth = 76.dp)
+                    InfoKeyValueRow("かな", st.nameKana, outerHorizontalPadding = 0.dp, keyWidth = 68.dp)
+                    InfoKeyValueRow("階級・職務", st.titleGrade, outerHorizontalPadding = 0.dp, keyWidth = 68.dp)
+                    InfoKeyValueRow("本名", st.realName, outerHorizontalPadding = 0.dp, keyWidth = 68.dp)
+                    InfoKeyValueRow("生年月日", formatBirthDateJp(st.birthDateRaw, null), outerHorizontalPadding = 0.dp, keyWidth = 68.dp)
                     val stBp = formatBirthplace(st.shusshin)
                     val stBpKey = extractBirthplaceFilterKey(stBp)
                     InfoKeyValueRow(
@@ -585,7 +608,7 @@ fun HeyaDetailScreen(
                             }
                         },
                         outerHorizontalPadding = 0.dp,
-                        keyWidth = 76.dp,
+                        keyWidth = 68.dp,
                         collapsibleMaxLines = 2
                     )
                     val cleanDebut = st.debutRaw?.trim()?.ifBlank { null }
@@ -614,7 +637,7 @@ fun HeyaDetailScreen(
                             }
                         },
                         outerHorizontalPadding = 0.dp,
-                        keyWidth = 76.dp
+                        keyWidth = 68.dp
                     )
                     InfoKeyValueRow(
                         "元四股名",
@@ -626,14 +649,14 @@ fun HeyaDetailScreen(
                             }
                         },
                         outerHorizontalPadding = 0.dp,
-                        keyWidth = 76.dp
+                        keyWidth = 68.dp
                     )
-                    InfoKeyValueRow("元最高位", st.formerHighestRank, outerHorizontalPadding = 0.dp, keyWidth = 76.dp)
+                    InfoKeyValueRow("元最高位", st.formerHighestRank, outerHorizontalPadding = 0.dp, keyWidth = 68.dp)
                     InfoKeyValueRow(
                         "生涯戦歴",
                         remember(st.careerRecordRaw) { formatRecordLineNoSplit(st.careerRecordRaw) },
                         outerHorizontalPadding = 0.dp,
-                        keyWidth = 76.dp
+                        keyWidth = 68.dp
                     )
                     val staffHistFormatted = remember(st.nameHistory) { formatArrowChainNoSplit(st.nameHistory) }
                     val staffHistCount = remember(st.nameHistory) {
@@ -643,7 +666,7 @@ fun HeyaDetailScreen(
                         "名跡履歴",
                         staffHistFormatted,
                         outerHorizontalPadding = 0.dp,
-                        keyWidth = 76.dp,
+                        keyWidth = 68.dp,
                         collapsibleMaxLines = 2,
                         expandCountLabel = if (staffHistCount >= 3) "全${staffHistCount}件" else null
                     )

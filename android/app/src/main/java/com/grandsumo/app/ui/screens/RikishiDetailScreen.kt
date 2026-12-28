@@ -133,7 +133,6 @@ private val BANZUKE_GUIDE_LABELS = listOf(
     "横綱", "大関", "関脇", "小結", "前頭",
     "十両", "幕下", "三段目", "序二段", "序ノ口"
 )
-private val WEIGHT_GUIDE_FRACS = floatArrayOf(0f, 0.5f, 1f)
 
 private data class ShikonaStageStats(
     val stageNumber: Int,
@@ -618,7 +617,8 @@ fun RikishiDetailScreen(
         SumoTopBar(
             title = fullProfileShikona ?: if (profileLoaded) "力士詳細" else "",
             subtitle = p?.shikonaKana?.let(::cleanShikonaDisplay)?.ifBlank { null },
-            onBack = onBack
+            onBack = onBack,
+            flatIndigo = true
         )
 
         if (profileLoaded && p == null) {
@@ -742,7 +742,7 @@ fun RikishiDetailScreen(
                         items = tabs.mapIndexed { idx, label -> idx to label },
                         selected = selectedTab,
                         columnsPerRow = 5,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                         onSelect = { selectedTab = it }
                     )
 
@@ -846,6 +846,69 @@ fun RikishiDetailScreen(
                         if (heroStats.isNotEmpty()) {
                             HeroStatsBar(stats = heroStats, maxColumns = 2)
                         }
+                        val sideQuickItems = remember(loadedProfile) {
+                            buildList<Pair<String, String>> {
+                                formatHeyaName(loadedProfile.heyaName, withSuffix = true)?.let { add("所属部屋" to it) }
+                                formatBirthplace(loadedProfile.shusshin)?.let { add("出身地" to it) }
+                                val hVal = loadedProfile.heightCm?.takeIf { it > 0 }
+                                val wVal = loadedProfile.weightKg?.takeIf { it > 0 }
+                                if (hVal != null || wVal != null) {
+                                    val bodyStr = listOfNotNull(
+                                        hVal?.let { String.format(Locale.US, "%.1fcm", it) },
+                                        wVal?.let { String.format(Locale.US, "%.1fkg", it) }
+                                    ).joinToString(" ／ ")
+                                    add("体格" to bodyStr)
+                                }
+                                loadedProfile.tokuiwaza?.trim()?.ifBlank { null }?.let { add("得意技" to it) }
+                                cleanPromoRawOrBasho(loadedProfile.debutRaw, loadedProfile.debutBasho)?.let { add("初土俵" to it) }
+                            }
+                        }
+                        if (sideQuickItems.isNotEmpty()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color.White.copy(alpha = 0.07f))
+                                    .border(0.7.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(10.dp))
+                                    .padding(horizontal = 11.dp, vertical = 9.dp),
+                                verticalArrangement = Arrangement.spacedBy(7.dp)
+                            ) {
+                                Text(
+                                    "プロフィール要約",
+                                    style = SumoTightTextStyle,
+                                    fontSize = 10.sp,
+                                    lineHeight = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = SumoColors.Gold.copy(alpha = 0.9f)
+                                )
+                                sideQuickItems.forEachIndexed { idx, (k, v) ->
+                                    if (idx > 0) {
+                                        HorizontalDivider(color = Color.White.copy(alpha = 0.10f), thickness = 0.5.dp)
+                                    }
+                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            k,
+                                            style = SumoTightTextStyle,
+                                            fontSize = 9.5.sp,
+                                            lineHeight = 11.sp,
+                                            color = Color.White.copy(alpha = 0.62f),
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                        Text(
+                                            v,
+                                            style = SumoTightTextStyle,
+                                            fontSize = 12.sp,
+                                            lineHeight = 15.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = Color.White,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                     Box(
                         modifier = Modifier
@@ -919,6 +982,39 @@ fun RikishiDetailScreen(
                                         compact = true,
                                         modifier = Modifier.weight(1f)
                                     )
+                                } else {
+                                    val fallbackFacts = remember(loadedProfile) {
+                                        listOfNotNull(
+                                            formatHeyaName(loadedProfile.heyaName, withSuffix = true),
+                                            formatBirthplace(loadedProfile.shusshin, compact = true),
+                                            cleanPromoRawOrBasho(loadedProfile.debutRaw, loadedProfile.debutBasho)?.let { "初土俵 $it" }
+                                        )
+                                    }
+                                    if (fallbackFacts.isNotEmpty()) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(9.dp))
+                                                .background(Color.White.copy(alpha = 0.08f))
+                                                .border(0.7.dp, Color.White.copy(alpha = 0.15f), RoundedCornerShape(9.dp))
+                                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically)
+                                        ) {
+                                            fallbackFacts.take(2).forEachIndexed { idx, line ->
+                                                Text(
+                                                    text = line,
+                                                    style = SumoTightTextStyle,
+                                                    fontSize = if (idx == 0) 12.sp else 11.sp,
+                                                    lineHeight = 14.sp,
+                                                    fontWeight = if (idx == 0) FontWeight.Bold else FontWeight.Medium,
+                                                    color = if (idx == 0) Color.White else Color.White.copy(alpha = 0.78f),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -955,7 +1051,8 @@ private fun HeroStatsBar(
     compact: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    val rows = stats.chunked(maxColumns.coerceAtLeast(1))
+    val effectiveCols = if (compact && stats.size == 3) 3 else maxColumns.coerceAtLeast(1)
+    val rows = stats.chunked(effectiveCols)
     val isSingleRowCompact = compact && rows.size == 1
     Column(
         modifier = modifier
@@ -1794,37 +1891,22 @@ private fun ProfileBasicTab(
                         val imgPath = if (hasTegata) tegataPath!! else sumodbPath!!
                         val caption = if (hasTegata) "手形" else "歴史写真"
                         val title = if (hasTegata) "${cleanName} 手形" else "${cleanName}（歴史写真）"
-                        Column(
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(SumoColors.CardBg)
-                                .border(0.5.dp, SumoColors.TableBorder, RoundedCornerShape(10.dp))
-                                .clickable { onOpenImage(imgPath, title) }
-                                .padding(12.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                .padding(horizontal = 12.dp),
+                            contentAlignment = Alignment.Center
                         ) {
-                            LocalSumoImage(
+                            ProfileGalleryImageCard(
                                 db = db,
                                 localPath = imgPath,
-                                contentDescription = caption,
+                                caption = caption,
                                 modifier = Modifier
-                                    .width(180.dp)
-                                    .height(200.dp)
-                                    .clip(RoundedCornerShape(8.dp)),
-                                contentScale = ContentScale.Fit,
-                                maxDecodePx = 640
-                            )
-                            Text(
-                                text = caption,
-                                style = SumoTightTextStyle,
-                                fontSize = 11.sp,
-                                lineHeight = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = SumoColors.MutedText
-                            )
+                                    .widthIn(max = 320.dp)
+                                    .fillMaxWidth()
+                            ) {
+                                onOpenImage(imgPath, title)
+                            }
                         }
                     }
                 }
@@ -2373,48 +2455,70 @@ private fun ProfileBanzukeTab(
                                         }
                                     }
                                 }
-                                Spacer(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(188.dp)
-                                        .drawWithCache {
-                                            val padX = 4.dp.toPx()
-                                            val padY = 8.dp.toPx()
-                                            val plotW = (size.width - padX * 2f).coerceAtLeast(1f)
-                                            val plotH = (size.height - padY * 2f).coerceAtLeast(1f)
-                                            val stepX = plotW / (chronoRows.size - 1).coerceAtLeast(1)
-                                            val path = Path()
-                                            var minY = Float.MAX_VALUE
-                                            var peakOffset = Offset.Zero
-                                            chronoRows.forEachIndexed { idx, row ->
-                                                val x = padX + idx * stepX
-                                                val y = padY + banzukeRowNormalizedY(row) * plotH
-                                                if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
-                                                if (y < minY) {
-                                                    minY = y
-                                                    peakOffset = Offset(x, y)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Spacer(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(188.dp)
+                                            .drawWithCache {
+                                                val padX = 4.dp.toPx()
+                                                val padY = 8.dp.toPx()
+                                                val plotW = (size.width - padX * 2f).coerceAtLeast(1f)
+                                                val plotH = (size.height - padY * 2f).coerceAtLeast(1f)
+                                                val stepX = plotW / (chronoRows.size - 1).coerceAtLeast(1)
+                                                val path = Path()
+                                                var minY = Float.MAX_VALUE
+                                                var peakOffset = Offset.Zero
+                                                chronoRows.forEachIndexed { idx, row ->
+                                                    val x = padX + idx * stepX
+                                                    val y = padY + banzukeRowNormalizedY(row) * plotH
+                                                    if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                                                    if (y < minY) {
+                                                        minY = y
+                                                        peakOffset = Offset(x, y)
+                                                    }
+                                                }
+                                                val lineStroke = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                                                val thinW = 0.7.dp.toPx()
+                                                val midW = 1.1.dp.toPx()
+                                                val dotR = 3.5.dp.toPx()
+                                                val goldGuide = SumoColors.Gold.copy(alpha = 0.45f)
+                                                onDrawBehind {
+                                                    for (i in BANZUKE_GUIDE_FRACS.indices) {
+                                                        val gy = padY + BANZUKE_GUIDE_FRACS[i] * plotH
+                                                        drawLine(
+                                                            color = if (i == 0) goldGuide else SumoColors.TableBorder,
+                                                            start = Offset(0f, gy),
+                                                            end = Offset(size.width, gy),
+                                                            strokeWidth = if (i == 4 || i == 5) midW else thinW
+                                                        )
+                                                    }
+                                                    drawPath(path = path, color = SumoColors.Indigo, style = lineStroke)
+                                                    drawCircle(color = SumoColors.Gold, radius = dotR, center = peakOffset)
                                                 }
                                             }
-                                            val lineStroke = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                                            val thinW = 0.7.dp.toPx()
-                                            val midW = 1.1.dp.toPx()
-                                            val dotR = 3.5.dp.toPx()
-                                            val goldGuide = SumoColors.Gold.copy(alpha = 0.45f)
-                                            onDrawBehind {
-                                                for (i in BANZUKE_GUIDE_FRACS.indices) {
-                                                    val gy = padY + BANZUKE_GUIDE_FRACS[i] * plotH
-                                                    drawLine(
-                                                        color = if (i == 0) goldGuide else SumoColors.TableBorder,
-                                                        start = Offset(0f, gy),
-                                                        end = Offset(size.width, gy),
-                                                        strokeWidth = if (i == 4 || i == 5) midW else thinW
-                                                    )
-                                                }
-                                                drawPath(path = path, color = SumoColors.Indigo, style = lineStroke)
-                                                drawCircle(color = SumoColors.Gold, radius = dotR, center = peakOffset)
-                                            }
-                                        }
-                                )
+                                    )
+                                    Spacer(Modifier.height(4.dp))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            formatBashoIdJp(chronoRows.first().bashoId),
+                                            style = SumoTightTextStyle,
+                                            fontSize = 10.sp,
+                                            lineHeight = 12.sp,
+                                            color = SumoColors.MutedText
+                                        )
+                                        Text(
+                                            formatBashoIdJp(chronoRows.last().bashoId),
+                                            style = SumoTightTextStyle,
+                                            fontSize = 10.sp,
+                                            lineHeight = 12.sp,
+                                            color = SumoColors.MutedText
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -2496,6 +2600,8 @@ private fun ProfileBanzukeTab(
                         verticalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         val awardCount = remember(r.awardMarks) { r.awardMarks?.count { !it.isWhitespace() } ?: 0 }
+                        val rowFontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
+                        val stackAwardUnderRank = awardCount >= 2 || (awardCount == 1 && rowFontScale > 1.12f)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -2503,14 +2609,14 @@ private fun ProfileBanzukeTab(
                         ) {
                             Column(
                                 modifier = Modifier
-                                    .widthIn(min = 74.dp)
+                                    .widthIn(min = 68.dp)
                                     .clickable { onOpenBanzuke(r.bashoId) },
                                 verticalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
                                 Text(
                                     formatBashoIdJp(r.bashoId),
                                     style = SumoTightTextStyle,
-                                    fontSize = 11.5.sp,
+                                    fontSize = if (rowFontScale > 1.15f) 10.5.sp else 11.5.sp,
                                     lineHeight = 14.sp,
                                     color = SumoColors.Link,
                                     fontWeight = FontWeight.Bold,
@@ -2550,18 +2656,18 @@ private fun ProfileBanzukeTab(
                                 Text(
                                     text = r.fullRankName,
                                     style = SumoTightTextStyle,
-                                    fontSize = 13.sp,
+                                    fontSize = if (rowFontScale > 1.15f) 12.sp else 13.sp,
                                     lineHeight = 16.sp,
                                     fontWeight = if (r.isNewHighestRank) FontWeight.ExtraBold else FontWeight.SemiBold,
                                     color = if (r.isNewHighestRank) SumoColors.Crimson else SumoColors.Heading,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                if (awardCount >= 2) {
+                                if (stackAwardUnderRank) {
                                     AwardMarksRow(awardMarks = r.awardMarks, compact = true)
                                 }
                             }
-                            if (awardCount == 1) {
+                            if (awardCount == 1 && !stackAwardUnderRank) {
                                 AwardMarksRow(awardMarks = r.awardMarks, compact = true)
                             }
                             val cleanRec = remember(r.recordRaw) { cleanRecordRaw(r.recordRaw) }
@@ -2787,7 +2893,7 @@ private fun ProfileMeasurementsTab(
                                                 val lineStroke = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
                                                 val dotR = 3.8.dp.toPx()
                                                 onDrawBehind {
-                                                    for (frac in WEIGHT_GUIDE_FRACS) {
+                                                    for ((frac, _) in weightTickPairs) {
                                                         val gy = padY + frac * plotH
                                                         drawLine(SumoColors.TableBorder, Offset(0f, gy), Offset(size.width, gy), gridW)
                                                     }
@@ -3117,7 +3223,7 @@ private fun ProfileH2HTab(
                         // Visual win-ratio comparison bar
                         Box(
                             modifier = Modifier
-                                .width(56.dp)
+                                .width(if (otherBouts > 0 || item.wins >= 10 || item.losses >= 10) 64.dp else 56.dp)
                                 .height(4.dp)
                                 .clip(RoundedCornerShape(2.dp))
                                 .background(SumoColors.Indigo.copy(alpha = 0.25f))
@@ -3297,7 +3403,7 @@ private fun ProfileActionChipRow(
     chips: List<ProfileActionChip>,
     columns: Int = 1
 ) {
-    val safeCols = columns.coerceAtLeast(1)
+    val safeCols = minOf(columns, chips.size).coerceAtLeast(1)
     val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
     val chipFontSp = if (fontScale > 1.15f) {
         (11.5f * (1.12f / fontScale).coerceIn(0.82f, 0.94f)).sp
@@ -3320,7 +3426,7 @@ private fun ProfileActionChipRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        val scaledLabelWidth = (96f * fontScale.coerceIn(1f, 1.24f)).dp
+        val scaledLabelWidth = (86f * fontScale.coerceIn(1f, 1.15f)).dp
         Text(
             text = label,
             style = SumoTightTextStyle,

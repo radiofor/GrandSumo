@@ -149,7 +149,7 @@ fun HomeScreen(
     BindTabReselectScrollToTop(leftPaneScrollState)
     BindTabReselectScrollToTop(rightPaneScrollState)
     val homeCaptureTarget = rememberScrollCaptureTarget(captureScrollState, "ホーム")
-    val useTwoPaneDashboard = layout.contentWidthDp >= 740.dp
+    val useTwoPaneDashboard = layout.contentWidthDp >= 740.dp && layout.widthDp > layout.heightDp
     val hPad = layout.horizontalPadding
 
     // Reusable Latest Basho Live Digest Card (opaque root + key-only AnimatedContent -> zero washout & zero same-basho flash)
@@ -200,7 +200,7 @@ fun HomeScreen(
                 ) {
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
+                            .clip(RoundedCornerShape(6.dp))
                             .background(SumoColors.Gold)
                             .padding(horizontal = 7.dp, vertical = 3.dp),
                         contentAlignment = Alignment.Center
@@ -264,7 +264,7 @@ fun HomeScreen(
                             lineHeight = 13.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.widthIn(max = if (layout.contentWidthDp < 380.dp) 76.dp else 140.dp)
+                            modifier = Modifier.widthIn(max = if (layout.contentWidthDp < 380.dp) 64.dp else 140.dp)
                         )
                     }
                     Row(
@@ -364,13 +364,14 @@ fun HomeScreen(
                                         )
                                     }
                                 }
-                                Box(
+                                Row(
                                     modifier = Modifier
                                         .heightIn(min = 24.dp)
-                                        .clip(RoundedCornerShape(8.dp))
+                                        .clip(RoundedCornerShape(7.dp))
                                         .background(SumoColors.Gold)
-                                        .padding(horizontal = 9.dp, vertical = 4.dp),
-                                    contentAlignment = Alignment.Center
+                                        .padding(start = 8.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
                                 ) {
                                     Text(
                                         cleanChampRec,
@@ -382,6 +383,9 @@ fun HomeScreen(
                                         maxLines = 1,
                                         softWrap = false
                                     )
+                                    if (ch.rikishiId != null) {
+                                        ChevronGlyph(isLeft = false, color = SumoColors.Indigo.copy(alpha = 0.78f), size = 8.dp)
+                                    }
                                 }
                             }
                         }
@@ -518,12 +522,13 @@ fun HomeScreen(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
         val sanyaku = d?.sanyakuList
+        val sanyakuFontScale = LocalDensity.current.fontScale.coerceIn(1f, 1.16f)
         if (d == null) {
             HomeSectionTitle("今場所の三役")
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(if (layout.isTabletOrWide) 134.dp else 128.dp)
+                    .height(((if (layout.isTabletOrWide) 134f else 128f) * sanyakuFontScale).dp)
             )
         } else if (!sanyaku.isNullOrEmpty()) {
             val bashoId = d.basho.bashoId
@@ -675,7 +680,7 @@ fun HomeScreen(
             } else {
                 val sanyakuScroll = rememberScrollState()
                 val sanyakuScope = rememberCoroutineScope()
-                val cardWidthDp = if (layout.isTabletOrWide) 94.dp else 86.dp
+                val cardWidthDp = ((if (layout.isTabletOrWide) 94f else 86f) * sanyakuFontScale).dp
                 val scrollStepPx = with(LocalDensity.current) { ((cardWidthDp + 8.dp) * 2).roundToPx() }
                 val canScrollLeft by remember(sanyakuScroll) {
                     derivedStateOf { sanyakuScroll.value > 4 }
@@ -802,49 +807,31 @@ fun HomeScreen(
         }
     }
 
-    // Reusable 6-card Archive Grid (2x3 on phone & two-pane landscape; 3x2 on portrait tablet)
-    // Cap total grid height (rather than forcing each row to 94dp) so tablets stay crisp without giant
-    // empty boxes AND portrait phones never crush Row 3 when available height is tighter than 298dp.
-    val archiveGrid: @Composable (Boolean, Boolean) -> Unit = { fillVertically, threeColumns ->
-        val maxGridHeight = if (threeColumns) 196.dp else 298.dp
-        val cardFill = if (fillVertically) Modifier.fillMaxHeight() else Modifier.heightIn(min = 66.dp)
+    // Reusable 6-card Archive Grid (2x3 bento layout filling the remaining viewport cleanly
+    // with zero dead bottom gap on phones, portrait tablets, and landscape two-pane dashboards)
+    val archiveGrid: @Composable (Boolean) -> Unit = { fillVertically ->
+        val cardFill = if (fillVertically) Modifier.fillMaxHeight() else Modifier.heightIn(min = 72.dp)
+        val gridGap = if (layout.isTabletOrWide) 10.dp else 9.dp
         Column(
-            modifier = if (fillVertically) {
-                Modifier.fillMaxWidth().heightIn(max = maxGridHeight).fillMaxHeight()
-            } else {
-                Modifier.fillMaxWidth()
-            },
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            modifier = if (fillVertically) Modifier.fillMaxSize() else Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(gridGap)
         ) {
             val rowModifier = if (fillVertically) {
                 Modifier.weight(1f).fillMaxWidth()
             } else {
-                Modifier.fillMaxWidth().heightIn(min = 66.dp)
+                Modifier.fillMaxWidth().heightIn(min = 72.dp)
             }
-            if (threeColumns) {
-                Row(modifier = rowModifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ModernMenuCard({ c, m -> YushoCupIconGlyph(c, m) }, "歴代優勝", "1757年〜・全6段", SumoColors.Gold, Modifier.weight(1f).then(cardFill)) { onOpenYushoSansho(0) }
-                    ModernMenuCard({ c, m -> SanshoRibbonIconGlyph(c, m) }, "歴代三賞", "殊勲・敢闘・技能", Color(0xFF8B5E3C), Modifier.weight(1f).then(cardFill)) { onOpenYushoSansho(1) }
-                    ModernMenuCard({ c, m -> RekidaiRikishiIconGlyph(c, m) }, "歴代力士", "横綱大関・10段位", SumoColors.IndigoMid, Modifier.weight(1f).then(cardFill), onOpenRekidai)
-                }
-                Row(modifier = rowModifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ModernMenuCard({ c, m -> HeyaDojoIconGlyph(c, m) }, "相撲部屋", "部屋一覧・協会員", Color(0xFF2B6CB0), Modifier.weight(1f).then(cardFill), onOpenHeyaList)
-                    ModernMenuCard({ c, m -> KimariteGunbaiIconGlyph(c, m) }, "決まり手", "公式図鑑・解説", Color(0xFF6B46C1), Modifier.weight(1f).then(cardFill), onOpenKimariteList)
-                    ModernMenuCard({ c, m -> ArchiveDbIconGlyph(c, m) }, "収録データ", "件数・更新履歴", SumoColors.RefreshGreen, Modifier.weight(1f).then(cardFill), onOpenDataSync)
-                }
-            } else {
-                Row(modifier = rowModifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ModernMenuCard({ c, m -> YushoCupIconGlyph(c, m) }, "歴代優勝", "1757年〜・全6段", SumoColors.Gold, Modifier.weight(1f).then(cardFill)) { onOpenYushoSansho(0) }
-                    ModernMenuCard({ c, m -> SanshoRibbonIconGlyph(c, m) }, "歴代三賞", "殊勲・敢闘・技能", Color(0xFF8B5E3C), Modifier.weight(1f).then(cardFill)) { onOpenYushoSansho(1) }
-                }
-                Row(modifier = rowModifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ModernMenuCard({ c, m -> RekidaiRikishiIconGlyph(c, m) }, "歴代力士", "横綱大関・10段位", SumoColors.IndigoMid, Modifier.weight(1f).then(cardFill), onOpenRekidai)
-                    ModernMenuCard({ c, m -> HeyaDojoIconGlyph(c, m) }, "相撲部屋", "部屋一覧・協会員", Color(0xFF2B6CB0), Modifier.weight(1f).then(cardFill), onOpenHeyaList)
-                }
-                Row(modifier = rowModifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ModernMenuCard({ c, m -> KimariteGunbaiIconGlyph(c, m) }, "決まり手", "公式図鑑・解説", Color(0xFF6B46C1), Modifier.weight(1f).then(cardFill), onOpenKimariteList)
-                    ModernMenuCard({ c, m -> ArchiveDbIconGlyph(c, m) }, "収録データ", "件数・更新履歴", SumoColors.RefreshGreen, Modifier.weight(1f).then(cardFill), onOpenDataSync)
-                }
+            Row(modifier = rowModifier, horizontalArrangement = Arrangement.spacedBy(gridGap)) {
+                ModernMenuCard({ c, m -> YushoCupIconGlyph(c, m) }, "歴代優勝", "1757年〜・全6段", SumoColors.Gold, Modifier.weight(1f).then(cardFill)) { onOpenYushoSansho(0) }
+                ModernMenuCard({ c, m -> SanshoRibbonIconGlyph(c, m) }, "歴代三賞", "殊勲・敢闘・技能", Color(0xFF8B5E3C), Modifier.weight(1f).then(cardFill)) { onOpenYushoSansho(1) }
+            }
+            Row(modifier = rowModifier, horizontalArrangement = Arrangement.spacedBy(gridGap)) {
+                ModernMenuCard({ c, m -> RekidaiRikishiIconGlyph(c, m) }, "歴代力士", "横綱大関・10段位", SumoColors.IndigoMid, Modifier.weight(1f).then(cardFill), onOpenRekidai)
+                ModernMenuCard({ c, m -> HeyaDojoIconGlyph(c, m) }, "相撲部屋", "部屋一覧・協会員", Color(0xFF2B6CB0), Modifier.weight(1f).then(cardFill), onOpenHeyaList)
+            }
+            Row(modifier = rowModifier, horizontalArrangement = Arrangement.spacedBy(gridGap)) {
+                ModernMenuCard({ c, m -> KimariteGunbaiIconGlyph(c, m) }, "決まり手", "公式図鑑・解説", Color(0xFF6B46C1), Modifier.weight(1f).then(cardFill), onOpenKimariteList)
+                ModernMenuCard({ c, m -> ArchiveDbIconGlyph(c, m) }, "収録データ", "件数・更新履歴", SumoColors.RefreshGreen, Modifier.weight(1f).then(cardFill), onOpenDataSync)
             }
         }
     }
@@ -948,7 +935,7 @@ fun HomeScreen(
                     ) {
                         HomeSectionTitle("図鑑・アーカイブ")
                         Box(modifier = if (tightHeight) Modifier.fillMaxWidth() else Modifier.weight(1f).fillMaxWidth()) {
-                            archiveGrid(!tightHeight, false)
+                            archiveGrid(!tightHeight)
                         }
                     }
                 }
@@ -961,13 +948,8 @@ fun HomeScreen(
                     .fillMaxWidth(),
                 contentAlignment = Alignment.TopCenter
             ) {
-                val useThreeColPortrait = layout.contentWidthDp >= 600.dp
                 val portraitFontScale = LocalDensity.current.fontScale
-                val minPortraitBodyH = when {
-                    useThreeColPortrait -> if (portraitFontScale > 1.15f) 410.dp else 375.dp
-                    portraitFontScale > 1.15f -> 485.dp
-                    else -> 440.dp
-                }
+                val minPortraitBodyH = if (portraitFontScale > 1.15f) 485.dp else 420.dp
                 val needsScroll = maxHeight < minPortraitBodyH || isCapturing
                 Column(
                     modifier = Modifier
@@ -976,12 +958,12 @@ fun HomeScreen(
                         .captureViewport(homeCaptureTarget)
                         .let { if (needsScroll) it.verticalScroll(captureScrollState) else it }
                         .padding(horizontal = hPad, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(if (useThreeColPortrait) 12.dp else 8.dp)
+                    verticalArrangement = Arrangement.spacedBy(if (layout.isTabletOrWide) 12.dp else 10.dp)
                 ) {
                     sanyakuSection()
                     HomeSectionTitle("図鑑・アーカイブ")
                     Box(modifier = if (needsScroll) Modifier.fillMaxWidth() else Modifier.weight(1f).fillMaxWidth()) {
-                        archiveGrid(!needsScroll, useThreeColPortrait)
+                        archiveGrid(!needsScroll)
                     }
                     if (isCapturing) {
                         Spacer(Modifier.height(6.dp))
@@ -1055,7 +1037,7 @@ private fun HomeSyncControls(
                     .ifBlank { "確認中" }
                 Row(
                     modifier = Modifier
-                        .height(28.dp)
+                        .heightIn(min = 28.dp)
                         .clip(HOME_PILL_SHAPE_18)
                         .background(Color.White.copy(alpha = 0.14f))
                         .drawBehind {
@@ -1067,7 +1049,7 @@ private fun HomeSyncControls(
                             }
                         }
                         .border(0.8.dp, Color.White.copy(alpha = 0.28f), HOME_PILL_SHAPE_18)
-                        .padding(horizontal = 10.dp),
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
@@ -1130,7 +1112,7 @@ private fun HomeSyncControls(
                     }
                     Row(
                         modifier = Modifier
-                            .height(28.dp)
+                            .heightIn(min = 28.dp)
                             .clip(HOME_PILL_SHAPE_18)
                             .background(bgColor)
                             .border(0.8.dp, borderColor, HOME_PILL_SHAPE_18)
@@ -1144,7 +1126,7 @@ private fun HomeSyncControls(
                                     isWarnOrErr -> app.startUnifiedRefresh()
                                 }
                             }
-                            .padding(horizontal = 10.dp),
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
@@ -1185,11 +1167,12 @@ private fun HomeSyncControls(
             }
 
             HomeSyncBarMode.IDLE -> {
+                val hideTightSyncLabel = compactTime && LocalDensity.current.fontScale > 1.15f
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
-                    if (!lastSyncLabel.isNullOrBlank()) {
+                    if (!hideTightSyncLabel && !lastSyncLabel.isNullOrBlank()) {
                         Text(
                             text = lastSyncLabel,
                             style = SumoTightTextStyle,
@@ -1205,12 +1188,12 @@ private fun HomeSyncControls(
                     }
                     Row(
                         modifier = Modifier
-                            .height(28.dp)
+                            .heightIn(min = 28.dp)
                             .clip(HOME_PILL_SHAPE_18)
                             .background(SumoColors.RefreshGreen)
                             .border(0.8.dp, Color.White.copy(alpha = 0.25f), HOME_PILL_SHAPE_18)
                             .clickable { app.startUnifiedRefresh() }
-                            .padding(horizontal = 11.dp),
+                            .padding(horizontal = 11.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
@@ -1286,32 +1269,34 @@ private fun ModernMenuCard(
     modifier: Modifier,
     onClick: () -> Unit
 ) {
-    val compact = LocalSumoWindowLayout.current.contentWidthDp < 380.dp
+    val layout = LocalSumoWindowLayout.current
+    val compact = layout.contentWidthDp < 380.dp
+    val wide = layout.isTabletOrWide
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(14.dp))
             .background(SumoColors.CardBg)
-            .border(1.dp, SumoColors.TableBorder, RoundedCornerShape(14.dp))
+            .border(0.9.dp, SumoColors.TableBorder, RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = if (compact) 10.dp else 12.dp, vertical = 8.dp),
+            .padding(horizontal = if (compact) 10.dp else 13.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 10.dp)
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 11.dp)
     ) {
         Box(
             modifier = Modifier
-                .size(if (compact) 36.dp else 40.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(accent.copy(alpha = 0.14f)),
+                .size(if (compact) 38.dp else if (wide) 46.dp else 42.dp)
+                .clip(RoundedCornerShape(11.dp))
+                .background(accent.copy(alpha = 0.13f)),
             contentAlignment = Alignment.Center
         ) {
-            icon(accent, Modifier.size(if (compact) 20.dp else 22.dp))
+            icon(accent, Modifier.size(if (compact) 20.dp else if (wide) 24.dp else 22.dp))
         }
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.5.dp)) {
             Text(
                 title,
                 style = SumoTightTextStyle,
-                fontSize = if (compact) 14.sp else 14.5.sp,
-                lineHeight = 17.sp,
+                fontSize = if (compact) 14.sp else if (wide) 15.5.sp else 15.sp,
+                lineHeight = if (wide) 19.sp else 18.sp,
                 fontWeight = FontWeight.Bold,
                 color = SumoColors.Heading,
                 maxLines = 1,
@@ -1321,11 +1306,14 @@ private fun ModernMenuCard(
                 subtitle,
                 style = SumoTightTextStyle,
                 fontSize = if (compact) 10.5.sp else 11.sp,
-                lineHeight = 13.sp,
+                lineHeight = 13.5.sp,
                 color = SumoColors.MutedText,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
+        }
+        if (!compact) {
+            ChevronGlyph(isLeft = false, color = SumoColors.MutedText.copy(alpha = 0.45f), size = 9.dp)
         }
     }
 }

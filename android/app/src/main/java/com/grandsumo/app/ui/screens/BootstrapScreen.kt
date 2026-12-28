@@ -167,7 +167,7 @@ fun LaunchSplashScreen(
                         )
                         drawCircle(
                             color = SumoColors.Crimson,
-                            radius = size.minDimension * 0.25f,
+                            radius = size.minDimension * 0.33f,
                             center = Offset(size.width / 2f, size.height / 2f)
                         )
                     }
@@ -209,19 +209,54 @@ fun LaunchSplashScreen(
                     .padding(horizontal = 16.dp, vertical = 18.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // 4-Step indicator row: DB取得 -> DB展開 -> 画像取得 -> 画像展開
+                // 4-Step indicator: 4 equal columns so every circle centers directly above its label at any width
+                val stepLabels = listOf("DB取得", "DB展開", "画像取得", "画像展開")
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.Top
                 ) {
-                    StepBadge(index = 1, label = "DB取得", state = stepState(0, activeStepIndex))
-                    StepConnector(completed = activeStepIndex > 0, modifier = Modifier.weight(1f))
-                    StepBadge(index = 2, label = "DB展開", state = stepState(1, activeStepIndex))
-                    StepConnector(completed = activeStepIndex > 1, modifier = Modifier.weight(1f))
-                    StepBadge(index = 3, label = "画像取得", state = stepState(2, activeStepIndex))
-                    StepConnector(completed = activeStepIndex > 2, modifier = Modifier.weight(1f))
-                    StepBadge(index = 4, label = "画像展開", state = stepState(3, activeStepIndex))
+                    stepLabels.forEachIndexed { idx, label ->
+                        val st = stepState(idx, activeStepIndex)
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                StepHalfConnector(
+                                    visible = idx > 0,
+                                    completed = activeStepIndex > idx - 1,
+                                    isLeft = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                StepCircle(index = idx + 1, state = st)
+                                StepHalfConnector(
+                                    visible = idx < stepLabels.lastIndex,
+                                    completed = activeStepIndex > idx,
+                                    isLeft = false,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            Text(
+                                text = label,
+                                style = SumoTightTextStyle,
+                                color = when (st) {
+                                    StepState.Done -> SumoColors.Gold
+                                    StepState.Active -> Color.White
+                                    StepState.Pending -> Color.White.copy(alpha = 0.50f)
+                                },
+                                fontSize = 10.5.sp,
+                                lineHeight = 12.sp,
+                                fontWeight = if (st == StepState.Active) FontWeight.Bold else FontWeight.Medium,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
                 }
 
                 // Current status title + percentage
@@ -412,7 +447,7 @@ fun LaunchSplashScreen(
 
             // Reassuring footer note (no hardcoded stale file sizes)
             Text(
-                text = "初回のみデータベースと力士・決まり手画像を取得します。\n完了後は全データをオフライン閲覧できます（途中再開対応）。",
+                text = "初回のみデータベースと力士・決まり手画像を取得します。完了後は全データをオフライン閲覧できます（途中再開対応）。",
                 color = Color.White.copy(alpha = 0.56f),
                 fontSize = 11.sp,
                 lineHeight = 17.sp,
@@ -431,67 +466,58 @@ private fun stepState(stepIndex: Int, activeStepIndex: Int): StepState = when {
 }
 
 @Composable
-private fun StepBadge(index: Int, label: String, state: StepState) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+private fun StepCircle(index: Int, state: StepState) {
+    val circleBg = when (state) {
+        StepState.Done -> SumoColors.Gold
+        StepState.Active -> SumoColors.Gold.copy(alpha = 0.22f)
+        StepState.Pending -> Color.White.copy(alpha = 0.08f)
+    }
+    val circleBorder = when (state) {
+        StepState.Done, StepState.Active -> SumoColors.Gold
+        StepState.Pending -> Color.White.copy(alpha = 0.24f)
+    }
+    Box(
+        modifier = Modifier
+            .size(22.dp)
+            .clip(CircleShape)
+            .background(circleBg)
+            .border(1.dp, circleBorder, CircleShape),
+        contentAlignment = Alignment.Center
     ) {
-        val circleBg = when (state) {
-            StepState.Done -> SumoColors.Gold
-            StepState.Active -> SumoColors.Gold.copy(alpha = 0.22f)
-            StepState.Pending -> Color.White.copy(alpha = 0.08f)
+        if (state == StepState.Done) {
+            CheckIconGlyph(color = SumoColors.Indigo, size = 12.dp)
+        } else {
+            Text(
+                text = index.toString(),
+                style = SumoTightTextStyle,
+                color = if (state == StepState.Active) SumoColors.Gold else Color.White.copy(alpha = 0.55f),
+                fontSize = 11.sp,
+                lineHeight = 11.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                softWrap = false
+            )
         }
-        val circleBorder = when (state) {
-            StepState.Done, StepState.Active -> SumoColors.Gold
-            StepState.Pending -> Color.White.copy(alpha = 0.24f)
-        }
-        Box(
-            modifier = Modifier
-                .size(22.dp)
-                .clip(CircleShape)
-                .background(circleBg)
-                .border(1.dp, circleBorder, CircleShape),
-            contentAlignment = Alignment.Center
-        ) {
-            if (state == StepState.Done) {
-                CheckIconGlyph(color = SumoColors.Indigo, size = 12.dp)
-            } else {
-                Text(
-                    text = index.toString(),
-                    style = SumoTightTextStyle,
-                    color = if (state == StepState.Active) SumoColors.Gold else Color.White.copy(alpha = 0.55f),
-                    fontSize = 11.sp,
-                    lineHeight = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    softWrap = false
-                )
-            }
-        }
-        Text(
-            text = label,
-            style = SumoTightTextStyle,
-            color = when (state) {
-                StepState.Done -> SumoColors.Gold
-                StepState.Active -> Color.White
-                StepState.Pending -> Color.White.copy(alpha = 0.50f)
-            },
-            fontSize = 10.5.sp,
-            lineHeight = 12.sp,
-            fontWeight = if (state == StepState.Active) FontWeight.Bold else FontWeight.Medium,
-            maxLines = 1,
-            softWrap = false
-        )
     }
 }
 
 @Composable
-private fun StepConnector(completed: Boolean, modifier: Modifier = Modifier) {
+private fun StepHalfConnector(
+    visible: Boolean,
+    completed: Boolean,
+    isLeft: Boolean,
+    modifier: Modifier = Modifier
+) {
     Box(
         modifier = modifier
-            .padding(start = 4.dp, end = 4.dp, top = 10.25.dp)
+            .padding(start = if (isLeft) 0.dp else 4.dp, end = if (isLeft) 4.dp else 0.dp)
             .height(1.5.dp)
-            .clip(PILL_SHAPE)
-            .background(if (completed) SumoColors.Gold else Color.White.copy(alpha = 0.16f))
+            .background(
+                when {
+                    !visible -> Color.Transparent
+                    completed -> SumoColors.Gold
+                    else -> Color.White.copy(alpha = 0.16f)
+                }
+            )
     )
 }

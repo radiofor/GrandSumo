@@ -17,10 +17,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -39,7 +37,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -72,7 +69,6 @@ import com.grandsumo.app.ui.components.AwardMarksRow
 import com.grandsumo.app.ui.components.BindTabReselectScrollToTop
 import com.grandsumo.app.ui.components.CheckIconGlyph
 import com.grandsumo.app.ui.components.ChevronGlyph
-import com.grandsumo.app.ui.components.CloseIconGlyph
 import com.grandsumo.app.ui.components.DropdownArrowGlyph
 import com.grandsumo.app.ui.components.HorizontalArrowGlyph
 import com.grandsumo.app.ui.components.LocalSumoNavigator
@@ -92,6 +88,7 @@ import com.grandsumo.app.ui.components.formatBirthDateJp
 import com.grandsumo.app.ui.components.formatBirthplace
 import com.grandsumo.app.ui.components.formatHeyaName
 import com.grandsumo.app.ui.components.normalizeCompactRankName
+import com.grandsumo.app.ui.theme.AdaptiveGridRow
 import com.grandsumo.app.ui.theme.HoshiStrip
 import com.grandsumo.app.ui.theme.LocalDataRevision
 import com.grandsumo.app.ui.theme.LocalImageReloadTick
@@ -271,33 +268,39 @@ fun BanzukeScreen(
                 modifier = Modifier
                     .widthIn(max = 980.dp)
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val canPrev = curIdx >= 0 && curIdx + 1 < allBashos.size
                 val prevColor = if (canPrev) SumoColors.Indigo else SumoColors.MutedText.copy(alpha = 0.4f)
-                TextButton(
-                    enabled = canPrev,
-                    onClick = { allBashos.getOrNull(curIdx + 1)?.let { selectedBashoId = it.bashoId } }
+                Row(
+                    modifier = Modifier
+                        .heightIn(min = 34.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(enabled = canPrev) {
+                            allBashos.getOrNull(curIdx + 1)?.let { selectedBashoId = it.bashoId }
+                        }
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                        ChevronGlyph(isLeft = true, color = prevColor, size = 11.dp)
-                        Text(
-                            "先場所",
-                            style = SumoTightTextStyle,
-                            fontSize = 12.sp,
-                            lineHeight = 14.sp,
-                            color = prevColor,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
+                    ChevronGlyph(isLeft = true, color = prevColor, size = 11.dp)
+                    Text(
+                        "先場所",
+                        style = SumoTightTextStyle,
+                        fontSize = 12.sp,
+                        lineHeight = 14.sp,
+                        color = prevColor,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
                 Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
                     Row(
                         modifier = Modifier
+                            .heightIn(min = 32.dp)
                             .clip(RoundedCornerShape(16.dp))
                             .background(SumoColors.IndigoSoft)
                             .clickable { showPicker = true }
@@ -322,23 +325,28 @@ fun BanzukeScreen(
                 }
                 val canNext = curIdx > 0
                 val nextColor = if (canNext) SumoColors.Indigo else SumoColors.MutedText.copy(alpha = 0.4f)
-                TextButton(
-                    enabled = canNext,
-                    onClick = { allBashos.getOrNull(curIdx - 1)?.let { selectedBashoId = it.bashoId } }
+                Row(
+                    modifier = Modifier
+                        .heightIn(min = 34.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(enabled = canNext) {
+                            allBashos.getOrNull(curIdx - 1)?.let { selectedBashoId = it.bashoId }
+                        }
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text(
-                            "翌場所",
-                            style = SumoTightTextStyle,
-                            fontSize = 12.sp,
-                            lineHeight = 14.sp,
-                            color = nextColor,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                        ChevronGlyph(isLeft = false, color = nextColor, size = 11.dp)
-                    }
+                    Text(
+                        "翌場所",
+                        style = SumoTightTextStyle,
+                        fontSize = 12.sp,
+                        lineHeight = 14.sp,
+                        color = nextColor,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    ChevronGlyph(isLeft = false, color = nextColor, size = 11.dp)
                 }
             }
             HorizontalDivider(thickness = 0.5.dp, color = SumoColors.TableBorder)
@@ -635,13 +643,26 @@ fun BanzukeScreen(
                 103 -> snapEvents?.intai?.size ?: 0
                 else -> snapFilteredRows.size
             }
+            val simpleCols = layout.listColumns
+            val simpleRows = remember(snapFilteredRows, snapDiv, simpleCols) {
+                if (snapDiv in 7..8) snapFilteredRows.chunked(simpleCols) else emptyList()
+            }
+            val kaimeiRows = remember(snapEvents, snapDiv, simpleCols) {
+                if (snapDiv == 101) snapEvents?.kaimei.orEmpty().chunked(simpleCols) else emptyList()
+            }
+            val shindeshiRows = remember(snapEvents, snapDiv, simpleCols) {
+                if (snapDiv == 102) snapEvents?.shindeshi.orEmpty().chunked(simpleCols) else emptyList()
+            }
+            val intaiRows = remember(snapEvents, snapDiv, simpleCols) {
+                if (snapDiv == 103) snapEvents?.intai.orEmpty().chunked(simpleCols) else emptyList()
+            }
             val captureTarget = rememberLazyCaptureTarget(
                 listState = pageListState,
                 title = capTitle,
                 itemCount = capItemCount,
                 alwaysFull = true,
                 headerItemCount = 1,
-                itemsPerRow = if (snapDiv <= 6) 2 else 1
+                itemsPerRow = if (snapDiv <= 6) 2 else layout.listColumns
             )
         Box(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
         LazyColumn(
@@ -731,70 +752,75 @@ fun BanzukeScreen(
                     item(key = "div78_empty", contentType = "empty") { EmptyBanzukeNotice("この段位の該当力士はありません") }
                 }
                 items(
-                    items = snapFilteredRows,
-                    key = { r -> "${snapBashoId}_${snapDiv}_${r.rikishiId}" },
-                    contentType = { "bz_simple" }
-                ) { r ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 10.dp)
-                            .heightIn(min = 70.dp)
-                            .clip(BZ_SHAPE_12)
-                            .background(SumoColors.CardBg)
-                            .border(1.dp, SumoColors.TableBorder, BZ_SHAPE_12)
-                            .clickable { onOpenRikishi(r.rikishiId) }
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        val cleanRowName = remember(r.shikona) { cleanShikonaDisplay(r.shikona) }
-                        LocalSumoImage(
-                            db = db,
-                            localPath = r.thumbLocalPath,
-                            contentDescription = cleanRowName,
-                            modifier = Modifier
-                                .width(40.dp)
-                                .height(50.dp)
-                                .clip(BZ_SHAPE_8)
-                                .border(0.5.dp, SumoColors.TableBorder, BZ_SHAPE_8),
-                            contentScale = ContentScale.Crop,
-                            alignment = Alignment.TopCenter,
-                            placeholderText = cleanRowName
-                        )
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                text = cleanRowName,
-                                style = SumoTightTextStyle,
-                                fontSize = 15.sp,
-                                lineHeight = 18.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = SumoColors.Heading,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            ClickableMetaLine(
-                                heyaName = r.heyaNameAtBasho,
-                                shusshin = formatBirthplace(r.shusshin) ?: formatBirthplace(r.prefName),
-                                extraParts = emptyList()
-                            )
-                        }
-                        val cleanDivRec = remember(r.recordRaw) { cleanRecordRaw(r.recordRaw) }
-                        if (!cleanDivRec.isNullOrBlank()) {
-                            Text(
-                                cleanDivRec,
-                                style = SumoTightTextStyle,
-                                fontSize = 13.sp,
-                                lineHeight = 16.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = SumoColors.Link,
-                                maxLines = 1,
-                                softWrap = false,
+                    items = simpleRows,
+                    key = { row -> "${snapBashoId}_${snapDiv}_${row.first().rikishiId}" },
+                    contentType = { "bz_simple_$simpleCols" }
+                ) { rowItems ->
+                    AdaptiveGridRow(
+                        rowItems = rowItems,
+                        columns = simpleCols,
+                        horizontalSpacing = 8.dp,
+                        modifier = Modifier.padding(horizontal = 10.dp)
+                    ) { r, itemMod ->
+                        Row(
+                            modifier = itemMod
+                                .heightIn(min = 70.dp)
+                                .clip(BZ_SHAPE_12)
+                                .background(SumoColors.CardBg)
+                                .border(0.8.dp, SumoColors.TableBorder, BZ_SHAPE_12)
+                                .clickable { onOpenRikishi(r.rikishiId) }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val cleanRowName = remember(r.shikona) { cleanShikonaDisplay(r.shikona) }
+                            LocalSumoImage(
+                                db = db,
+                                localPath = r.thumbLocalPath,
+                                contentDescription = cleanRowName,
                                 modifier = Modifier
-                                    .clip(BZ_SHAPE_5)
-                                    .clickable { onOpenRikishiBasho(r.rikishiId, snapBashoId) }
-                                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                                    .width(40.dp)
+                                    .height(50.dp)
+                                    .clip(BZ_SHAPE_8)
+                                    .border(0.5.dp, SumoColors.TableBorder, BZ_SHAPE_8),
+                                contentScale = ContentScale.Crop,
+                                alignment = Alignment.TopCenter,
+                                placeholderText = cleanRowName
                             )
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = cleanRowName,
+                                    style = SumoTightTextStyle,
+                                    fontSize = 15.sp,
+                                    lineHeight = 18.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = SumoColors.Heading,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                ClickableMetaLine(
+                                    heyaName = r.heyaNameAtBasho,
+                                    shusshin = formatBirthplace(r.shusshin) ?: formatBirthplace(r.prefName),
+                                    extraParts = emptyList()
+                                )
+                            }
+                            val cleanDivRec = remember(r.recordRaw) { cleanRecordRaw(r.recordRaw) }
+                            if (!cleanDivRec.isNullOrBlank()) {
+                                Text(
+                                    cleanDivRec,
+                                    style = SumoTightTextStyle,
+                                    fontSize = 13.sp,
+                                    lineHeight = 16.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = SumoColors.Link,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier
+                                        .clip(BZ_SHAPE_5)
+                                        .clickable { onOpenRikishiBasho(r.rikishiId, snapBashoId) }
+                                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -805,26 +831,35 @@ fun BanzukeScreen(
                     item(key = "km_empty", contentType = "empty") { EmptyBanzukeNotice("この場所の改名力士データはありません") }
                 }
                 itemsIndexed(
-                    items = list,
-                    key = { idx, k -> "km_${snapBashoId}_${k.rikishiId ?: "n"}_${k.newShikona}_$idx" },
-                    contentType = { _, _ -> "event_card" }
-                ) { _, k ->
-                    val extra = remember(k.highestRank, k.rankJp) {
-                        val hr = normalizeCompactRankName(k.highestRank)
-                        val cur = k.rankJp?.removePrefix("東")?.removePrefix("西")?.trim()
-                        if (hr != null && hr != cur) listOf("最高位 $hr") else emptyList()
+                    items = kaimeiRows,
+                    key = { idx, row -> "km_${snapBashoId}_${row.first().rikishiId ?: "n"}_${row.first().newShikona}_$idx" },
+                    contentType = { _, _ -> "event_card_$simpleCols" }
+                ) { _, rowItems ->
+                    AdaptiveGridRow(
+                        rowItems = rowItems,
+                        columns = simpleCols,
+                        horizontalSpacing = 8.dp,
+                        modifier = Modifier.padding(horizontal = 10.dp)
+                    ) { k, itemMod ->
+                        val extra = remember(k.highestRank, k.rankJp) {
+                            val hr = normalizeCompactRankName(k.highestRank)
+                            val cur = k.rankJp?.removePrefix("東")?.removePrefix("西")?.trim()
+                            if (hr != null && hr != cur) listOf("最高位 $hr") else emptyList()
+                        }
+                        EventCardRow(
+                            db = db,
+                            thumbPath = k.thumbLocalPath,
+                            badge = k.rankJp,
+                            primary = k.newShikona,
+                            oldShikona = k.oldShikona,
+                            heyaName = k.heyaName,
+                            shusshin = k.shusshin,
+                            extraParts = extra,
+                            modifier = itemMod,
+                            useOuterHorizontalPadding = false,
+                            onClick = k.rikishiId?.let { rid -> { onOpenRikishi(rid) } }
+                        )
                     }
-                    EventCardRow(
-                        db = db,
-                        thumbPath = k.thumbLocalPath,
-                        badge = k.rankJp,
-                        primary = k.newShikona,
-                        oldShikona = k.oldShikona,
-                        heyaName = k.heyaName,
-                        shusshin = k.shusshin,
-                        extraParts = extra,
-                        onClick = k.rikishiId?.let { rid -> { onOpenRikishi(rid) } }
-                    )
                 }
             } else if (snapDiv == 102) {
                 val list = snapEvents?.shindeshi.orEmpty()
@@ -833,25 +868,34 @@ fun BanzukeScreen(
                     item(key = "sd_empty", contentType = "empty") { EmptyBanzukeNotice("この場所の新弟子データはありません") }
                 }
                 itemsIndexed(
-                    items = list,
-                    key = { idx, s -> "sd_${snapBashoId}_${s.rikishiId ?: "n"}_${s.shikona}_$idx" },
-                    contentType = { _, _ -> "event_card" }
-                ) { _, s ->
-                    val extra = remember(s.birthDateRaw, s.highestRank) {
-                        val notableRank = normalizeCompactRankName(s.highestRank)
-                            ?.takeIf { !it.contains("前相撲") && !it.contains("番付外") }
-                        listOfNotNull(formatBirthDateJp(s.birthDateRaw, null), notableRank?.let { "最高位 $it" })
+                    items = shindeshiRows,
+                    key = { idx, row -> "sd_${snapBashoId}_${row.first().rikishiId ?: "n"}_${row.first().shikona}_$idx" },
+                    contentType = { _, _ -> "event_card_$simpleCols" }
+                ) { _, rowItems ->
+                    AdaptiveGridRow(
+                        rowItems = rowItems,
+                        columns = simpleCols,
+                        horizontalSpacing = 8.dp,
+                        modifier = Modifier.padding(horizontal = 10.dp)
+                    ) { s, itemMod ->
+                        val extra = remember(s.birthDateRaw, s.highestRank) {
+                            val notableRank = normalizeCompactRankName(s.highestRank)
+                                ?.takeIf { !it.contains("前相撲") && !it.contains("番付外") }
+                            listOfNotNull(formatBirthDateJp(s.birthDateRaw, null), notableRank?.let { "最高位 $it" })
+                        }
+                        EventCardRow(
+                            db = db,
+                            thumbPath = s.thumbLocalPath,
+                            badge = null,
+                            primary = s.shikona,
+                            heyaName = s.heyaName,
+                            shusshin = s.shusshin,
+                            extraParts = extra,
+                            modifier = itemMod,
+                            useOuterHorizontalPadding = false,
+                            onClick = s.rikishiId?.let { rid -> { onOpenRikishi(rid) } }
+                        )
                     }
-                    EventCardRow(
-                        db = db,
-                        thumbPath = s.thumbLocalPath,
-                        badge = null,
-                        primary = s.shikona,
-                        heyaName = s.heyaName,
-                        shusshin = s.shusshin,
-                        extraParts = extra,
-                        onClick = s.rikishiId?.let { rid -> { onOpenRikishi(rid) } }
-                    )
                 }
             } else if (snapDiv == 103) {
                 val list = snapEvents?.intai.orEmpty()
@@ -860,31 +904,40 @@ fun BanzukeScreen(
                     item(key = "it_empty", contentType = "empty") { EmptyBanzukeNotice("この場所の引退力士データはありません") }
                 }
                 itemsIndexed(
-                    items = list,
-                    key = { idx, itRow -> "it_${snapBashoId}_${itRow.rikishiId ?: "n"}_${itRow.shikona}_$idx" },
-                    contentType = { _, _ -> "event_card" }
-                ) { _, itRow ->
-                    val extra = remember(itRow.highestRank, itRow.rankJp) {
-                        val hr = normalizeCompactRankName(itRow.highestRank)
-                        val cur = itRow.rankJp?.removePrefix("東")?.removePrefix("西")?.trim()
-                        if (hr != null && hr != cur) listOf("最高位 $hr") else emptyList()
+                    items = intaiRows,
+                    key = { idx, row -> "it_${snapBashoId}_${row.first().rikishiId ?: "n"}_${row.first().shikona}_$idx" },
+                    contentType = { _, _ -> "event_card_$simpleCols" }
+                ) { _, rowItems ->
+                    AdaptiveGridRow(
+                        rowItems = rowItems,
+                        columns = simpleCols,
+                        horizontalSpacing = 8.dp,
+                        modifier = Modifier.padding(horizontal = 10.dp)
+                    ) { itRow, itemMod ->
+                        val extra = remember(itRow.highestRank, itRow.rankJp) {
+                            val hr = normalizeCompactRankName(itRow.highestRank)
+                            val cur = itRow.rankJp?.removePrefix("東")?.removePrefix("西")?.trim()
+                            if (hr != null && hr != cur) listOf("最高位 $hr") else emptyList()
+                        }
+                        val careerStat = remember(itRow.careerWins, itRow.careerLosses) {
+                            if (itRow.careerWins != null && itRow.careerLosses != null) {
+                                "${itRow.careerWins}勝${itRow.careerLosses}敗"
+                            } else null
+                        }
+                        EventCardRow(
+                            db = db,
+                            thumbPath = itRow.thumbLocalPath,
+                            badge = itRow.rankJp,
+                            primary = itRow.shikona,
+                            heyaName = itRow.heyaName,
+                            shusshin = itRow.shusshin,
+                            extraParts = extra,
+                            trailingStat = careerStat,
+                            modifier = itemMod,
+                            useOuterHorizontalPadding = false,
+                            onClick = itRow.rikishiId?.let { rid -> { onOpenRikishi(rid) } }
+                        )
                     }
-                    val careerStat = remember(itRow.careerWins, itRow.careerLosses) {
-                        if (itRow.careerWins != null && itRow.careerLosses != null) {
-                            "${itRow.careerWins}勝${itRow.careerLosses}敗"
-                        } else null
-                    }
-                    EventCardRow(
-                        db = db,
-                        thumbPath = itRow.thumbLocalPath,
-                        badge = itRow.rankJp,
-                        primary = itRow.shikona,
-                        heyaName = itRow.heyaName,
-                        shusshin = itRow.shusshin,
-                        extraParts = extra,
-                        trailingStat = careerStat,
-                        onClick = itRow.rikishiId?.let { rid -> { onOpenRikishi(rid) } }
-                    )
                 }
             }
             item(key = "bz_tail", contentType = "spacer") { Spacer(Modifier.height(20.dp)) }
@@ -921,8 +974,8 @@ private fun BanzukeDivisionTab(
         label.length == 5 -> 10.5.sp
         else -> 11.5.sp
     }
-    val fontSp = if (fontScale > 1.15f && label.length >= 4) {
-        (baseFontSp.value * (1.10f / fontScale).coerceIn(0.78f, 0.94f)).sp
+    val fontSp = if (fontScale > 1.12f) {
+        (baseFontSp.value * (1.10f / fontScale).coerceIn(0.80f, 0.94f)).sp
     } else {
         baseFontSp
     }
@@ -967,10 +1020,16 @@ private fun BanzukeToolButton(
     onClick: () -> Unit
 ) {
     val contentColor = if (active) activeText else SumoColors.Heading
-    val fontSp = when {
+    val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
+    val baseFontSp = when {
         label.length >= 5 -> 9.5.sp
         label.length == 4 -> 10.5.sp
         else -> 11.5.sp
+    }
+    val fontSp = if (fontScale > 1.12f) {
+        (baseFontSp.value * (1.10f / fontScale).coerceIn(0.80f, 0.94f)).sp
+    } else {
+        baseFontSp
     }
     Row(
         modifier = modifier
@@ -1135,14 +1194,16 @@ private fun EventCardRow(
     shusshin: String?,
     extraParts: List<String>,
     trailingStat: String? = null,
+    modifier: Modifier = Modifier,
+    useOuterHorizontalPadding: Boolean = true,
     onClick: (() -> Unit)?
 ) {
     val cleanPrimary = cleanShikonaDisplay(primary).ifBlank { primary }
     val cleanOld = oldShikona?.let(::cleanShikonaDisplay)?.ifBlank { null }
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 10.dp)
+            .then(if (useOuterHorizontalPadding) Modifier.padding(horizontal = 10.dp) else Modifier)
             .heightIn(min = 72.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(SumoColors.CardBg)
@@ -1403,10 +1464,9 @@ private fun ModernBanzukeCard(
     }
     val layout = LocalSumoWindowLayout.current
     val isNarrowPhone = layout.contentWidthDp < 380.dp
+    val cardFontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceIn(1f, 1.16f)
     val spineWidth = if (isNarrowPhone) 32.dp else 36.dp
-    val spineHeight = if (hasAnyRecord) 82.dp else 74.dp
-    // Exact deterministic row height matches ModernBanzukeSideSlot's fixed heights, eliminating IntrinsicSize.Max double-measure
-    val cardRowHeight = spineHeight + (if (hasAnyHoshi) 22.dp else 6.dp) + 16.dp
+    val spineHeight = ((if (hasAnyRecord) 82f else 74f) * cardFontScale).dp
     val reloadTick = LocalImageReloadTick.current
     val eastInitPhoto = remember(pair.east?.thumbLocalPath, reloadTick) {
         db.hasImageSync(pair.east?.thumbLocalPath)
@@ -1433,7 +1493,7 @@ private fun ModernBanzukeCard(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 6.dp)
+            .padding(horizontal = 10.dp)
             .clip(BZ_SHAPE_13)
             .background(rankStyle.cardBgBrush)
             .border(rankStyle.cardBorderWidth, rankStyle.cardBorderColor, BZ_SHAPE_13)
@@ -1442,55 +1502,91 @@ private fun ModernBanzukeCard(
             style = rankStyle,
             modifier = Modifier.matchParentSize()
         )
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(cardRowHeight)
                 .padding(vertical = 8.dp, horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+            verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-            ModernBanzukeSideSlot(
-                db = db,
-                r = pair.east,
-                rankStyle = rankStyle,
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight(),
-                isEast = true,
-                isNarrowPhone = isNarrowPhone,
-                hasPhoto = eastHasPhoto,
-                reservePortraitSlot = reservePortraitSlot,
-                hasAnyRecord = hasAnyRecord,
-                hasAnyHoshi = hasAnyHoshi,
-                onOpenRikishi = onOpenRikishi,
-                onOpenRikishiBasho = onOpenRikishiBasho
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                ModernBanzukeSideSlot(
+                    db = db,
+                    r = pair.east,
+                    rankStyle = rankStyle,
+                    modifier = Modifier.weight(1f),
+                    isEast = true,
+                    isNarrowPhone = isNarrowPhone,
+                    hasPhoto = eastHasPhoto,
+                    reservePortraitSlot = reservePortraitSlot,
+                    hasAnyRecord = hasAnyRecord,
+                    mainRowMinHeight = spineHeight,
+                    onOpenRikishi = onOpenRikishi,
+                    onOpenRikishiBasho = onOpenRikishiBasho
+                )
 
-            RankSpineBadge(
-                style = rankStyle,
-                verticalRank = verticalRank,
-                subLabel = spineSubLabel,
-                height = spineHeight,
-                width = spineWidth
-            )
+                RankSpineBadge(
+                    style = rankStyle,
+                    verticalRank = verticalRank,
+                    subLabel = spineSubLabel,
+                    height = spineHeight,
+                    width = spineWidth
+                )
 
-            ModernBanzukeSideSlot(
-                db = db,
-                r = pair.west,
-                rankStyle = rankStyle,
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight(),
-                isEast = false,
-                isNarrowPhone = isNarrowPhone,
-                hasPhoto = westHasPhoto,
-                reservePortraitSlot = reservePortraitSlot,
-                hasAnyRecord = hasAnyRecord,
-                hasAnyHoshi = hasAnyHoshi,
-                onOpenRikishi = onOpenRikishi,
-                onOpenRikishiBasho = onOpenRikishiBasho
-            )
+                ModernBanzukeSideSlot(
+                    db = db,
+                    r = pair.west,
+                    rankStyle = rankStyle,
+                    modifier = Modifier.weight(1f),
+                    isEast = false,
+                    isNarrowPhone = isNarrowPhone,
+                    hasPhoto = westHasPhoto,
+                    reservePortraitSlot = reservePortraitSlot,
+                    hasAnyRecord = hasAnyRecord,
+                    mainRowMinHeight = spineHeight,
+                    onOpenRikishi = onOpenRikishi,
+                    onOpenRikishiBasho = onOpenRikishiBasho
+                )
+            }
+
+            if (hasAnyHoshi) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    val east = pair.east
+                    val west = pair.west
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(12.dp)
+                            .let { m -> if (east != null && !east.hoshiStr.isNullOrBlank()) m.clickable { onOpenRikishiBasho(east.rikishiId) } else m }
+                            .horizontalScroll(rememberScrollState()),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (east != null && !east.hoshiStr.isNullOrBlank()) {
+                            HoshiStrip(east.hoshiStr, glyphSize = 6.5.dp, gap = 0.6.dp)
+                        }
+                    }
+                    Spacer(Modifier.width(spineWidth))
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(12.dp)
+                            .let { m -> if (west != null && !west.hoshiStr.isNullOrBlank()) m.clickable { onOpenRikishiBasho(west.rikishiId) } else m }
+                            .horizontalScroll(rememberScrollState()),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (west != null && !west.hoshiStr.isNullOrBlank()) {
+                            HoshiStrip(west.hoshiStr, glyphSize = 6.5.dp, gap = 0.6.dp)
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -1506,13 +1602,12 @@ private fun ModernBanzukeSideSlot(
     hasPhoto: Boolean,
     reservePortraitSlot: Boolean,
     hasAnyRecord: Boolean,
-    hasAnyHoshi: Boolean,
+    mainRowMinHeight: androidx.compose.ui.unit.Dp,
     onOpenRikishi: (Int) -> Unit,
     onOpenRikishiBasho: (Int) -> Unit
 ) {
-    val mainRowHeight = if (hasAnyRecord) 82.dp else 74.dp
     if (r == null) {
-        Box(modifier.heightIn(min = mainRowHeight + 6.dp))
+        Box(modifier.heightIn(min = mainRowMinHeight + 6.dp))
         return
     }
     val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
@@ -1533,21 +1628,16 @@ private fun ModernBanzukeSideSlot(
     val birthplaceKey = remember(birthplaceLabel) { extractBirthplaceFilterKey(birthplaceLabel) }
     val showPortrait = hasPhoto || reservePortraitSlot
 
-    Column(
+    Row(
         modifier = modifier
             .clip(BZ_SHAPE_9)
             .background(bg)
             .let { if (r.isNewHighestRank) it.border(1.3.dp, borderCol, BZ_SHAPE_9) else it }
+            .heightIn(min = mainRowMinHeight + 6.dp)
             .padding(horizontal = 3.dp, vertical = 3.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(mainRowHeight),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
-        ) {
             // East: exact 4:5 portrait on outer LEFT edge with TopCenter framing
             if (isEast && showPortrait) {
                 LocalSumoImage(
@@ -1729,22 +1819,6 @@ private fun ModernBanzukeSideSlot(
                     maxDecodePx = 180
                 )
             }
-        }
-
-        if (hasAnyHoshi) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(12.dp)
-                    .let { m -> if (!r.hoshiStr.isNullOrBlank()) m.clickable { onOpenRikishiBasho(r.rikishiId) } else m }
-                    .horizontalScroll(rememberScrollState()),
-                contentAlignment = Alignment.Center
-            ) {
-                if (!r.hoshiStr.isNullOrBlank()) {
-                    HoshiStrip(r.hoshiStr, glyphSize = 6.5.dp, gap = 0.6.dp)
-                }
-            }
-        }
     }
 }
 

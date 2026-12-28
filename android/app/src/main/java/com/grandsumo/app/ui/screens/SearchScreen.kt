@@ -332,8 +332,9 @@ fun SearchScreen(
                     .widthIn(max = if (gridCols > 1) 1160.dp else 780.dp)
                     .fillMaxSize()
             ) {
+        val hPad = layout.horizontalPadding
         Column(
-            modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 5.dp),
+            modifier = Modifier.padding(start = hPad, end = hPad, top = 8.dp, bottom = 5.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             SumoSearchField(
@@ -343,6 +344,12 @@ fun SearchScreen(
                 modifier = Modifier.fillMaxWidth()
             )
 
+            val trayFontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
+            val trayBtnSp = if (trayFontScale > 1.12f) {
+                (11.5f * (1.10f / trayFontScale).coerceIn(0.82f, 0.94f)).sp
+            } else {
+                11.5.sp
+            }
             val tray1: @Composable (Modifier) -> Unit = { m ->
                 Row(
                     modifier = m
@@ -372,8 +379,8 @@ fun SearchScreen(
                             Text(
                                 lbl,
                                 style = SumoTightTextStyle,
-                                fontSize = 11.5.sp,
-                                lineHeight = 13.sp,
+                                fontSize = trayBtnSp,
+                                lineHeight = (trayBtnSp.value + 1.5f).sp,
                                 fontWeight = if (sel) FontWeight.ExtraBold else FontWeight.SemiBold,
                                 color = if (sel) Color.White else SumoColors.Text,
                                 maxLines = 1,
@@ -628,8 +635,35 @@ fun SearchScreen(
                     }
                 } else if (hasLoaded && !isInitialLoading && results.isEmpty()) {
                     item(key = "srch_empty", contentType = "empty") {
-                        Box(Modifier.fillMaxWidth().padding(36.dp), contentAlignment = Alignment.Center) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(36.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
                             Text("条件に一致する力士が見つかりません", fontSize = 13.sp, color = SumoColors.MutedText)
+                            if (hasAnyFilter) {
+                                Text(
+                                    "条件をリセット",
+                                    style = SumoTightTextStyle,
+                                    fontSize = 12.sp,
+                                    lineHeight = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = SumoColors.Crimson,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(SumoColors.CrimsonSoft)
+                                        .clickable {
+                                            query = ""
+                                            retiredFilter = 0
+                                            selectedHeya = null
+                                            selectedBirthplace = null
+                                            selectedRankTier = null
+                                            selectedUni = null
+                                            sortMode = "default"
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -642,7 +676,7 @@ fun SearchScreen(
                         rowItems = rowItems,
                         columns = gridCols,
                         horizontalSpacing = 8.dp,
-                        modifier = Modifier.padding(horizontal = 12.dp)
+                        modifier = Modifier.padding(horizontal = hPad)
                     ) { r, itemMod ->
                         val stat = when (sortMode) {
                             "makuuchi_wins" -> r.makuuchiWins?.takeIf { it > 0 }?.let { "幕内${it}勝" }

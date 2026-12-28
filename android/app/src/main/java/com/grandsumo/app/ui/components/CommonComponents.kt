@@ -41,9 +41,8 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -62,9 +61,11 @@ import com.grandsumo.app.ui.theme.LocalImageReloadTick
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -759,6 +760,7 @@ fun SumoTopBar(
     subtitle: String? = null,
     onBack: (() -> Unit)? = null,
     allowTwoLineTitle: Boolean = false,
+    flatIndigo: Boolean = false,
     actions: @Composable RowScope.() -> Unit = {}
 ) {
     val navigateHome = LocalNavigateHome.current
@@ -768,7 +770,10 @@ fun SumoTopBar(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(TopBarBrush)
+            .then(
+                if (flatIndigo) Modifier.background(SumoColors.Indigo)
+                else Modifier.background(TopBarBrush)
+            )
             .statusBarsPadding()
             .then(
                 if (!layout.useNavigationRail) {
@@ -949,7 +954,7 @@ fun SectionBanner(
     }
 }
 
-/** Shared sleek single-line search input with vector clear button. */
+/** Shared sleek single-line search input with leading search icon and vector clear button. */
 @Composable
 fun SumoSearchField(
     value: String,
@@ -957,43 +962,70 @@ fun SumoSearchField(
     placeholder: String,
     modifier: Modifier = Modifier
 ) {
-    OutlinedTextField(
+    var focused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(11.dp)
+    BasicTextField(
         value = value,
         onValueChange = onValueChange,
         singleLine = true,
-        shape = RoundedCornerShape(12.dp),
-        colors = OutlinedTextFieldDefaults.colors(
-            focusedContainerColor = SumoColors.CardBg,
-            unfocusedContainerColor = SumoColors.CardBg,
-            focusedBorderColor = SumoColors.Indigo,
-            unfocusedBorderColor = SumoColors.TableBorder
+        textStyle = SumoTightTextStyle.copy(
+            color = SumoColors.Heading,
+            fontSize = 13.5.sp,
+            lineHeight = 18.sp
         ),
-        placeholder = {
-            Text(
-                placeholder,
-                style = SumoTightTextStyle,
-                fontSize = 13.sp,
-                lineHeight = 16.sp,
-                color = SumoColors.MutedText,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        },
-        trailingIcon = if (value.isNotEmpty()) {
-            {
+        cursorBrush = SolidColor(SumoColors.Indigo),
+        modifier = modifier.onFocusChanged { focused = it.isFocused },
+        decorationBox = { innerTextField ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 42.dp)
+                    .clip(shape)
+                    .background(SumoColors.CardBg)
+                    .border(
+                        width = if (focused) 1.3.dp else 0.9.dp,
+                        color = if (focused) SumoColors.Indigo else SumoColors.TableBorder,
+                        shape = shape
+                    )
+                    .padding(start = 11.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SearchIconGlyph(
+                    color = if (focused) SumoColors.Indigo else SumoColors.MutedText,
+                    modifier = Modifier.size(15.dp)
+                )
                 Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .background(SumoColors.TrayBg)
-                        .clickable { onValueChange("") },
-                    contentAlignment = Alignment.Center
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.CenterStart
                 ) {
-                    CloseIconGlyph(color = SumoColors.MutedText, size = 12.dp)
+                    if (value.isEmpty()) {
+                        Text(
+                            text = placeholder,
+                            style = SumoTightTextStyle,
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp,
+                            color = SumoColors.MutedText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    innerTextField()
+                }
+                if (value.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .background(SumoColors.TrayBg)
+                            .clickable { onValueChange("") },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CloseIconGlyph(color = SumoColors.MutedText, size = 11.dp)
+                    }
                 }
             }
-        } else null,
-        modifier = modifier
+        }
     )
 }
 
@@ -1088,7 +1120,7 @@ fun InfoKeyValueRow(
     value: String?,
     onClick: (() -> Unit)? = null,
     outerHorizontalPadding: Dp = 12.dp,
-    keyWidth: Dp = 96.dp,
+    keyWidth: Dp = 86.dp,
     collapsibleMaxLines: Int? = null,
     expandCountLabel: String? = null
 ) {
@@ -1116,7 +1148,7 @@ fun InfoKeyValueRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
-        val scaledKeyWidth = (keyWidth.value * fontScale.coerceIn(1f, 1.24f)).dp
+        val scaledKeyWidth = (keyWidth.value * fontScale.coerceIn(1f, 1.15f)).dp
         Text(
             text = key,
             color = SumoColors.MutedText,
@@ -1329,15 +1361,18 @@ fun GrandSumoBottomBar(
                             modifier = Modifier.size(16.dp)
                         )
                     }
+                    val navFontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
+                    val tabFontSp = if (navFontScale > 1.2f) 9.sp else 10.sp
                     Text(
                         text = label,
                         style = SumoTightTextStyle,
-                        fontSize = 10.sp,
+                        fontSize = tabFontSp,
                         lineHeight = 11.sp,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                         color = if (selected) SumoColors.Indigo else SumoColors.MutedText,
                         maxLines = 1,
-                        softWrap = false
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -1351,9 +1386,11 @@ fun GrandSumoBottomBar(
                     .background(SumoColors.TableBorder)
             )
 
+            val capFontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
+            val capFontSp = if (capFontScale > 1.2f) 8.5.sp else 9.5.sp
             Column(
                 modifier = Modifier
-                    .weight(0.95f)
+                    .weight(1f)
                     .clip(RoundedCornerShape(10.dp))
                     .clickable(enabled = !isCapturing, onClick = onCapture)
                     .padding(vertical = 5.dp),
@@ -1376,12 +1413,13 @@ fun GrandSumoBottomBar(
                 Text(
                     text = "スクショ",
                     style = SumoTightTextStyle,
-                    fontSize = 9.5.sp,
+                    fontSize = capFontSp,
                     lineHeight = 11.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = SumoColors.Indigo,
                     maxLines = 1,
-                    softWrap = false
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }

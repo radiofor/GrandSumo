@@ -49,7 +49,7 @@ data class SumoWindowLayout(
 
     /** Available width of the main screen area excluding the left navigation rail if active. */
     val contentWidthDp: Dp
-        get() = if (useNavigationRail) (widthDp - 76.dp).coerceAtLeast(320.dp) else widthDp
+        get() = if (useNavigationRail) (widthDp - if (isShortHeight) 68.dp else 76.dp).coerceAtLeast(320.dp) else widthDp
 
     val horizontalPadding: Dp
         get() = when {
@@ -69,8 +69,8 @@ data class SumoWindowLayout(
     /** Multi-column count for compact cards (Heya list, Kimarite list, compact tiles). */
     val compactGridColumns: Int
         get() = when {
-            contentWidthDp >= 980.dp -> 3
-            contentWidthDp >= 580.dp -> 2
+            contentWidthDp >= 1040.dp -> 3
+            contentWidthDp >= 640.dp -> 2
             else -> 1
         }
 

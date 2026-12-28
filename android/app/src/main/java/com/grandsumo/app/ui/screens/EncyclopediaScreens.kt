@@ -36,7 +36,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -183,7 +182,7 @@ fun KimariteListScreen(
             items = catOptions,
             selected = selectedCat,
             columnsPerRow = if (layout.contentWidthDp >= 780.dp) catOptions.size.coerceAtMost(8) else 4,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 3.dp),
             onSelect = { selectedCat = it }
         )
 
@@ -193,7 +192,7 @@ fun KimariteListScreen(
             selected = sortMode,
             columnsPerRow = 4,
             useGoldActive = true,
-            modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 2.dp, bottom = 4.dp),
+            modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 4.dp),
             onSelect = { sortMode = it }
         )
 
@@ -462,11 +461,16 @@ fun KimariteDetailScreen(
                 // Visual showcase (photo + animated GIF, both fullscreen tappable when present on disk!)
                 if (hasKimPhoto || hasKimIllust) {
                     item {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        val bothMedia = hasKimPhoto && hasKimIllust
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = if (bothMedia) Modifier.fillMaxWidth() else Modifier.widthIn(max = 360.dp).fillMaxWidth()
                         ) {
                             if (hasKimPhoto) {
                                 Column(
@@ -474,7 +478,7 @@ fun KimariteDetailScreen(
                                         .weight(1f)
                                         .clip(RoundedCornerShape(12.dp))
                                         .background(SumoColors.CardBg)
-                                        .border(1.dp, SumoColors.TableBorder, RoundedCornerShape(12.dp))
+                                        .border(0.8.dp, SumoColors.TableBorder, RoundedCornerShape(12.dp))
                                         .clickable { fullscreenPhoto = k.photoLocalPath!! to "${k.name}（写真）" }
                                         .padding(8.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally
@@ -506,7 +510,7 @@ fun KimariteDetailScreen(
                                         .weight(1f)
                                         .clip(RoundedCornerShape(12.dp))
                                         .background(SumoColors.CardBg)
-                                        .border(1.dp, SumoColors.TableBorder, RoundedCornerShape(12.dp))
+                                        .border(0.8.dp, SumoColors.TableBorder, RoundedCornerShape(12.dp))
                                         .clickable { fullscreenPhoto = k.illustActionLocalPath!! to "${k.name}（関取くん図解）" }
                                         .padding(8.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally
@@ -533,6 +537,7 @@ fun KimariteDetailScreen(
                                 }
                             }
                         }
+                        }
                     }
                 }
 
@@ -550,7 +555,7 @@ fun KimariteDetailScreen(
                         ) {
                             KimariteStatBadge("出現順位", k.rankPosition?.let { "${it}位" } ?: "—", Modifier.weight(1f))
                             Box(Modifier.width(0.6.dp).height(26.dp).background(Color.White.copy(alpha = 0.16f)))
-                            KimariteStatBadge("公式回数", k.officialCount?.let { "${it}回" } ?: "—", Modifier.weight(1f))
+                            KimariteStatBadge("公式回数", k.officialCount?.let { "${String.format(Locale.US, "%,d", it)}回" } ?: "—", Modifier.weight(1f))
                             Box(Modifier.width(0.6.dp).height(26.dp).background(Color.White.copy(alpha = 0.16f)))
                             KimariteStatBadge("出現割合", k.officialRatioPct?.let { "${it}%" } ?: "—", Modifier.weight(1f))
                         }
@@ -711,7 +716,7 @@ fun KimariteDetailScreen(
                                 lineHeight = 15.sp,
                                 color = if (rw.bashoId != null && rw.day != null) SumoColors.Link else SumoColors.MutedText,
                                 modifier = Modifier
-                                    .weight(0.45f)
+                                    .widthIn(min = 124.dp, max = 176.dp)
                                     .let { m ->
                                         if (rw.bashoId != null && rw.day != null) m.clickable { onOpenTorikumi(rw.bashoId, rw.day, inferredDiv) } else m
                                     }
@@ -724,7 +729,7 @@ fun KimariteDetailScreen(
                                 fontWeight = FontWeight.Bold,
                                 color = if (rw.rikishiId != null) SumoColors.Link else SumoColors.Heading,
                                 modifier = Modifier
-                                    .weight(0.55f)
+                                    .weight(1f)
                                     .let { m -> if (rw.rikishiId != null) m.clickable { onOpenRikishi(rw.rikishiId) } else m }
                             )
                         }
@@ -999,7 +1004,7 @@ fun RekidaiScreen(
             items = REKIDAI_MODE_TABS,
             selected = mainMode,
             columnsPerRow = 2,
-            modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 7.dp, bottom = 4.dp),
+            modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 7.dp, bottom = 4.dp),
             onSelect = { mainMode = it }
         )
 
@@ -1018,7 +1023,7 @@ fun RekidaiScreen(
                 selected = roleType,
                 columnsPerRow = 2,
                 useGoldActive = true,
-                modifier = Modifier.padding(start = 10.dp, end = 10.dp, bottom = 5.dp),
+                modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 5.dp),
                 onSelect = { roleType = it }
             )
             val yokoStyle = remember { styleForRankTier(SumoRankTier.YOKOZUNA) }
@@ -1214,7 +1219,7 @@ fun RekidaiScreen(
                 selected = selectedTier,
                 columnsPerRow = if (layout.contentWidthDp >= 780.dp) 10 else 5,
                 useGoldActive = true,
-                modifier = Modifier.padding(start = 10.dp, end = 10.dp, bottom = 4.dp),
+                modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 4.dp),
                 onSelect = { selectedTier = it }
             )
             SumoSearchField(
@@ -1341,12 +1346,12 @@ fun RekidaiScreen(
                         )
                         Spacer(Modifier.height(6.dp))
                     }
-                    InfoKeyValueRow("かな", sel.shikonaKana, outerHorizontalPadding = 0.dp, keyWidth = 76.dp)
+                    InfoKeyValueRow("かな", sel.shikonaKana, outerHorizontalPadding = 0.dp, keyWidth = 68.dp)
                     InfoKeyValueRow(
                         "本名",
                         remember(sel.realName) { formatArrowChainNoSplit(sel.realName) },
                         outerHorizontalPadding = 0.dp,
-                        keyWidth = 76.dp,
+                        keyWidth = 68.dp,
                         collapsibleMaxLines = 2
                     )
                     InfoKeyValueRow(
@@ -1359,7 +1364,7 @@ fun RekidaiScreen(
                             }
                         },
                         outerHorizontalPadding = 0.dp,
-                        keyWidth = 76.dp,
+                        keyWidth = 68.dp,
                         collapsibleMaxLines = 2
                     )
                     val formattedTenureLines = remember(sel.tenureRaw) {
@@ -1372,7 +1377,7 @@ fun RekidaiScreen(
                         "在位",
                         formattedTenureLines,
                         outerHorizontalPadding = 0.dp,
-                        keyWidth = 76.dp,
+                        keyWidth = 68.dp,
                         collapsibleMaxLines = 3
                     )
                     val selBp = formatBirthplace(sel.shusshin)
@@ -1387,23 +1392,23 @@ fun RekidaiScreen(
                             }
                         },
                         outerHorizontalPadding = 0.dp,
-                        keyWidth = 76.dp,
+                        keyWidth = 68.dp,
                         collapsibleMaxLines = 2
                     )
-                    InfoKeyValueRow("生年月日", formatBirthDateJp(sel.birthDateRaw, null), outerHorizontalPadding = 0.dp, keyWidth = 76.dp)
+                    InfoKeyValueRow("生年月日", formatBirthDateJp(sel.birthDateRaw, null), outerHorizontalPadding = 0.dp, keyWidth = 68.dp)
                     val hw = listOfNotNull(
                         sel.heightCm?.takeIf { it > 0 }?.let { String.format(Locale.US, "%.1fcm", it) },
                         sel.weightKg?.takeIf { it > 0 }?.let { String.format(Locale.US, "%.1fkg", it) }
                     ).joinToString(" ／ ").ifBlank { null }
-                    InfoKeyValueRow("身長・体重", hw, outerHorizontalPadding = 0.dp, keyWidth = 76.dp)
-                    InfoKeyValueRow("得意技", sel.tokuiwaza, outerHorizontalPadding = 0.dp, keyWidth = 76.dp)
-                    InfoKeyValueRow("幕内優勝", sel.yushoMakuuchi?.takeIf { it > 0 }?.let { "${it}回" }, outerHorizontalPadding = 0.dp, keyWidth = 76.dp)
-                    InfoKeyValueRow("生涯戦歴", remember(sel.careerRecordRaw) { formatRecordLineNoSplit(sel.careerRecordRaw) }, outerHorizontalPadding = 0.dp, keyWidth = 76.dp)
+                    InfoKeyValueRow("身長・体重", hw, outerHorizontalPadding = 0.dp, keyWidth = 68.dp)
+                    InfoKeyValueRow("得意技", sel.tokuiwaza, outerHorizontalPadding = 0.dp, keyWidth = 68.dp)
+                    InfoKeyValueRow("幕内優勝", sel.yushoMakuuchi?.takeIf { it > 0 }?.let { "${it}回" }, outerHorizontalPadding = 0.dp, keyWidth = 68.dp)
+                    InfoKeyValueRow("生涯戦歴", remember(sel.careerRecordRaw) { formatRecordLineNoSplit(sel.careerRecordRaw) }, outerHorizontalPadding = 0.dp, keyWidth = 68.dp)
                     InfoKeyValueRow(
                         "幕内戦歴",
                         remember(sel.makuuchiRecordRaw) { formatRecordLineNoSplit(sel.makuuchiRecordRaw) },
                         outerHorizontalPadding = 0.dp,
-                        keyWidth = 76.dp,
+                        keyWidth = 68.dp,
                         collapsibleMaxLines = 3
                     )
                     var bashoReady by remember(sel.profileId) { mutableStateOf(db.peekAllBashos().isNotEmpty()) }
@@ -1429,7 +1434,7 @@ fun RekidaiScreen(
                             }
                         },
                         outerHorizontalPadding = 0.dp,
-                        keyWidth = 76.dp
+                        keyWidth = 68.dp
                     )
                     InfoKeyValueRow(
                         "引退",
@@ -1441,7 +1446,7 @@ fun RekidaiScreen(
                             }
                         },
                         outerHorizontalPadding = 0.dp,
-                        keyWidth = 76.dp
+                        keyWidth = 68.dp
                     )
                 }
             },
@@ -1628,8 +1633,10 @@ fun YushoSanshoScreen(
     ) {
         SumoTopBar(title = "歴代優勝・三賞一覧", onBack = onBack)
 
+        val yushoLayout = LocalSumoWindowLayout.current
+        val yushoCols = yushoLayout.listColumns
         Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-        Column(modifier = Modifier.widthIn(max = 980.dp).fillMaxSize()) {
+        Column(modifier = Modifier.widthIn(max = if (yushoCols > 1) 1140.dp else 980.dp).fillMaxSize()) {
         SumoSearchField(
             value = searchQuery,
             onValueChange = { searchQuery = it },
@@ -1643,18 +1650,24 @@ fun YushoSanshoScreen(
             items = YUSHO_MAIN_TABS,
             selected = tab,
             columnsPerRow = 2,
-            modifier = Modifier.padding(start = 10.dp, end = 10.dp, bottom = 4.dp),
+            modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 4.dp),
             onSelect = { tab = it }
         )
         if (tab == 0) {
-            val yushoDivTabs = remember { listOf(0 to "全段") + DivisionNames.TORIKUMI_DIVS }
-            val yushoLayout = LocalSumoWindowLayout.current
+            val compactDivTabs = yushoLayout.contentWidthDp < 440.dp
+            val yushoDivTabs = remember(compactDivTabs) {
+                if (compactDivTabs) {
+                    listOf(0 to "全段", 1 to "幕内", 2 to "十両", 3 to "幕下", 4 to "三段", 5 to "序二", 6 to "序口")
+                } else {
+                    listOf(0 to "全段") + DivisionNames.TORIKUMI_DIVS
+                }
+            }
             SegmentedTabGrid(
                 items = yushoDivTabs,
                 selected = divCode,
-                columnsPerRow = if (yushoLayout.contentWidthDp >= 560.dp) 7 else 4,
+                columnsPerRow = 7,
                 useGoldActive = true,
-                modifier = Modifier.padding(start = 10.dp, end = 10.dp, bottom = 4.dp),
+                modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 4.dp),
                 onSelect = { divCode = it }
             )
         } else {
@@ -1666,7 +1679,7 @@ fun YushoSanshoScreen(
                 selected = sanshoFilter,
                 columnsPerRow = 4,
                 useGoldActive = true,
-                modifier = Modifier.padding(start = 10.dp, end = 10.dp, bottom = 4.dp),
+                modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 4.dp),
                 onSelect = { sanshoFilter = it }
             )
         }
@@ -1708,8 +1721,12 @@ fun YushoSanshoScreen(
                 countPresets = if (isSingleDivYusho) LongCaptureController.DEFAULT_COUNT_PRESETS else LongCaptureController.TALL_CARD_COUNT_PRESETS,
                 defaultCount = if (isSingleDivYusho) 50 else 20,
                 headerItemCount = 1,
-                itemsPerRow = 1
+                itemsPerRow = yushoCols
             )
+            val divBadgeScale = androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceIn(1f, 1.25f)
+            val groupedYushoRows = remember(snapGroupedYusho, yushoCols) { snapGroupedYusho.chunked(yushoCols) }
+            val singleYushoRows = remember(snapSingleYusho, yushoCols) { snapSingleYusho.chunked(yushoCols) }
+            val groupedSanshoRows = remember(snapGroupedSansho, yushoCols) { snapGroupedSansho.chunked(yushoCols) }
             Box(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
             LazyColumn(
                 state = pageListState,
@@ -1730,12 +1747,17 @@ fun YushoSanshoScreen(
                             }
                         }
                     }
-                    items(snapGroupedYusho, key = { it.key }) { (bashoId, rows) ->
+                    items(groupedYushoRows, key = { row -> row.first().key }) { rowItems ->
+                        AdaptiveGridRow(
+                            rowItems = rowItems,
+                            columns = yushoCols,
+                            horizontalSpacing = 8.dp,
+                            modifier = Modifier.padding(horizontal = 12.dp)
+                        ) { entry, itemMod ->
+                        val (bashoId, rows) = entry
                         val label = rows.firstOrNull()?.bashoLabel ?: formatBashoIdJp(bashoId)
                         Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp)
+                            modifier = itemMod
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(SumoColors.CardBg)
                                 .border(0.8.dp, SumoColors.TableBorder, RoundedCornerShape(12.dp))
@@ -1773,7 +1795,7 @@ fun YushoSanshoScreen(
                                 ) {
                                     Box(
                                         modifier = Modifier
-                                            .widthIn(min = 46.dp)
+                                            .widthIn(min = (48f * divBadgeScale).dp)
                                             .clip(RoundedCornerShape(4.dp))
                                             .background(divBg)
                                             .padding(horizontal = 4.dp, vertical = 2.5.dp),
@@ -1814,6 +1836,7 @@ fun YushoSanshoScreen(
                                 }
                             }
                         }
+                        }
                     }
                 } else if (activeTab == 0) {
                     item {
@@ -1829,20 +1852,24 @@ fun YushoSanshoScreen(
                             }
                         }
                     } else {
-                    itemsIndexed(snapSingleYusho, key = { idx, y -> "sy_${y.bashoId}_${y.divisionCode}_${y.rikishiId ?: y.shikona}_$idx" }) { _, y ->
+                    itemsIndexed(singleYushoRows, key = { idx, row -> val y = row.first(); "sy_${y.bashoId}_${y.divisionCode}_${y.rikishiId ?: y.shikona}_$idx" }) { _, rowItems ->
+                        AdaptiveGridRow(
+                            rowItems = rowItems,
+                            columns = yushoCols,
+                            horizontalSpacing = 8.dp,
+                            modifier = Modifier.padding(horizontal = 12.dp)
+                        ) { y, itemMod ->
                         val isZensho = remember(y.recordRaw) {
                             !y.recordRaw.isNullOrBlank() && ZENSHO_YUSHO_REGEX.matches(y.recordRaw.trim())
                         }
                         val runnerUps = if (activeDiv == 1) snap.makuuchiRunnerUps[y.bashoId].orEmpty() else emptyList()
                         Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp)
+                            modifier = itemMod
                                 .defaultMinSize(minHeight = 76.dp)
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(SumoColors.CardBg)
                                 .border(
-                                    width = if (isZensho) 0.85.dp else 0.6.dp,
+                                    width = if (isZensho) 0.9.dp else 0.8.dp,
                                     color = if (isZensho) SumoColors.Gold.copy(alpha = 0.55f) else SumoColors.TableBorder,
                                     shape = RoundedCornerShape(12.dp)
                                 )
@@ -2024,6 +2051,7 @@ fun YushoSanshoScreen(
                             }
                         }
                         }
+                        }
                     }
                     }
                 } else {
@@ -2045,7 +2073,14 @@ fun YushoSanshoScreen(
                             }
                         }
                     }
-                    items(snapGroupedSansho, key = { it.key }) { (bashoId, rows) ->
+                    items(groupedSanshoRows, key = { row -> row.first().key }) { rowItems ->
+                        AdaptiveGridRow(
+                            rowItems = rowItems,
+                            columns = yushoCols,
+                            horizontalSpacing = 8.dp,
+                            modifier = Modifier.padding(horizontal = 12.dp)
+                        ) { entry, itemMod ->
+                        val (bashoId, rows) = entry
                         val label = rows.firstOrNull()?.bashoLabel ?: formatBashoIdJp(bashoId)
                         val awardGroups = remember(rows) {
                             buildList(3) {
@@ -2058,9 +2093,7 @@ fun YushoSanshoScreen(
                             }
                         }
                         Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp)
+                            modifier = itemMod
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(SumoColors.CardBg)
                                 .border(0.8.dp, SumoColors.TableBorder, RoundedCornerShape(12.dp))
@@ -2089,6 +2122,7 @@ fun YushoSanshoScreen(
                                 }
                                 SanshoGroupRow(awardLabel, accent, groupRows, onOpenRikishi)
                             }
+                        }
                         }
                     }
                 }
@@ -2485,7 +2519,7 @@ fun RecordsScreen(
             items = modes,
             selected = mode,
             columnsPerRow = if (layout.contentWidthDp >= 720.dp) 6 else 4,
-            modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 7.dp, bottom = 6.dp),
+            modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 7.dp, bottom = 6.dp),
             onSelect = { nextMode ->
                 if (rawMode != nextMode) {
                     rawMode = nextMode

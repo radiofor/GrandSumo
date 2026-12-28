@@ -254,7 +254,7 @@ fun DataSyncScreen(
                     val banzukeSub = "幕内〜番付外 全段位"
                     val toriSub = formatBashoRangeText(st.earliestTorikumiBashoId, st.latestTorikumiBashoId).ifBlank { "昭和33年〜現在" }
 
-                    if (layout.contentWidthDp >= 600.dp) {
+                    if (layout.contentWidthDp >= 700.dp) {
                         Row(
                             modifier = Modifier.fillMaxWidth().height(androidx.compose.foundation.layout.IntrinsicSize.Max),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -418,46 +418,40 @@ fun DataSyncScreen(
                         ) {
                             if (latestUpdate != null) {
                                 val badge = styleForUpdateKind(latestUpdate.kind)
-                                Row(
+                                FlowRow(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    itemVerticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Row(
-                                        modifier = Modifier.weight(1f),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    Text(
+                                        text = sectionHeader,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = SumoColors.MutedText,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .background(badge.bg)
+                                            .padding(horizontal = 6.dp, vertical = 1.5.dp)
                                     ) {
                                         Text(
-                                            text = sectionHeader,
-                                            fontSize = 11.sp,
+                                            text = badge.label,
+                                            fontSize = 10.sp,
+                                            lineHeight = 13.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = SumoColors.MutedText,
+                                            color = badge.fg,
                                             maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false)
+                                            softWrap = false
                                         )
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(4.dp))
-                                                .background(badge.bg)
-                                                .padding(horizontal = 6.dp, vertical = 1.5.dp)
-                                        ) {
-                                            Text(
-                                                text = badge.label,
-                                                fontSize = 10.sp,
-                                                lineHeight = 13.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = badge.fg,
-                                                maxLines = 1,
-                                                softWrap = false
-                                            )
-                                        }
                                     }
                                     if (latestUpdate.timestampMs > 0L) {
                                         Text(
                                             text = formatEpochLocal(latestUpdate.timestampMs),
-                                            fontSize = 11.sp,
+                                            fontSize = 10.5.sp,
                                             color = SumoColors.MutedText,
                                             maxLines = 1,
                                             softWrap = false
@@ -526,9 +520,9 @@ fun DataSyncScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(12.dp))
                             .background(SumoColors.CardBg)
-                            .border(0.8.dp, SumoColors.TableBorder, RoundedCornerShape(10.dp))
+                            .border(0.8.dp, SumoColors.TableBorder, RoundedCornerShape(12.dp))
                     ) {
                         AlignedDataRow(
                             label = "最新収録番付",
@@ -620,9 +614,9 @@ fun DataSyncScreen(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(RoundedCornerShape(12.dp))
                                 .background(SumoColors.CardBg)
-                                .border(0.8.dp, SumoColors.TableBorder, RoundedCornerShape(10.dp))
+                                .border(0.8.dp, SumoColors.TableBorder, RoundedCornerShape(12.dp))
                         ) {
                             visibleItems.forEachIndexed { idx, entry ->
                                 val rowClick: (() -> Unit)? = entry.bashoId?.let { bid ->
@@ -743,7 +737,7 @@ private fun AlignedDataRow(
     onClick: (() -> Unit)? = null
 ) {
     val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
-    val labelWidth = (106f * fontScale.coerceIn(1f, 1.22f)).dp
+    val labelWidth = (96f * fontScale.coerceIn(1f, 1.15f)).dp
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -786,11 +780,17 @@ private fun SyncStatTile(
     subtitle: String,
     modifier: Modifier = Modifier
 ) {
+    val tileFontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
+    val valueSp = if (value.length >= 9 && tileFontScale > 1.12f) {
+        (15f * (1.10f / tileFontScale).coerceIn(0.84f, 0.94f)).sp
+    } else {
+        15.sp
+    }
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(SumoColors.CardBg)
-            .border(0.8.dp, SumoColors.TableBorder, RoundedCornerShape(10.dp))
+            .border(0.8.dp, SumoColors.TableBorder, RoundedCornerShape(12.dp))
             .padding(horizontal = 11.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp)
     ) {
@@ -807,8 +807,8 @@ private fun SyncStatTile(
         Text(
             value,
             style = SumoTightTextStyle,
-            fontSize = 15.sp,
-            lineHeight = 18.sp,
+            fontSize = valueSp,
+            lineHeight = (valueSp.value + 3f).sp,
             fontWeight = FontWeight.ExtraBold,
             color = SumoColors.Indigo,
             maxLines = 1,
