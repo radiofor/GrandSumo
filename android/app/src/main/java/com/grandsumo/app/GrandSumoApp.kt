@@ -335,10 +335,8 @@ class GrandSumoApp : Application() {
     }
 
     /**
-     * Runs once per cold launch in the background:
-     *  1. Checks & applies GitHub incremental patches (parallel with SumoDB when both due)
-     *  2. Checks SumoDB live match-day results (smart-cooldown gated)
-     *  3. Updates the Home header last-sync timestamp without shifting layout or showing modal popups.
+     * Runs once per cold launch in the background using the exact same full check pipeline as manual refresh
+     * (cloud patches + JSA banzuke + SumoDB live bouts via ETag/304), so launch sync and manual sync never diverge.
      */
     fun startLaunchAutoSyncIfNeeded() {
         if (!launchSyncTriggered.compareAndSet(false, true)) return
@@ -349,9 +347,9 @@ class GrandSumoApp : Application() {
                 it.copy(progress = SyncProgress(true, "最新データを確認中..."))
             }
             runRefreshLocked(
-                forceLiveCheck = false,
+                forceLiveCheck = true,
                 allowGitHubCooldown = false,
-                showErrors = false
+                showErrors = true
             )
         }
     }

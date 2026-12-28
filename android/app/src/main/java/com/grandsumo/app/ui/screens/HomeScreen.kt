@@ -1004,11 +1004,12 @@ private fun HomeSyncControls(
         !isCapturing && toast != null -> HomeSyncBarMode.FEEDBACK
         else -> HomeSyncBarMode.IDLE
     }
-    val lastSyncLabel = remember(syncState.lastSyncEpochMs, compactTime) {
+    val lastSyncLabel = remember(syncState.lastSyncEpochMs, syncState.lastCheckHadChanges, compactTime) {
         if (syncState.lastSyncEpochMs > 0L) {
             runCatching {
                 val fmt = if (compactTime) HOME_SYNC_TIME_SHORT_FMT else HOME_SYNC_TIME_FMT
-                "更新 " + Instant.ofEpochMilli(syncState.lastSyncEpochMs)
+                val prefix = if (syncState.lastCheckHadChanges == true) "更新済 " else "確認済 "
+                prefix + Instant.ofEpochMilli(syncState.lastSyncEpochMs)
                     .atZone(ZoneId.systemDefault())
                     .format(fmt)
             }.getOrNull()

@@ -721,30 +721,41 @@ class SyncEngine(
         }
     }
 
-    private fun extractManifestPatchId(jsonText: String): String =
-        runCatching { JSONObject(jsonText).optString("latest_patch_id", "").trim() }.getOrDefault("")
+    private fun extractManifestFreshnessKey(jsonText: String): Pair<String, String> =
+        runCatching {
+            val o = JSONObject(jsonText)
+            o.optString("latest_patch_id", "").trim() to o.optString("updated_at", "").trim()
+        }.getOrDefault("" to "")
 
     private fun pickFresherManifest(a: ManifestFetchResult?, b: ManifestFetchResult?): ManifestFetchResult? {
         if (a == null) return b
         if (b == null) return a
-        val pidA = extractManifestPatchId(a.text)
-        val pidB = extractManifestPatchId(b.text)
+        val (pidA, tsA) = extractManifestFreshnessKey(a.text)
+        val (pidB, tsB) = extractManifestFreshnessKey(b.text)
         return when {
             pidA != pidB && pidA.isNotBlank() && pidB.isNotBlank() -> if (pidA > pidB) a else b
+            tsA != tsB && tsA.isNotBlank() && tsB.isNotBlank() -> if (tsA > tsB) a else b
             a.fromAuthoritativeOrigin && !b.fromAuthoritativeOrigin -> a
             else -> b
         }
     }
 
-    /** Races all mainland-friendly CDN & proxy mirrors in parallel so any single working route succeeds in <1s. */
+    /**
+     * Races all mainland-friendly CDN & zero-cache proxy mirrors in parallel.
+     * If a cached jsDelivr edge responds first, waits briefly (up to 1.2s) for the zero-cache origin proxy
+     * and picks whichever manifest has the newer latest_patch_id / updated_at so a stale POP never wins.
+     */
     private suspend fun fetchManifestFromCdnMirrors(): ManifestFetchResult {
         val mirrorBases = MEDIA_CDN_BASES.filter { !it.startsWith("https://raw.githubusercontent.com/") }
         val raceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val parentHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
             if (cause != null) raceScope.cancel()
         }
-        val winner = CompletableDeferred<ManifestFetchResult>()
+        val firstAny = CompletableDeferred<ManifestFetchResult>()
+        val zeroCacheResult = CompletableDeferred<ManifestFetchResult?>()
         val remaining = AtomicInteger(mirrorBases.size)
+        val hasZeroCacheMirror = mirrorBases.any { it.contains("gh-proxy.com") }
+        if (!hasZeroCacheMirror) zeroCacheResult.complete(null)
         try {
             for (cdnBase in mirrorBases) {
                 val isZeroCacheProxy = cdnBase.contains("gh-proxy.com")
@@ -759,23 +770,30 @@ class SyncEngine(
                         if (!obj.has("patches") && !obj.has("artifacts")) {
                             error("Invalid manifest JSON from $cdnBase")
                         }
-                        winner.complete(
-                            ManifestFetchResult(
-                                text = txt,
-                                viaCdnMirror = true,
-                                fromAuthoritativeOrigin = isZeroCacheProxy
-                            )
+                        val res = ManifestFetchResult(
+                            text = txt,
+                            viaCdnMirror = true,
+                            fromAuthoritativeOrigin = isZeroCacheProxy
                         )
+                        if (isZeroCacheProxy) zeroCacheResult.complete(res)
+                        firstAny.complete(res)
                     } catch (ce: CancellationException) {
                         throw ce
                     } catch (t: Throwable) {
+                        if (isZeroCacheProxy) zeroCacheResult.complete(null)
                         if (remaining.decrementAndGet() == 0) {
-                            winner.completeExceptionally(t)
+                            firstAny.completeExceptionally(t)
                         }
                     }
                 }
             }
-            return winner.await()
+            val first = firstAny.await()
+            if (first.fromAuthoritativeOrigin || !hasZeroCacheMirror) {
+                return first
+            }
+            // Give the zero-cache origin proxy a brief 1.2s window to beat any stale jsDelivr edge POP
+            val freshOrigin = withTimeoutOrNull(1_200L) { zeroCacheResult.await() }
+            return pickFresherManifest(first, freshOrigin) ?: first
         } finally {
             parentHandle?.dispose()
             raceScope.cancel()
