@@ -3595,23 +3595,25 @@ class SyncEngine(
                 }
             }
 
-            if (!deferRecompute) {
+            if (upserted > 0 && !deferRecompute) {
                 SumoDatabase.recomputeBanzukeFromTorikumi(d, bashoId)
                 SumoDatabase.recomputeRikishiAggregatesForBasho(d, bashoId)
             }
-            val metaCv = ContentValues().apply {
-                put("key", "last_live_sync_at")
-                put("value", "${bashoId}_d${dayParam} (${Instant.now()})")
-                put("updated_at", Instant.now().toString())
+            if (upserted > 0 || insertedNewBasho) {
+                val metaCv = ContentValues().apply {
+                    put("key", "last_live_sync_at")
+                    put("value", "${bashoId}_d${dayParam} (${Instant.now()})")
+                    put("updated_at", Instant.now().toString())
+                }
+                d.insertWithOnConflict("scrape_meta", null, metaCv, SQLiteDatabase.CONFLICT_REPLACE)
             }
-            d.insertWithOnConflict("scrape_meta", null, metaCv, SQLiteDatabase.CONFLICT_REPLACE)
             d.setTransactionSuccessful()
         } finally {
             d.endTransaction()
         }
         return SliceUpsertOutcome(
             writtenCount = upserted,
-            changed = true,
+            changed = upserted > 0 || insertedNewBasho,
             insertedNewBasho = insertedNewBasho,
             parsedCount = parsed.size,
             rikishiInserted = rikishiInserted
