@@ -692,6 +692,9 @@ class SyncEngine(
             connectTimeout = connectTimeoutMs
             readTimeout = readTimeoutMs
             instanceFollowRedirects = true
+            useCaches = false
+            setRequestProperty("Cache-Control", "no-cache")
+            setRequestProperty("Pragma", "no-cache")
             setRequestProperty("User-Agent", if (urlStr.contains("sumo.or.jp")) MOBILE_BROWSER_UA else "GrandSumoAndroid/1.0")
             setRequestProperty("Accept-Language", "ja,en;q=0.8")
             setRequestProperty("Accept-Encoding", "gzip")
@@ -5063,6 +5066,9 @@ class SyncEngine(
             connectTimeout = connectTimeoutMs
             readTimeout = readTimeoutMs
             instanceFollowRedirects = true
+            useCaches = false
+            setRequestProperty("Cache-Control", "no-cache")
+            setRequestProperty("Pragma", "no-cache")
             setRequestProperty("User-Agent", if (urlStr.contains("sumo.or.jp")) MOBILE_BROWSER_UA else "GrandSumoAndroid/1.0")
             setRequestProperty("Accept-Language", "ja,en;q=0.8")
             setRequestProperty("Accept-Encoding", "gzip")
