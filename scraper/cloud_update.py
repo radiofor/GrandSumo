@@ -3096,10 +3096,21 @@ def update_heya_and_staff_from_jsa(
             return hm, None
 
     fetched_heyas: List[Tuple[Dict[str, Any], str]] = []
+    failed_heyas: List[Dict[str, Any]] = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
         for hm, html in pool.map(_fetch_heya, heya_list):
             if html:
                 fetched_heyas.append((hm, html))
+            else:
+                failed_heyas.append(hm)
+    # Sequential retry pass for transient failures (a dropped page must never wipe that stable's staff)
+    for hm in failed_heyas:
+        time.sleep(2.0)
+        _, html = _fetch_heya(hm)
+        if html:
+            fetched_heyas.append((hm, html))
+        else:
+            print(f"[CloudUpdate] Warning: JSA heya page failed twice, keeping previous data: {hm.get('official_url')}", flush=True)
 
     if len(fetched_heyas) < 35:
         print(f"[CloudUpdate] Warning: JSA heya details incomplete ({len(fetched_heyas)}/{len(heya_list)}); skipping.", flush=True)
@@ -3109,8 +3120,10 @@ def update_heya_and_staff_from_jsa(
     ex_staff_by_prof: Dict[Tuple[str, int], Dict[str, Any]] = {}
     ex_staff_by_key: Dict[Tuple[int, str, str], Dict[str, Any]] = {}
     max_staff_id = 0
+    ex_staff_by_id: Dict[int, Dict[str, Any]] = {}
     for r in conn.execute("SELECT * FROM heya_staff").fetchall():
         d = dict(r)
+        ex_staff_by_id[int(d["id"])] = d
         max_staff_id = max(max_staff_id, int(d["id"]))
         if d.get("official_profile_type") and d.get("official_profile_id") is not None:
             ex_staff_by_prof[(str(d["official_profile_type"]), int(d["official_profile_id"]))] = d
@@ -3136,6 +3149,10 @@ def update_heya_and_staff_from_jsa(
 
     for hm, html in fetched_heyas:
         h_row, staff_rows, roster_rows = parse_heya_detail(hm, html)
+        # Every stable has at least a 師匠; an empty parse means a broken/maintenance page -> keep old data
+        if not any(sr.get("role") == "shisho" for sr in staff_rows):
+            print(f"[CloudUpdate] Warning: JSA heya page parsed without 師匠, keeping previous data: {hm.get('official_url')}", flush=True)
+            continue
         active_heya_ids.add(int(h_row["heya_id"]))
         conn.execute(
             """
@@ -3242,8 +3259,20 @@ def update_heya_and_staff_from_jsa(
                 if fresh.get("official_profile_url") and fresh.get("official_profile_type"):
                     new_staff_to_fetch.append(fresh)
 
+    # Carry over previous staff of listed stables whose page could not be fetched/parsed this run
+    listed_heya_ids = {int(hm["heya_id"]) for hm in heya_list}
+    for d in sorted(ex_staff_by_id.values(), key=lambda x: int(x["id"])):
+        hid_keep = int(d["heya_id"])
+        if hid_keep in listed_heya_ids and hid_keep not in active_heya_ids:
+            kept = dict(d)
+            if int(kept["id"]) in used_staff_ids:
+                max_staff_id += 1
+                kept["id"] = max_staff_id
+            used_staff_ids.add(int(kept["id"]))
+            new_staff_rows.append(kept)
+
     # When every listed stable was scraped cleanly, prune closed stables from active roster
-    if len(fetched_heyas) == len(heya_list) and active_heya_ids:
+    if len(active_heya_ids) == len(heya_list) and active_heya_ids:
         h_ph = ",".join("?" for _ in active_heya_ids)
         conn.execute(f"DELETE FROM heya_rikishi_roster WHERE heya_id NOT IN ({h_ph})", tuple(sorted(active_heya_ids)))
 
