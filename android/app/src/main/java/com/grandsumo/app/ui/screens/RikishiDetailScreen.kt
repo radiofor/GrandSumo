@@ -99,6 +99,7 @@ import com.grandsumo.app.ui.components.formatRecordLineNoSplit
 import com.grandsumo.app.ui.components.normalizeCompactRankName
 import com.grandsumo.app.ui.components.parseJapaneseBashoId
 import com.grandsumo.app.ui.components.sumoOpaqueCrossfade
+import com.grandsumo.app.ui.theme.AdaptiveGridRow
 import com.grandsumo.app.ui.theme.HoshiStrip
 import com.grandsumo.app.ui.theme.LocalDataRevision
 import com.grandsumo.app.ui.theme.LocalSumoImage
@@ -133,6 +134,20 @@ private val BANZUKE_GUIDE_LABELS = listOf(
     "横綱", "大関", "関脇", "小結", "前頭",
     "十両", "幕下", "三段目", "序二段", "序ノ口"
 )
+
+private data class RelatedRikishiGroup(
+    val canonicalType: String,
+    val badgeLabel: String,
+    val heading: String,
+    val items: List<RelatedRikishiItem>
+)
+
+private fun classifyRelatedType(relationType: String, sectionTitle: String): String = when {
+    relationType == "same_heya" || relationType.contains("heya", ignoreCase = true) || sectionTitle.contains("部屋") -> "same_heya"
+    relationType == "same_birth_year" || relationType.contains("year", ignoreCase = true) || sectionTitle.contains("年生") || sectionTitle.contains("生まれ") -> "same_birth_year"
+    relationType == "same_shusshin" || relationType.contains("shusshin", ignoreCase = true) || sectionTitle.contains("出身") -> "same_shusshin"
+    else -> "other"
+}
 
 private data class ShikonaStageStats(
     val stageNumber: Int,
@@ -1520,6 +1535,54 @@ private fun ProfileBasicTab(
     val displayFullShikona = remember(p.shikona, p.shikonaHistorySumodb) {
         resolveFullProfileShikona(p.shikona, p.shikonaHistorySumodb)
     }
+    val basicLayout = LocalSumoWindowLayout.current
+    val relatedCols = if (basicLayout.contentWidthDp >= 640.dp) 2 else 1
+    val relatedGroups = remember(related, p.heyaName) {
+        if (related.isEmpty()) emptyList()
+        else {
+            val orderMap = mapOf("same_heya" to 0, "same_shusshin" to 1, "same_birth_year" to 2, "other" to 3)
+            related
+                .groupBy { classifyRelatedType(it.relationType, it.sectionTitle) }
+                .entries
+                .sortedBy { orderMap[it.key] ?: 9 }
+                .map { (typeKey, groupItems) ->
+                    val rawTitle = groupItems.firstOrNull()?.sectionTitle?.trim().orEmpty()
+                    val cleanTitle = rawTitle.removeSuffix("の他の力士").trim()
+                    when (typeKey) {
+                        "same_heya" -> {
+                            val heyaDisp = formatHeyaName(p.heyaName, withSuffix = true)
+                            RelatedRikishiGroup(
+                                canonicalType = typeKey,
+                                badgeLabel = "同部屋",
+                                heading = if (!heyaDisp.isNullOrBlank()) "${heyaDisp}の主な力士" else rawTitle.ifBlank { "同じ部屋の主な力士" },
+                                items = groupItems
+                            )
+                        }
+                        "same_shusshin" -> RelatedRikishiGroup(
+                            canonicalType = typeKey,
+                            badgeLabel = "同郷",
+                            heading = cleanTitle.ifBlank { "同じ出身の力士" },
+                            items = groupItems
+                        )
+                        "same_birth_year" -> RelatedRikishiGroup(
+                            canonicalType = typeKey,
+                            badgeLabel = "同年生",
+                            heading = cleanTitle.ifBlank { "同じ年生まれの力士" },
+                            items = groupItems
+                        )
+                        else -> RelatedRikishiGroup(
+                            canonicalType = typeKey,
+                            badgeLabel = "関連",
+                            heading = cleanTitle.ifBlank { "その他の関連力士" },
+                            items = groupItems
+                        )
+                    }
+                }
+        }
+    }
+    val relatedGroupRows = remember(relatedGroups, relatedCols) {
+        relatedGroups.map { g -> g to g.items.chunked(relatedCols) }
+    }
 
     val captureTarget = rememberLazyCaptureTarget(
         listState = listState,
@@ -1945,117 +2008,161 @@ private fun ProfileBasicTab(
                 }
             }
 
-            if (related.isNotEmpty()) {
-                item {
-                    val relatedCats = remember(related) {
-                        related.map { rel ->
-                            when {
-                                rel.relationType.contains("heya", ignoreCase = true) || rel.sectionTitle.contains("部屋") -> "同部屋"
-                                rel.relationType.contains("birth", ignoreCase = true) || rel.relationType.contains("shusshin", ignoreCase = true) || rel.sectionTitle.contains("出身") -> "同郷"
-                                rel.relationType.contains("year", ignoreCase = true) || rel.sectionTitle.contains("年生") || rel.sectionTitle.contains("同い年") -> "同年生"
-                                else -> "関連"
-                            }
-                        }.distinct()
-                    }
-                    val relBannerTitle = if (relatedCats.isNotEmpty() && relatedCats.none { it == "関連" }) {
-                        "関連力士（${relatedCats.joinToString("・")}）"
+            if (relatedGroupRows.isNotEmpty()) {
+                item(key = "rel_main_hdr") {
+                    val distinctCount = remember(related) { related.mapTo(HashSet(related.size)) { it.targetNskId }.size }
+                    val trailingText = if (relatedGroups.size > 1) {
+                        "${relatedGroups.size}区分・${distinctCount}名"
                     } else {
-                        "関連力士"
+                        "${distinctCount}名"
                     }
-                    SectionBanner(relBannerTitle, "${related.size}名")
+                    SectionBanner("関連力士", trailingText)
                 }
-                itemsIndexed(related, key = { idx, rel -> "rel_${rel.relationType}_${rel.targetNskId}_$idx" }) { _, rel ->
-                    val relTag = remember(rel.relationType, rel.sectionTitle) {
-                        when {
-                            rel.relationType.contains("heya", ignoreCase = true) || rel.sectionTitle.contains("部屋") -> "同部屋"
-                            rel.relationType.contains("birth", ignoreCase = true) || rel.relationType.contains("shusshin", ignoreCase = true) || rel.sectionTitle.contains("出身") -> "同郷"
-                            rel.relationType.contains("year", ignoreCase = true) || rel.sectionTitle.contains("年生") || rel.sectionTitle.contains("同い年") -> "同年生"
-                            else -> rel.sectionTitle.ifBlank { null }
-                        }
+                relatedGroupRows.forEachIndexed { groupIdx, (group, chunkedRows) ->
+                    val (badgeBg, badgeFg) = when (group.canonicalType) {
+                        "same_heya" -> SumoColors.IndigoSoft to SumoColors.Indigo
+                        "same_shusshin" -> SumoColors.GoldSoft to SumoColors.AwardGold
+                        "same_birth_year" -> Color(0xFFEFF3FA) to SumoColors.IndigoMid
+                        else -> Color(0xFFF2F4F7) to SumoColors.MutedText
                     }
-                    val relDetail = remember(relTag, rel.targetInfo) {
-                        val info = rel.targetInfo?.trim()?.ifBlank { null }
-                        when (relTag) {
-                            "同部屋" -> formatHeyaName(info, withSuffix = true) ?: info
-                            else -> info
-                        }
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 2.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(SumoColors.CardBg)
-                            .border(0.5.dp, SumoColors.TableBorder, RoundedCornerShape(10.dp))
-                            .let { m -> if (rel.targetRikishiId != null) m.clickable { onOpenRikishi(rel.targetRikishiId) } else m }
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                    item(key = "rel_grp_${group.canonicalType}_$groupIdx") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(
+                                    start = 12.dp,
+                                    end = 12.dp,
+                                    top = if (groupIdx == 0) 2.dp else 10.dp,
+                                    bottom = 3.dp
+                                ),
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(badgeBg)
+                                    .border(0.6.dp, badgeFg.copy(alpha = 0.28f), RoundedCornerShape(5.dp))
+                                    .padding(horizontal = 6.5.dp, vertical = 2.5.dp),
+                                contentAlignment = Alignment.Center
                             ) {
-                                if (!rel.targetRank.isNullOrBlank()) {
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(4.dp))
-                                            .background(SumoColors.IndigoSoft)
-                                            .padding(horizontal = 5.dp, vertical = 1.5.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = rel.targetRank,
-                                            style = SumoTightTextStyle,
-                                            fontSize = 10.sp,
-                                            lineHeight = 12.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = SumoColors.Indigo,
-                                            maxLines = 1,
-                                            softWrap = false
-                                        )
-                                    }
-                                }
                                 Text(
-                                    text = rel.targetShikona,
+                                    text = group.badgeLabel,
                                     style = SumoTightTextStyle,
-                                    fontSize = 13.5.sp,
-                                    lineHeight = 16.sp,
-                                    color = if (rel.targetRikishiId != null) SumoColors.Link else SumoColors.Heading,
-                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 10.5.sp,
+                                    lineHeight = 12.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = badgeFg,
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false)
+                                    softWrap = false
                                 )
                             }
-                            if (relTag != null || !relDetail.isNullOrBlank()) {
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                            Text(
+                                text = group.heading,
+                                style = SumoTightTextStyle,
+                                fontSize = 12.sp,
+                                lineHeight = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = SumoColors.Heading,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = "${group.items.size}名",
+                                style = SumoTightTextStyle,
+                                fontSize = 11.sp,
+                                lineHeight = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = SumoColors.MutedText,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                    itemsIndexed(
+                        items = chunkedRows,
+                        key = { rIdx, row -> "rel_${group.canonicalType}_${row.first().targetNskId}_$rIdx" }
+                    ) { _, rowItems ->
+                        AdaptiveGridRow(
+                            rowItems = rowItems,
+                            columns = relatedCols,
+                            horizontalSpacing = 8.dp,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
+                        ) { rel, itemMod ->
+                            val relDetail = remember(group.canonicalType, rel.targetInfo, rel.targetBirthplace) {
+                                val rawInfo = rel.targetInfo?.trim()?.ifBlank { null }
+                                when (group.canonicalType) {
+                                    "same_heya" -> formatBirthplace(rel.targetBirthplace, compact = true)
+                                        ?: formatHeyaName(rawInfo, withSuffix = true)
+                                        ?: rawInfo
+                                    "same_shusshin" -> formatBirthplace(rawInfo, compact = true) ?: rawInfo
+                                    else -> rawInfo
+                                }
+                            }
+                            Row(
+                                modifier = itemMod
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(SumoColors.CardBg)
+                                    .border(0.6.dp, SumoColors.TableBorder, RoundedCornerShape(10.dp))
+                                    .let { m -> if (rel.targetRikishiId != null) m.clickable { onOpenRikishi(rel.targetRikishiId) } else m }
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                horizontalArrangement = Arrangement.spacedBy(9.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                LocalSumoImage(
+                                    db = db,
+                                    localPath = rel.targetThumbPath,
+                                    contentDescription = rel.targetShikona,
+                                    modifier = Modifier
+                                        .width(36.dp)
+                                        .height(45.dp)
+                                        .clip(RoundedCornerShape(7.dp))
+                                        .border(0.5.dp, SumoColors.TableBorder, RoundedCornerShape(7.dp)),
+                                    contentScale = ContentScale.Crop,
+                                    alignment = Alignment.TopCenter,
+                                    placeholderText = rel.targetShikona,
+                                    maxDecodePx = 140
+                                )
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(3.5.dp)
                                 ) {
-                                    if (relTag != null) {
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(4.dp))
-                                                .background(if (relTag == "同部屋") SumoColors.GoldSoft else Color(0xFFF2F4F7))
-                                                .padding(horizontal = 5.dp, vertical = 1.5.dp),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Text(
-                                                text = relTag,
-                                                style = SumoTightTextStyle,
-                                                fontSize = 9.5.sp,
-                                                lineHeight = 11.5.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = if (relTag == "同部屋") SumoColors.AwardGold else SumoColors.MutedText,
-                                                maxLines = 1,
-                                                softWrap = false
-                                            )
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (!rel.targetRank.isNullOrBlank()) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(4.dp))
+                                                    .background(SumoColors.IndigoSoft)
+                                                    .padding(horizontal = 5.dp, vertical = 1.5.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = rel.targetRank,
+                                                    style = SumoTightTextStyle,
+                                                    fontSize = 10.sp,
+                                                    lineHeight = 12.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = SumoColors.Indigo,
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
+                                            }
                                         }
+                                        Text(
+                                            text = rel.targetShikona,
+                                            style = SumoTightTextStyle,
+                                            fontSize = 13.5.sp,
+                                            lineHeight = 16.sp,
+                                            color = if (rel.targetRikishiId != null) SumoColors.Link else SumoColors.Heading,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
                                     }
                                     if (!relDetail.isNullOrBlank()) {
                                         Text(
@@ -2065,15 +2172,14 @@ private fun ProfileBasicTab(
                                             lineHeight = 14.sp,
                                             color = SumoColors.MutedText,
                                             maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false)
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                 }
+                                if (rel.targetRikishiId != null) {
+                                    ChevronGlyph(isLeft = false, color = SumoColors.MutedText, size = 10.5.dp)
+                                }
                             }
-                        }
-                        if (rel.targetRikishiId != null) {
-                            ChevronGlyph(isLeft = false, color = SumoColors.MutedText, size = 11.dp)
                         }
                     }
                 }

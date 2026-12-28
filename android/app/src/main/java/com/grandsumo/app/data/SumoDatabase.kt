@@ -3875,7 +3875,10 @@ class SumoDatabase(private val context: Context) {
         d.rawQuery(
             """
             SELECT rr.relation_type, rr.section_title, rr.target_nsk_id, r.id AS target_rid,
-                   rr.target_rank, rr.target_shikona, rr.target_info
+                   COALESCE(NULLIF(r.current_rank, ''), rr.target_rank) AS target_rank,
+                   rr.target_shikona, rr.target_info,
+                   r.thumb_local_path AS target_thumb,
+                   r.shusshin AS target_shusshin
             FROM rikishi_related rr
             LEFT JOIN rikishi r ON r.nsk_id = rr.target_nsk_id
             WHERE rr.source_nsk_id = ?
@@ -3892,7 +3895,9 @@ class SumoDatabase(private val context: Context) {
                         targetRikishiId = c.intOrNull("target_rid"),
                         targetRank = c.str("target_rank"),
                         targetShikona = c.str("target_shikona") ?: "",
-                        targetInfo = c.str("target_info")
+                        targetInfo = c.str("target_info"),
+                        targetThumbPath = c.str("target_thumb"),
+                        targetBirthplace = c.str("target_shusshin")
                     )
                 )
             }

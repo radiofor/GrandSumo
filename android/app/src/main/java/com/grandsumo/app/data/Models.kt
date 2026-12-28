@@ -285,7 +285,9 @@ data class RelatedRikishiItem(
     val targetRikishiId: Int?,
     val targetRank: String?,
     val targetShikona: String,
-    val targetInfo: String?
+    val targetInfo: String?,
+    val targetThumbPath: String? = null,
+    val targetBirthplace: String? = null
 )
 
 @Immutable
