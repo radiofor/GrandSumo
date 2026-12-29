@@ -3141,12 +3141,23 @@ class SumoDatabase(private val context: Context) {
                     if (idx == 0) bashoId else uniqueOpps[idx - 1].toString()
                 }
                 d.rawQuery(
-                    "SELECT rikishi_id, record_raw FROM banzuke WHERE basho_id = ? AND rikishi_id IN ($placeholders)",
+                    "SELECT rikishi_id, record_raw, wins, losses, absences FROM banzuke WHERE basho_id = ? AND rikishi_id IN ($placeholders)",
                     args
                 ).use { c ->
                     while (c.moveToNext()) {
-                        val rec = c.getString(1)
-                        if (!rec.isNullOrBlank()) oppBashoRec[c.getInt(0)] = rec
+                        val rawRec = if (c.isNull(1)) null else normalizeOpponentBashoRecord(c.getString(1))
+                        val resolved = rawRec ?: if (!c.isNull(2) && !c.isNull(3)) {
+                            val w = c.getInt(2)
+                            val l = c.getInt(3)
+                            val abs = if (c.isNull(4)) 0 else c.getInt(4)
+                            when {
+                                w == 0 && l == 0 && abs == 0 -> null
+                                w == 0 && l == 0 && abs > 0 -> if (abs >= 15) "全休" else "${abs}休"
+                                abs > 0 -> "${w}勝${l}敗${abs}休"
+                                else -> "${w}勝${l}敗"
+                            }
+                        } else null
+                        if (!resolved.isNullOrBlank()) oppBashoRec[c.getInt(0)] = resolved
                     }
                 }
             }
@@ -3191,7 +3202,8 @@ class SumoDatabase(private val context: Context) {
                 opponentId = oppId,
                 opponentRank = if (iAmEast) b.westRank else b.eastRank,
                 opponentShikona = if (iAmEast) b.westShikona else b.eastShikona,
-                opponentRecordRaw = (if (iAmEast) b.westRecordRaw else b.eastRecordRaw)?.ifBlank { null } ?: oppBashoRec[oppId],
+                opponentRecordRaw = oppBashoRec[oppId]
+                    ?: normalizeOpponentBashoRecord(if (iAmEast) b.westRecordRaw else b.eastRecordRaw),
                 youtubeUrl = b.youtubeUrl,
                 h2hWins = h2h.winsFirst,
                 h2hLosses = h2h.winsSecond,
@@ -4237,6 +4249,25 @@ class SumoDatabase(private val context: Context) {
     companion object {
         const val REQUIRED_DB_SCHEMA_VERSION = 1
         private val SANSHO_EMBEDDED_AWARD_REGEX = Regex("\\s*[優同準技殊敢]+\\s*")
+        private val OPP_RETIRED_PREFIX_REGEX = Regex("\\s*(?:【引退】|\\[引退])\\s*")
+        private val OPP_COMPOSITE_FINAL_REGEX = Regex("[\\(（]([^()（）]*[勝敗休分預][^()（）]*)[\\)）]\\s*$")
+
+        private fun normalizeOpponentBashoRecord(raw: String?): String? {
+            var s = raw?.trim()?.ifBlank { null } ?: return null
+            val hadRetired = s.contains("引退")
+            // Strip 【引退】 / [引退] prefix before extracting clean record
+            s = s.replace(OPP_RETIRED_PREFIX_REGEX, " ").trim()
+            // For torikumi fallback strings like "0勝2敗 (0勝3敗4休)", prefer the basho-final parenthesized record
+            val compMatch = OPP_COMPOSITE_FINAL_REGEX.find(s)
+            if (compMatch != null && compMatch.range.first > 0) {
+                s = compMatch.groupValues[1].trim()
+            }
+            s = s.replace(SANSHO_EMBEDDED_AWARD_REGEX, " ").trim()
+            while (s.length >= 2 && ((s.first() == '(' && s.last() == ')') || (s.first() == '（' && s.last() == '）'))) {
+                s = s.substring(1, s.length - 1).trim()
+            }
+            return s.ifBlank { if (hadRetired) "引退" else null }
+        }
 
         private val COVID_CONTINUING_ABSENCES: Set<Pair<Int, String>> = setOf(
             6 to "202207",     // 玉鷲 一朗 (JSA COVID quarantine non-breaking ruling)
