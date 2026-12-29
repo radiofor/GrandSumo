@@ -160,6 +160,7 @@ class GrandSumoApp : Application() {
     @Volatile private var lastSuccessfulFullSyncLoaded = false
     @Volatile private var lastSyncAttemptEpochMs = 0L
     @Volatile private var lastNetworkRecoveryTriggerMs = 0L
+    @Volatile private var lastFailedNetworkHandle: Long? = null
     @Volatile private var pendingAutoRetry = false
     @Volatile private var autoRetryCount = 0
     private var daily2355SchedulerJob: Job? = null
@@ -563,8 +564,12 @@ class GrandSumoApp : Application() {
 
             val lastOk = lastSuccessfulFullSyncEpochMs
             val latestCheckpoint = computeLatest2355CheckpointEpochMs(now)
+            val curValidatedHandle = currentValidatedNetworkHandle()
+            val networkRecoveredOrSwitched = curValidatedHandle != null &&
+                (lastFailedNetworkHandle == null || curValidatedHandle != lastFailedNetworkHandle)
 
             val shouldTrigger = when {
+                pendingAutoRetry && networkRecoveredOrSwitched && sinceAttempt >= NETWORK_RECOVERY_MIN_GAP_MS -> true
                 pendingAutoRetry && sinceAttempt >= RESUME_RETRY_COOLDOWN_MS -> true
                 lastOk < latestCheckpoint && sinceAttempt >= RESUME_RETRY_COOLDOWN_MS -> true
                 (now - lastOk) >= RESUME_REGULAR_INTERVAL_MS && sinceAttempt >= RESUME_RETRY_COOLDOWN_MS -> true
@@ -644,6 +649,7 @@ class GrandSumoApp : Application() {
         }
         lastSuccessfulFullSyncLoaded = true
         pendingAutoRetry = false
+        lastFailedNetworkHandle = null
         autoRetryCount = 0
         retryBackoffJob?.cancel()
         retryBackoffJob = null
@@ -657,6 +663,7 @@ class GrandSumoApp : Application() {
 
     private fun markAutoSyncRetryableFailure() {
         pendingAutoRetry = true
+        lastFailedNetworkHandle = currentValidatedNetworkHandle()
         if (!isAppInForeground) return
         ensureNetworkRecoveryCallbackRegistered()
         if (autoRetryCount < RETRY_BACKOFF_DELAYS_MS.size && retryBackoffJob?.isActive != true) {
@@ -676,26 +683,45 @@ class GrandSumoApp : Application() {
         }
     }
 
-    private fun isNetworkCurrentlyValidated(cm: ConnectivityManager): Boolean {
+    /** Returns the active network's handle only if it currently has validated internet access, else null. */
+    private fun currentValidatedNetworkHandle(): Long? {
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return null
         return runCatching {
-            val active = cm.activeNetwork ?: return false
-            val caps = cm.getNetworkCapabilities(active) ?: return false
-            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            val active = cm.activeNetwork ?: return null
+            val caps = cm.getNetworkCapabilities(active) ?: return null
+            if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
                 caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-        }.getOrDefault(false)
+            ) {
+                active.networkHandle
+            } else {
+                null
+            }
+        }.getOrNull()
     }
 
     private fun ensureNetworkRecoveryCallbackRegistered() {
         if (registeredNetworkCallback != null || !isAppInForeground || !pendingAutoRetry) return
         val cm = getSystemService(ConnectivityManager::class.java) ?: return
-        // Only trigger immediate recovery retry after actual network loss/reconnection (or if initially offline),
-        // so transient server 503s while online rely on 2m -> 10m -> 30m exponential backoff instead of rapid loops.
-        val initiallyOffline = !isNetworkCurrentlyValidated(cm)
+        // Trigger immediate recovery retry whenever:
+        // 1) device was offline when sync failed and internet becomes validated; or
+        // 2) active network is lost and later regained; or
+        // 3) user switches to a different validated network (e.g. broken Wi-Fi -> 5G / VPN toggled).
+        // Same-network server hiccups do NOT re-trigger this callback and fall back to 2m -> 10m -> 30m backoff.
+        val initialHandle = lastFailedNetworkHandle
         val callback = object : ConnectivityManager.NetworkCallback() {
-            @Volatile private var sawNetworkLoss = initiallyOffline
+            @Volatile private var baselineHandle: Long? = initialHandle
+            @Volatile private var sawNetworkLoss = (initialHandle == null)
+
+            override fun onAvailable(network: Network) {
+                val prev = baselineHandle
+                if (prev == null || network.networkHandle != prev) {
+                    sawNetworkLoss = true
+                }
+            }
 
             override fun onLost(network: Network) {
                 sawNetworkLoss = true
+                baselineHandle = null
             }
 
             override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
@@ -705,7 +731,10 @@ class GrandSumoApp : Application() {
                     sawNetworkLoss = true
                     return
                 }
-                if (!sawNetworkLoss) return
+                val handle = network.networkHandle
+                val switchedNetwork = baselineHandle == null || handle != baselineHandle
+                if (!sawNetworkLoss && !switchedNetwork) return
+                baselineHandle = handle
                 sawNetworkLoss = false
                 scheduleDebouncedNetworkRecoveryRetry()
             }
