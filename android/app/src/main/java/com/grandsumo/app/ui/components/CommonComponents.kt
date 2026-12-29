@@ -949,11 +949,17 @@ fun SectionBanner(
     topPadding: Dp = 14.dp,
     centerContent: (@Composable () -> Unit)? = null
 ) {
+    val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
+    val textDamp = if (centerContent != null && fontScale > 1.15f) {
+        (1.15f / fontScale).coerceIn(0.82f, 1f)
+    } else {
+        1f
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(start = horizontalPadding, end = horizontalPadding, top = topPadding, bottom = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (centerContent != null) 6.dp else 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Row(
@@ -972,8 +978,8 @@ fun SectionBanner(
                 title,
                 style = SumoTightTextStyle,
                 color = SumoColors.Heading,
-                fontSize = 14.sp,
-                lineHeight = 17.sp,
+                fontSize = (14f * textDamp).sp,
+                lineHeight = (17f * textDamp).sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -992,8 +998,8 @@ fun SectionBanner(
                 trailing,
                 style = SumoTightTextStyle,
                 color = SumoColors.MutedText,
-                fontSize = 11.sp,
-                lineHeight = 14.sp,
+                fontSize = (11f * textDamp).sp,
+                lineHeight = (14f * textDamp).sp,
                 maxLines = 1,
                 softWrap = false
             )

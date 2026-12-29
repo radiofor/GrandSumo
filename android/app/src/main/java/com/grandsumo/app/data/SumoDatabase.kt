@@ -3272,11 +3272,11 @@ class SumoDatabase(private val context: Context) {
                             day = c.getInt(3),
                             boutDate = c.getString(4),
                             isPlayoff = c.getInt(5) == 1,
-                            myRank = if (iAmEast) c.getString(7) else c.getString(10),
+                            myRank = cleanSanyakuRankJp(if (iAmEast) c.getString(7) else c.getString(10)),
                             myShikona = (if (iAmEast) c.getString(8) else c.getString(11)) ?: "",
                             myResultMark = mark,
                             opponentId = if (iAmEast) c.getInt(9) else eId,
-                            opponentRank = if (iAmEast) c.getString(10) else c.getString(7),
+                            opponentRank = cleanSanyakuRankJp(if (iAmEast) c.getString(10) else c.getString(7)),
                             opponentShikona = (if (iAmEast) c.getString(11) else c.getString(8)) ?: "",
                             kimariteName = c.getString(14) ?: kimariteName,
                             youtubeUrl = c.getString(15),
@@ -7479,14 +7479,49 @@ class SumoDatabase(private val context: Context) {
                 }
             }
             val bid = latestId?.takeIf { it.isNotBlank() } ?: return@withDb false
-            val start = startDate?.trim()?.takeIf { it.length >= 10 }?.let {
+            val todayJst = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Tokyo"))
+            var start = startDate?.trim()?.takeIf { it.length >= 10 }?.let {
                 runCatching { java.time.LocalDate.parse(it.substring(0, 10)) }.getOrNull()
-            } ?: return@withDb false
+            }
+            if (start == null) {
+                // Fallback when basho was live-inserted before start_date was populated: infer from torikumi bout_date
+                d.rawQuery(
+                    """
+                    SELECT day, bout_date FROM torikumi
+                    WHERE basho_id = ? AND is_playoff = 0 AND bout_date IS NOT NULL AND LENGTH(bout_date) >= 10
+                    ORDER BY day ASC LIMIT 1
+                    """,
+                    arrayOf(bid)
+                ).use { c ->
+                    if (c.moveToFirst()) {
+                        val dNum = c.getInt(0)
+                        val bDate = runCatching {
+                            java.time.LocalDate.parse(c.getString(1).trim().substring(0, 10))
+                        }.getOrNull()
+                        if (bDate != null && dNum in 1..15) {
+                            start = bDate.minusDays((dNum - 1).toLong())
+                        }
+                    }
+                }
+            }
+            if (start == null) {
+                // Last-resort heuristic when no dates exist yet: treat current JST YYYYMM basho as active if < 15 days synced
+                val curYm = String.format(java.util.Locale.US, "%04d%02d", todayJst.year, todayJst.monthValue)
+                if (bid != curYm) return@withDb false
+                var maxDay = 0
+                d.rawQuery(
+                    "SELECT COALESCE(MAX(day), 0) FROM torikumi WHERE basho_id = ? AND division_code = 1 AND is_playoff = 0",
+                    arrayOf(bid)
+                ).use { c ->
+                    if (c.moveToFirst()) maxDay = c.getInt(0)
+                }
+                return@withDb maxDay < 15
+            }
+            val startLocal = start!!
             val end = endDate?.trim()?.takeIf { it.length >= 10 }?.let {
                 runCatching { java.time.LocalDate.parse(it.substring(0, 10)) }.getOrNull()
-            } ?: start.plusDays(14)
-            val todayJst = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Tokyo"))
-            if (!todayJst.isBefore(start.minusDays(2)) && !todayJst.isAfter(end)) {
+            } ?: startLocal.plusDays(14)
+            if (!todayJst.isBefore(startLocal.minusDays(2)) && !todayJst.isAfter(end)) {
                 return@withDb true
             }
             if (todayJst.isAfter(end) && !todayJst.isAfter(end.plusDays(7))) {

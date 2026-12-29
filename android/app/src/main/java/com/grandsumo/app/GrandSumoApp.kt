@@ -152,16 +152,21 @@ class GrandSumoApp : Application() {
     private var activeSyncJob: Job? = null
     private val manualFeedbackRequested = AtomicBoolean(false)
     private val launchSyncTriggered = AtomicBoolean(false)
+    private val launchSyncAttempted = AtomicBoolean(false)
     private var toastDismissJob: Job? = null
 
     // Foreground daily 23:55 scheduler, resume catch-up, and failure self-healing state
-    @Volatile private var isAppInForeground = false
+    private val foregroundOwners = LinkedHashSet<Int>()
+    private val isAppInForeground: Boolean get() = foregroundOwners.isNotEmpty()
     @Volatile private var lastSuccessfulFullSyncEpochMs = 0L
     @Volatile private var lastSuccessfulFullSyncLoaded = false
     @Volatile private var lastSyncAttemptEpochMs = 0L
     @Volatile private var lastNetworkRecoveryTriggerMs = 0L
     @Volatile private var lastFailedNetworkHandle: Long? = null
+    private var networkRecoveryBaselineHandle: Long? = null
+    private var networkRecoverySawLoss = false
     @Volatile private var pendingAutoRetry = false
+    @Volatile private var pendingNetworkRecoveryRetry = false
     @Volatile private var autoRetryCount = 0
     private var daily2355SchedulerJob: Job? = null
     private var retryBackoffJob: Job? = null
@@ -174,10 +179,15 @@ class GrandSumoApp : Application() {
         database = SumoDatabase(applicationContext)
         syncEngine = SyncEngine(applicationContext, database)
         // Load SharedPreferences off Main Thread so Application.onCreate() never blocks TTID on disk I/O
-        appScope.launch(Dispatchers.IO) {
-            val summary = runCatching { syncEngine.getLastCheckSummary() }.getOrNull()
-            val lastOkMs = runCatching { syncEngine.getLastSuccessfulFullSyncEpochMs() }.getOrDefault(0L)
-            lastSuccessfulFullSyncEpochMs = lastOkMs
+        appScope.launch {
+            val (summary, lastOkMs) = withContext(Dispatchers.IO) {
+                val s = runCatching { syncEngine.getLastCheckSummary() }.getOrNull()
+                val ok = runCatching { syncEngine.getLastSuccessfulFullSyncEpochMs() }.getOrDefault(0L)
+                s to ok
+            }
+            if (lastOkMs > lastSuccessfulFullSyncEpochMs) {
+                lastSuccessfulFullSyncEpochMs = lastOkMs
+            }
             lastSuccessfulFullSyncLoaded = true
             if (summary != null && summary.checkedAtMs > 0L) {
                 val initKind = when (summary.outcomeKind) {
@@ -192,7 +202,9 @@ class GrandSumoApp : Application() {
                         else -> SyncFeedbackKind.UP_TO_DATE
                     }
                 }
-                if (initKind == SyncFeedbackKind.ERROR || initKind == SyncFeedbackKind.WARNING) {
+                if (lastSyncAttemptEpochMs == 0L && !syncInFlight.get() &&
+                    (initKind == SyncFeedbackKind.ERROR || initKind == SyncFeedbackKind.WARNING)
+                ) {
                     pendingAutoRetry = true
                 }
                 _syncState.update { st ->
@@ -393,6 +405,9 @@ class GrandSumoApp : Application() {
     fun startUnifiedRefresh() {
         retryBackoffJob?.cancel()
         retryBackoffJob = null
+        networkDebounceJob?.cancel()
+        networkDebounceJob = null
+        pendingNetworkRecoveryRetry = false
         autoRetryCount = 0
         if (!syncInFlight.compareAndSet(false, true)) {
             // If cold-launch auto-sync is already running, promote it so completion ALWAYS shows feedback!
@@ -426,14 +441,23 @@ class GrandSumoApp : Application() {
      * and suspends the caller only to await completion for PullToRefreshBox.
      */
     suspend fun runFastLiveRefresh() {
+        // When a previous cloud/live failure is awaiting recovery, run a full check (allowGitHubCooldown = false)
+        // so the user's pull-to-refresh cleanly heals both cloud and live state instead of leaving retry flags half-cleared.
+        val allowCooldown = !pendingAutoRetry
         retryBackoffJob?.cancel()
         retryBackoffJob = null
+        networkDebounceJob?.cancel()
+        networkDebounceJob = null
+        pendingNetworkRecoveryRetry = false
         autoRetryCount = 0
         val jobToAwait = if (!syncInFlight.compareAndSet(false, true)) {
             manualFeedbackRequested.set(true)
+            if (!allowCooldown && inFlightAllowedCooldown.get()) {
+                pendingFullRefresh.set(true)
+            }
             activeSyncJob
         } else {
-            inFlightAllowedCooldown.set(true)
+            inFlightAllowedCooldown.set(allowCooldown)
             manualFeedbackRequested.set(true)
             _syncState.update {
                 it.copy(
@@ -444,7 +468,7 @@ class GrandSumoApp : Application() {
             appScope.launch {
                 runRefreshLocked(
                     forceLiveCheck = true,
-                    allowGitHubCooldown = true,
+                    allowGitHubCooldown = allowCooldown,
                     showErrors = true
                 )
             }.also { activeSyncJob = it }
@@ -464,7 +488,12 @@ class GrandSumoApp : Application() {
         if (!launchSyncTriggered.compareAndSet(false, true)) return
         appScope.launch {
             delay(600L)
+            launchSyncAttempted.set(true)
             if (!syncInFlight.compareAndSet(false, true)) return@launch
+            retryBackoffJob?.cancel()
+            retryBackoffJob = null
+            networkDebounceJob?.cancel()
+            networkDebounceJob = null
             inFlightAllowedCooldown.set(false)
             _syncState.update {
                 it.copy(progress = SyncProgress(true, "最新データを確認中..."))
@@ -501,8 +530,8 @@ class GrandSumoApp : Application() {
         }
     }
 
-    /** Computes ms until the next local 23:55:05 trigger from [nowMs]. */
-    private fun computeMillisUntilNext2355(
+    /** Computes epoch ms of the next local 23:55:05 trigger strictly after [nowMs]. */
+    private fun computeNext2355TargetEpochMs(
         nowMs: Long,
         zone: ZoneId = ZoneId.systemDefault()
     ): Long {
@@ -512,7 +541,7 @@ class GrandSumoApp : Application() {
             .atZone(zone)
             .toInstant()
             .toEpochMilli()
-        val nextTarget = if (todayTarget > nowMs + 1_000L) {
+        return if (todayTarget > nowMs + 1_000L) {
             todayTarget
         } else {
             nowZdt.toLocalDate().plusDays(1)
@@ -521,14 +550,17 @@ class GrandSumoApp : Application() {
                 .toInstant()
                 .toEpochMilli()
         }
-        return (nextTarget - nowMs).coerceAtLeast(1_000L)
     }
 
     /** Called when MainActivity enters ON_START with ready data. Arms the foreground 23:55 scheduler. */
-    fun onAppForegroundStarted() {
-        isAppInForeground = true
-        startDaily2355Scheduler()
-        if (pendingAutoRetry) {
+    fun onAppForegroundStarted(ownerToken: Int) {
+        val wasForeground = isAppInForeground
+        foregroundOwners.add(ownerToken)
+        if (!wasForeground || daily2355SchedulerJob?.isActive != true) {
+            startDaily2355Scheduler()
+        }
+        // Only arm failure recovery callbacks after the cold-launch sync has had its turn (avoids racing 600ms launch delay)
+        if (pendingAutoRetry && launchSyncAttempted.get()) {
             ensureNetworkRecoveryCallbackRegistered()
             if (retryBackoffJob?.isActive != true && autoRetryCount < RETRY_BACKOFF_DELAYS_MS.size && !syncInFlight.get()) {
                 scheduleAutoRetryBackoff()
@@ -539,21 +571,23 @@ class GrandSumoApp : Application() {
     /**
      * Called when MainActivity enters ON_RESUME with ready data.
      * Catches up automatically whenever:
-     *  1) a previous auto-sync failed and cooldown (>= 5 min) elapsed;
+     *  1) a previous sync failed and network recovered/switched (>= 15s) or cooldown (>= 5m) elapsed;
      *  2) we crossed a 23:55 daily checkpoint without a clean full sync;
      *  3) >= 6 hours passed since the last clean full sync;
      *  4) the latest basho is active / incomplete and >= 30 min passed since last attempt.
      */
     fun onAppForegroundResumed() {
-        isAppInForeground = true
         if (!syncEngine.autoCheckOnLaunch || syncEngine.baseUrl.isBlank()) return
-        if (!launchSyncTriggered.get()) return
+        if (!launchSyncAttempted.get()) return
         if (syncInFlight.get()) return
         resumeCheckJob?.cancel()
         resumeCheckJob = appScope.launch {
             if (!lastSuccessfulFullSyncLoaded) {
-                lastSuccessfulFullSyncEpochMs = withContext(Dispatchers.IO) {
+                val diskOk = withContext(Dispatchers.IO) {
                     runCatching { syncEngine.getLastSuccessfulFullSyncEpochMs() }.getOrDefault(0L)
+                }
+                if (diskOk > lastSuccessfulFullSyncEpochMs) {
+                    lastSuccessfulFullSyncEpochMs = diskOk
                 }
                 lastSuccessfulFullSyncLoaded = true
             }
@@ -571,7 +605,7 @@ class GrandSumoApp : Application() {
             val shouldTrigger = when {
                 pendingAutoRetry && networkRecoveredOrSwitched && sinceAttempt >= NETWORK_RECOVERY_MIN_GAP_MS -> true
                 pendingAutoRetry && sinceAttempt >= RESUME_RETRY_COOLDOWN_MS -> true
-                lastOk < latestCheckpoint && sinceAttempt >= RESUME_RETRY_COOLDOWN_MS -> true
+                lastOk < latestCheckpoint && (lastSyncAttemptEpochMs < latestCheckpoint || sinceAttempt >= RESUME_RETRY_COOLDOWN_MS) -> true
                 (now - lastOk) >= RESUME_REGULAR_INTERVAL_MS && sinceAttempt >= RESUME_RETRY_COOLDOWN_MS -> true
                 sinceAttempt >= RESUME_MATCH_DAY_INTERVAL_MS ->
                     runCatching { database.hasActiveOrIncompleteLatestBashoTorikumi() }.getOrDefault(false)
@@ -583,9 +617,10 @@ class GrandSumoApp : Application() {
         }
     }
 
-    /** Called when MainActivity enters ON_STOP. Releases timers and network callbacks so background power use is zero. */
-    fun onAppForegroundStopped() {
-        isAppInForeground = false
+    /** Called when MainActivity enters ON_STOP. Releases timers and network callbacks once no Activity remains started. */
+    fun onAppForegroundStopped(ownerToken: Int) {
+        foregroundOwners.remove(ownerToken)
+        if (isAppInForeground) return
         daily2355SchedulerJob?.cancel()
         daily2355SchedulerJob = null
         retryBackoffJob?.cancel()
@@ -601,11 +636,23 @@ class GrandSumoApp : Application() {
         daily2355SchedulerJob?.cancel()
         daily2355SchedulerJob = appScope.launch {
             while (isActive && isAppInForeground) {
-                val waitMs = computeMillisUntilNext2355(System.currentTimeMillis())
-                delay(waitMs)
+                val targetMs = computeNext2355TargetEpochMs(System.currentTimeMillis())
+                // Guard against NTP / wall-clock backward drift waking delay() before 23:55:00
+                while (isActive && isAppInForeground) {
+                    val rem = targetMs - System.currentTimeMillis()
+                    if (rem <= 0L) break
+                    delay(rem.coerceAtMost(30L * 60_000L))
+                }
                 if (!isActive || !isAppInForeground) break
                 if (syncEngine.autoCheckOnLaunch && syncEngine.baseUrl.isNotBlank() && database.hasAllInitialDataQuick()) {
-                    startBackgroundAutoSync(isRetry = false)
+                    if (syncInFlight.get()) {
+                        activeSyncJob?.join()
+                    }
+                    if (!isActive || !isAppInForeground) break
+                    val checkpoint = computeLatest2355CheckpointEpochMs(System.currentTimeMillis())
+                    if (lastSuccessfulFullSyncEpochMs < checkpoint) {
+                        startBackgroundAutoSync(isRetry = false)
+                    }
                 }
                 // Wait a moment past 23:55:05 before computing tomorrow's 23:55:05
                 delay(5_000L)
@@ -613,15 +660,18 @@ class GrandSumoApp : Application() {
         }
     }
 
-    private fun startBackgroundAutoSync(isRetry: Boolean) {
-        if (!syncEngine.autoCheckOnLaunch || syncEngine.baseUrl.isBlank()) return
-        if (!database.hasAllInitialDataQuick()) return
-        if (!syncInFlight.compareAndSet(false, true)) return
+    private fun startBackgroundAutoSync(isRetry: Boolean): Boolean {
+        if (!syncEngine.autoCheckOnLaunch || syncEngine.baseUrl.isBlank()) return false
+        if (!database.hasAllInitialDataQuick()) return false
+        if (!syncInFlight.compareAndSet(false, true)) return false
         if (!isRetry) {
             autoRetryCount = 0
         }
         retryBackoffJob?.cancel()
         retryBackoffJob = null
+        networkDebounceJob?.cancel()
+        networkDebounceJob = null
+        pendingNetworkRecoveryRetry = false
         inFlightAllowedCooldown.set(false)
         _syncState.update {
             it.copy(progress = SyncProgress(true, "最新データを確認中..."))
@@ -633,13 +683,33 @@ class GrandSumoApp : Application() {
                 showErrors = false
             )
         }
+        return true
     }
 
     private fun isRetryableSyncFailure(err: Throwable): Boolean {
+        if (err is android.database.sqlite.SQLiteFullException) return false
         val raw = err.message.orEmpty()
-        if (raw.contains("ENOSPC", ignoreCase = true) || raw.contains("No space left", ignoreCase = true)) return false
+        if (raw.contains("ENOSPC", ignoreCase = true) ||
+            raw.contains("No space left", ignoreCase = true) ||
+            raw.contains("disk is full", ignoreCase = true) ||
+            raw.contains("SQLITE_FULL", ignoreCase = true)
+        ) return false
         if (raw.contains("スキーマ", ignoreCase = true) || raw.contains("新しいアプリバージョン", ignoreCase = true)) return false
         return true
+    }
+
+    private fun clearAutoRetryState() {
+        pendingAutoRetry = false
+        pendingNetworkRecoveryRetry = false
+        lastFailedNetworkHandle = null
+        networkRecoveryBaselineHandle = null
+        networkRecoverySawLoss = false
+        autoRetryCount = 0
+        retryBackoffJob?.cancel()
+        retryBackoffJob = null
+        networkDebounceJob?.cancel()
+        networkDebounceJob = null
+        unregisterNetworkRecoveryCallback()
     }
 
     private fun markFullSyncSucceeded(epochMs: Long) {
@@ -648,24 +718,26 @@ class GrandSumoApp : Application() {
             lastSuccessfulFullSyncEpochMs = okAt
         }
         lastSuccessfulFullSyncLoaded = true
-        pendingAutoRetry = false
-        lastFailedNetworkHandle = null
-        autoRetryCount = 0
-        retryBackoffJob?.cancel()
-        retryBackoffJob = null
-        networkDebounceJob?.cancel()
-        networkDebounceJob = null
-        unregisterNetworkRecoveryCallback()
+        clearAutoRetryState()
         appScope.launch(Dispatchers.IO) {
             runCatching { syncEngine.markLastSuccessfulFullSync(okAt) }
         }
     }
 
-    private fun markAutoSyncRetryableFailure() {
+    private fun markAutoSyncRetryableFailure(attemptStartNetworkHandle: Long?) {
         pendingAutoRetry = true
-        lastFailedNetworkHandle = currentValidatedNetworkHandle()
+        networkDebounceJob?.cancel()
+        networkDebounceJob = null
+        val curNowHandle = currentValidatedNetworkHandle()
+        val recoveredDuringFlight = curNowHandle != null && curNowHandle != attemptStartNetworkHandle
+        lastFailedNetworkHandle = attemptStartNetworkHandle
         if (!isAppInForeground) return
         ensureNetworkRecoveryCallbackRegistered()
+        if (recoveredDuringFlight) {
+            // Network already switched/recovered while the old sync was timing out: drain in finally()
+            pendingNetworkRecoveryRetry = true
+            return
+        }
         if (autoRetryCount < RETRY_BACKOFF_DELAYS_MS.size && retryBackoffJob?.isActive != true) {
             scheduleAutoRetryBackoff()
         }
@@ -706,37 +778,51 @@ class GrandSumoApp : Application() {
         // 1) device was offline when sync failed and internet becomes validated; or
         // 2) active network is lost and later regained; or
         // 3) user switches to a different validated network (e.g. broken Wi-Fi -> 5G / VPN toggled).
-        // Same-network server hiccups do NOT re-trigger this callback and fall back to 2m -> 10m -> 30m backoff.
+        // All state transitions run serialized on appScope (Main.immediate) so ConnectivityThread never races.
         val initialHandle = lastFailedNetworkHandle
+        networkRecoveryBaselineHandle = initialHandle
+        networkRecoverySawLoss = (initialHandle == null)
         val callback = object : ConnectivityManager.NetworkCallback() {
-            @Volatile private var baselineHandle: Long? = initialHandle
-            @Volatile private var sawNetworkLoss = (initialHandle == null)
-
             override fun onAvailable(network: Network) {
-                val prev = baselineHandle
-                if (prev == null || network.networkHandle != prev) {
-                    sawNetworkLoss = true
+                val cb = this
+                val handle = network.networkHandle
+                appScope.launch {
+                    if (registeredNetworkCallback !== cb) return@launch
+                    if (networkRecoveryBaselineHandle == null || handle != networkRecoveryBaselineHandle) {
+                        networkRecoverySawLoss = true
+                    }
                 }
             }
 
             override fun onLost(network: Network) {
-                sawNetworkLoss = true
-                baselineHandle = null
+                val cb = this
+                appScope.launch {
+                    if (registeredNetworkCallback !== cb) return@launch
+                    networkRecoverySawLoss = true
+                    networkRecoveryBaselineHandle = null
+                }
             }
 
             override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                val cb = this
                 val validated = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
                     networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-                if (!validated) {
-                    sawNetworkLoss = true
-                    return
-                }
                 val handle = network.networkHandle
-                val switchedNetwork = baselineHandle == null || handle != baselineHandle
-                if (!sawNetworkLoss && !switchedNetwork) return
-                baselineHandle = handle
-                sawNetworkLoss = false
-                scheduleDebouncedNetworkRecoveryRetry()
+                appScope.launch {
+                    if (registeredNetworkCallback !== cb) return@launch
+                    if (!validated) {
+                        networkRecoverySawLoss = true
+                        return@launch
+                    }
+                    val switchedNetwork = networkRecoveryBaselineHandle == null || handle != networkRecoveryBaselineHandle
+                    if (!networkRecoverySawLoss && !switchedNetwork) return@launch
+                    if (syncInFlight.get()) {
+                        // Do not drop or advance baseline while another sync is in flight; drain in finally()
+                        pendingNetworkRecoveryRetry = true
+                        return@launch
+                    }
+                    scheduleDebouncedNetworkRecoveryRetry(sourceCallback = cb)
+                }
             }
         }
         val registered = runCatching {
@@ -748,18 +834,25 @@ class GrandSumoApp : Application() {
         }
     }
 
-    private fun scheduleDebouncedNetworkRecoveryRetry() {
-        appScope.launch {
-            if (!isAppInForeground || !pendingAutoRetry) return@launch
-            val now = System.currentTimeMillis()
-            if (now - lastNetworkRecoveryTriggerMs < NETWORK_RECOVERY_MIN_GAP_MS) return@launch
-            networkDebounceJob?.cancel()
-            networkDebounceJob = appScope.launch {
-                delay(NETWORK_RECOVERY_DEBOUNCE_MS)
-                if (!isActive || !isAppInForeground || !pendingAutoRetry || syncInFlight.get()) return@launch
-                lastNetworkRecoveryTriggerMs = System.currentTimeMillis()
-                startBackgroundAutoSync(isRetry = true)
+    private fun scheduleDebouncedNetworkRecoveryRetry(
+        sourceCallback: ConnectivityManager.NetworkCallback?
+    ) {
+        if (!isAppInForeground || !pendingAutoRetry) return
+        val now = System.currentTimeMillis()
+        val remainingGap = (NETWORK_RECOVERY_MIN_GAP_MS - (now - lastNetworkRecoveryTriggerMs)).coerceAtLeast(0L)
+        val waitMs = maxOf(NETWORK_RECOVERY_DEBOUNCE_MS, remainingGap)
+        networkDebounceJob?.cancel()
+        networkDebounceJob = appScope.launch {
+            delay(waitMs)
+            if (!isActive || !isAppInForeground || !pendingAutoRetry) return@launch
+            if (sourceCallback != null && registeredNetworkCallback !== sourceCallback) return@launch
+            if (syncInFlight.get()) {
+                pendingNetworkRecoveryRetry = true
+                return@launch
             }
+            if (currentValidatedNetworkHandle() == null) return@launch
+            lastNetworkRecoveryTriggerMs = System.currentTimeMillis()
+            startBackgroundAutoSync(isRetry = true)
         }
     }
 
@@ -776,6 +869,10 @@ class GrandSumoApp : Application() {
         showErrors: Boolean
     ) {
         lastSyncAttemptEpochMs = System.currentTimeMillis()
+        launchSyncAttempted.set(true)
+        val attemptStartNetworkHandle = currentValidatedNetworkHandle()
+        networkRecoveryBaselineHandle = attemptStartNetworkHandle
+        networkRecoverySawLoss = (attemptStartNetworkHandle == null)
         _syncState.update {
             it.copy(
                 progress = SyncProgress(true, "最新データを確認中..."),
@@ -945,8 +1042,8 @@ class GrandSumoApp : Application() {
                         )
                     }
                 }
-                if (live.cloudWarning != null) {
-                    markAutoSyncRetryableFailure()
+                if (live.cloudWarning != null || !live.liveChecked) {
+                    markAutoSyncRetryableFailure(attemptStartNetworkHandle)
                 } else if (live.cloudChecked) {
                     // Use current wall-clock time (syncedAt can be stale when live.changed == false before recordSyncCheckLog)
                     val okAt = maxOf(syncedAt, System.currentTimeMillis())
@@ -1000,7 +1097,9 @@ class GrandSumoApp : Application() {
                     }
                 }
                 if (isRetryableSyncFailure(err)) {
-                    markAutoSyncRetryableFailure()
+                    markAutoSyncRetryableFailure(attemptStartNetworkHandle)
+                } else {
+                    clearAutoRetryState()
                 }
             }
         } finally {
@@ -1010,6 +1109,9 @@ class GrandSumoApp : Application() {
             syncInFlight.set(false)
             if (pendingFullRefresh.getAndSet(false)) {
                 startUnifiedRefresh()
+            } else if (pendingNetworkRecoveryRetry && isAppInForeground && pendingAutoRetry) {
+                pendingNetworkRecoveryRetry = false
+                scheduleDebouncedNetworkRecoveryRetry(sourceCallback = null)
             }
         }
     }

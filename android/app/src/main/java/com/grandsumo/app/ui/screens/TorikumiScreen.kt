@@ -16,7 +16,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -39,6 +39,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -51,7 +52,9 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.ZonedDateTime
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
@@ -61,6 +64,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -117,7 +121,9 @@ private data class TorikumiViewSnapshot(
     val raceMode: Boolean,
     val bouts: List<TorikumiBout>,
     val h2hMap: Map<Pair<Int, Int>, H2HRecord>,
-    val yushoRace: List<com.grandsumo.app.data.YushoRaceEntry>
+    val yushoRace: List<com.grandsumo.app.data.YushoRaceEntry>,
+    val hasUndecided: Boolean = false,
+    val senshurakuPlayoffPending: Boolean = false
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -154,6 +160,21 @@ fun TorikumiScreen(
     LaunchedEffect(dataRevision) {
         val nowIso = LocalDate.now(ZoneId.of("Asia/Tokyo")).toString()
         if (nowIso != todayJstIso) todayJstIso = nowIso
+    }
+    // Automatically advance todayJstIso across JST midnight even if TorikumiScreen stays open with no data changes
+    LaunchedEffect(todayJstIso) {
+        val jst = ZoneId.of("Asia/Tokyo")
+        while (true) {
+            val nowZdt = ZonedDateTime.now(jst)
+            val curIso = nowZdt.toLocalDate().toString()
+            if (curIso != todayJstIso) {
+                todayJstIso = curIso
+                break
+            }
+            val nextMidnightMs = nowZdt.toLocalDate().plusDays(1).atStartOfDay(jst).toInstant().toEpochMilli() + 1_000L
+            val waitMs = (nextMidnightMs - System.currentTimeMillis()).coerceIn(1_000L, 60L * 60_000L)
+            delay(waitMs)
+        }
     }
     val kimMapRev by db.kimariteCacheVersion.collectAsState()
     LaunchedEffect(dataRevision, kimMapRev) {
@@ -226,7 +247,9 @@ fun TorikumiScreen(
                 raceMode = false,
                 bouts = initialPage.bouts,
                 h2hMap = initialPage.h2hMap,
-                yushoRace = emptyList()
+                yushoRace = emptyList(),
+                hasUndecided = currentDayHasUndecided,
+                senshurakuPlayoffPending = false
             )
             showRaceMode && initialRace != null -> TorikumiViewSnapshot(
                 key = "${selectedBashoId}_${selectedDay}_${selectedDiv}_true",
@@ -236,7 +259,9 @@ fun TorikumiScreen(
                 raceMode = true,
                 bouts = emptyList(),
                 h2hMap = emptyMap(),
-                yushoRace = initialRace
+                yushoRace = initialRace,
+                hasUndecided = if (initialPage != null) currentDayHasUndecided else false,
+                senshurakuPlayoffPending = false
             )
             else -> null
         }
@@ -321,9 +346,11 @@ fun TorikumiScreen(
 
         val keyNow = "${selectedBashoId}_${resolvedDay}_${selectedDiv}_$showRaceMode"
         if (lastLoadedKey == keyNow && lastLoadedRev == dataRevision && snapshotsByKey.containsKey(keyNow)) {
+            val existingSnap = snapshotsByKey[keyNow]!!
+            var effUndecided = existingSnap.hasUndecided
             if (showRaceMode && undecidedCheckedKey != keyNow) {
                 val effDay = if (resolvedDay == 16) 15 else resolvedDay
-                currentDayHasUndecided = db.hasUndecidedTorikumiBouts(
+                effUndecided = db.hasUndecidedTorikumiBouts(
                     bashoId = selectedBashoId,
                     divisionCode = selectedDiv,
                     day = effDay,
@@ -331,10 +358,18 @@ fun TorikumiScreen(
                 )
                 undecidedCheckedKey = keyNow
             }
-            senshurakuPlayoffPending = computeSenshurakuPending(
-                undecided = currentDayHasUndecided,
-                preloadedRace = if (showRaceMode) snapshotsByKey[keyNow]?.yushoRace else null
+            val effPlayoffPending = computeSenshurakuPending(
+                undecided = effUndecided,
+                preloadedRace = if (showRaceMode) existingSnap.yushoRace else null
             )
+            currentDayHasUndecided = effUndecided
+            senshurakuPlayoffPending = effPlayoffPending
+            if (existingSnap.hasUndecided != effUndecided || existingSnap.senshurakuPlayoffPending != effPlayoffPending) {
+                snapshotsByKey = snapshotsByKey + (keyNow to existingSnap.copy(
+                    hasUndecided = effUndecided,
+                    senshurakuPlayoffPending = effPlayoffPending
+                ))
+            }
             if (!dayResolved) dayResolved = true
             if (resolvedDay != selectedDay) selectedDay = resolvedDay
             activePageKey = keyNow
@@ -351,9 +386,10 @@ fun TorikumiScreen(
                 day = effectiveDay,
                 playoffsOnly = (resolvedDay == 16)
             )
+            val playoffPending = computeSenshurakuPending(undecided = undecided, preloadedRace = loadedRace)
             currentDayHasUndecided = undecided
             undecidedCheckedKey = keyNow
-            senshurakuPlayoffPending = computeSenshurakuPending(undecided = undecided, preloadedRace = loadedRace)
+            senshurakuPlayoffPending = playoffPending
             TorikumiViewSnapshot(
                 key = keyNow,
                 bashoId = selectedBashoId,
@@ -362,7 +398,9 @@ fun TorikumiScreen(
                 raceMode = true,
                 bouts = emptyList(),
                 h2hMap = emptyMap(),
-                yushoRace = loadedRace
+                yushoRace = loadedRace,
+                hasUndecided = undecided,
+                senshurakuPlayoffPending = playoffPending
             )
         } else {
             val page = db.peekTorikumiPage(selectedBashoId, effectiveDay, selectedDiv, resolvedDay == 16)
@@ -375,9 +413,10 @@ fun TorikumiScreen(
             bouts = page.bouts
             val undecided = page.bouts.isEmpty() ||
                 page.bouts.any { (it.winnerSide.isNullOrBlank() || it.winnerSide == "none") && !it.isFusensho }
+            val playoffPending = computeSenshurakuPending(undecided = undecided)
             currentDayHasUndecided = undecided
             undecidedCheckedKey = keyNow
-            senshurakuPlayoffPending = computeSenshurakuPending(undecided = undecided)
+            senshurakuPlayoffPending = playoffPending
             TorikumiViewSnapshot(
                 key = keyNow,
                 bashoId = selectedBashoId,
@@ -386,7 +425,9 @@ fun TorikumiScreen(
                 raceMode = false,
                 bouts = page.bouts,
                 h2hMap = page.h2hMap,
-                yushoRace = emptyList()
+                yushoRace = emptyList(),
+                hasUndecided = undecided,
+                senshurakuPlayoffPending = playoffPending
             )
         }
         // Keep only the current + previous page snapshots in map; commit day + snapshot atomically
@@ -630,22 +671,33 @@ fun TorikumiScreen(
             availableDays != null &&
             maxSyncedRegularDay < latestElapsedDay
         val isPreBashoScheduleWindow = remember(isLatestBasho, currentBasho, todayJstIso, availableDays) {
-            if (!isLatestBasho || availableDays?.isEmpty() != true) false
+            if (!isLatestBasho) false
             else {
                 val day1Iso = computeBashoDayIsoDate(currentBasho, 1)
                 if (day1Iso.isNullOrBlank()) false
                 else runCatching {
                     val d1 = LocalDate.parse(day1Iso)
                     val today = LocalDate.parse(todayJstIso)
-                    !today.isBefore(d1.minusDays(2)) && !today.isAfter(d1.plusDays(15))
+                    // Keep refresh enabled throughout [d1-2, d1-1] even after Day 1 schedule syncs (for kyujo / Day 2 updates)
+                    val inPreWindow = !today.isBefore(d1.minusDays(2)) && today.isBefore(d1)
+                    val inActiveEmpty = !today.isBefore(d1) && !today.isAfter(d1.plusDays(15)) && availableDays?.isEmpty() == true
+                    inPreWindow || inActiveEmpty
                 }.getOrDefault(false)
             }
         }
+        val activeSnap = activePageKey?.let { snapshotsByKey[it] }
+        val snapMatchesSelection = activeSnap != null &&
+            activeSnap.bashoId == selectedBashoId &&
+            activeSnap.day == selectedDay &&
+            activeSnap.div == selectedDiv &&
+            activeSnap.raceMode == showRaceMode
+        val effectiveHasUndecided = if (snapMatchesSelection) activeSnap!!.hasUndecided else false
+        val effectivePlayoffPending = if (snapMatchesSelection) activeSnap!!.senshurakuPlayoffPending else false
         val isTodayMatchDay = !displayDateIso.isNullOrBlank() && displayDateIso == todayJstIso
         val isPastOrTodayInLatestBasho = isLatestBasho && !displayDateIso.isNullOrBlank() && displayDateIso <= todayJstIso
         val allowPullRefresh = onRefreshLive != null && (
             isTodayMatchDay ||
-                (isPastOrTodayInLatestBasho && (currentDayHasUndecided || senshurakuPlayoffPending)) ||
+                (isPastOrTodayInLatestBasho && (effectiveHasUndecided || effectivePlayoffPending)) ||
                 hasUnsyncedElapsedDays ||
                 isPreBashoScheduleWindow
             )
@@ -658,6 +710,8 @@ fun TorikumiScreen(
                     try {
                         onRefreshLive()
                     } finally {
+                        val nowIso = LocalDate.now(ZoneId.of("Asia/Tokyo")).toString()
+                        if (nowIso != todayJstIso) todayJstIso = nowIso
                         isPullRefreshing = false
                     }
                 }
@@ -720,9 +774,15 @@ fun TorikumiScreen(
                 Box(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
                     LazyColumn(state = pageListState, modifier = Modifier.fillMaxSize().captureViewport(raceCaptureTarget), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         item(key = "race_banner", contentType = "banner") {
+                            val raceDayNum = if (snapDay == 16) 15 else snapDay
+                            val raceTrailing = if (bannerRefreshHint != null && layout.contentWidthDp < 420.dp) {
+                                "${raceDayNum}日目終了"
+                            } else {
+                                "${raceDayNum}日目終了時点"
+                            }
                             SectionBanner(
                                 title = "${DivisionNames.nameOf(snapDiv)} 優勝争い",
-                                trailing = "${if (snapDay == 16) 15 else snapDay}日目終了時点",
+                                trailing = raceTrailing,
                                 centerContent = bannerRefreshHint
                             )
                         }
@@ -1019,17 +1079,21 @@ private fun TorikumiPullRefreshHint(
     pullFraction: () -> Float,
     onClick: () -> Unit
 ) {
-    val fraction = pullFraction().coerceIn(0f, 1.2f)
-    val highlighted = isRefreshing || fraction > 0.35f
+    val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
+    val textDamp = if (fontScale > 1.15f) (1.15f / fontScale).coerceIn(0.82f, 1f) else 1f
+    val highlighted by remember(isRefreshing) {
+        derivedStateOf { isRefreshing || pullFraction() > 0.35f }
+    }
     val bgColor = if (highlighted) SumoColors.Indigo.copy(alpha = 0.13f) else SumoColors.IndigoSoft
     val borderColor = if (highlighted) SumoColors.Indigo.copy(alpha = 0.34f) else SumoColors.Indigo.copy(alpha = 0.20f)
     Row(
         modifier = Modifier
+            .heightIn(min = 26.dp)
             .clip(CircleShape)
             .background(bgColor)
             .border(0.7.dp, borderColor, CircleShape)
             .clickable(enabled = !isRefreshing, onClick = onClick)
-            .padding(horizontal = 9.dp, vertical = 3.5.dp),
+            .padding(horizontal = 9.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
@@ -1044,14 +1108,16 @@ private fun TorikumiPullRefreshHint(
                 color = SumoColors.Indigo,
                 modifier = Modifier
                     .size(11.dp)
-                    .offset(y = (fraction * 2.2f).dp)
+                    .graphicsLayer {
+                        translationY = pullFraction().coerceIn(0f, 1.2f) * 2.2.dp.toPx()
+                    }
             )
         }
         Text(
             text = if (isRefreshing) "更新中..." else "引いて更新",
             style = SumoTightTextStyle,
-            fontSize = 10.5.sp,
-            lineHeight = 12.sp,
+            fontSize = (10.5f * textDamp).sp,
+            lineHeight = (12f * textDamp).sp,
             fontWeight = FontWeight.SemiBold,
             color = SumoColors.Indigo,
             maxLines = 1,

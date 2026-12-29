@@ -4209,6 +4209,13 @@ class SyncEngine(
         var rikishiInserted = false
         d.beginTransactionNonExclusive()
         try {
+            val inferredDates: Pair<String, String>? = liveBoutDate?.takeIf { it.length >= 10 && storeDay in 1..15 }?.let { bd ->
+                runCatching {
+                    val dLocal = java.time.LocalDate.parse(bd.substring(0, 10))
+                    val sLocal = if (isPlayoff == 1) dLocal.minusDays(14) else dLocal.minusDays((storeDay - 1).toLong())
+                    sLocal.toString() to sLocal.plusDays(14).toString()
+                }.getOrNull()
+            }
             if (!bExists) {
                 val h1 = doc.selectFirst("h1")?.text()?.replace(Regex("\\d+日目|決定戦"), "")?.trim()
                     ?: "${bashoId.take(4)}年${bashoId.drop(4).toIntOrNull() ?: 1}月場所"
@@ -4218,9 +4225,18 @@ class SyncEngine(
                     put("month", bashoId.drop(4).toIntOrNull() ?: 1)
                     put("name_jp", h1)
                     if (!sumodbLabel.isNullOrBlank()) put("sumodb_label", sumodbLabel)
+                    if (inferredDates != null) {
+                        put("start_date", inferredDates.first)
+                        put("end_date", inferredDates.second)
+                    }
                 }
                 d.insertWithOnConflict("basho", null, bcv, SQLiteDatabase.CONFLICT_IGNORE)
                 insertedNewBasho = true
+            } else if (inferredDates != null) {
+                d.execSQL(
+                    "UPDATE basho SET start_date = COALESCE(NULLIF(start_date, ''), ?), end_date = COALESCE(NULLIF(end_date, ''), ?) WHERE basho_id = ? AND (start_date IS NULL OR start_date = '' OR end_date IS NULL OR end_date = '')",
+                    arrayOf(inferredDates.first, inferredDates.second, bashoId)
+                )
             }
 
             // Replace per division so a partial HTML page missing a division never wipes existing bouts

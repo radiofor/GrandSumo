@@ -333,18 +333,19 @@ class MainActivity : ComponentActivity() {
                     if (!dataReady) {
                         onDispose {}
                     } else {
+                        val ownerToken = System.identityHashCode(lifecycleOwner)
                         val obs = LifecycleEventObserver { _, event ->
                             when (event) {
-                                Lifecycle.Event.ON_START -> app.onAppForegroundStarted()
+                                Lifecycle.Event.ON_START -> app.onAppForegroundStarted(ownerToken)
                                 Lifecycle.Event.ON_RESUME -> app.onAppForegroundResumed()
-                                Lifecycle.Event.ON_STOP -> app.onAppForegroundStopped()
+                                Lifecycle.Event.ON_STOP -> app.onAppForegroundStopped(ownerToken)
                                 else -> Unit
                             }
                         }
                         lifecycleOwner.lifecycle.addObserver(obs)
                         onDispose {
                             lifecycleOwner.lifecycle.removeObserver(obs)
-                            app.onAppForegroundStopped()
+                            app.onAppForegroundStopped(ownerToken)
                         }
                     }
                 }
