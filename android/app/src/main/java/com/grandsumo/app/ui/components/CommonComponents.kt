@@ -903,12 +903,51 @@ fun TopBarActionButton(
     }
 }
 
+/** Compact pull-down arrow icon with subtle tray bar for pull-to-refresh hints. */
+@Composable
+fun PullRefreshDownIconGlyph(
+    color: Color,
+    modifier: Modifier = Modifier.size(12.dp)
+) {
+    Spacer(
+        modifier = modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
+            val sw = (w * 0.135f).coerceAtLeast(1.35.dp.toPx())
+            val stroke = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            val arrowHead = Path().apply {
+                moveTo(w * 0.25f, h * 0.44f)
+                lineTo(w * 0.50f, h * 0.69f)
+                lineTo(w * 0.75f, h * 0.44f)
+            }
+            onDrawBehind {
+                drawLine(
+                    color = color,
+                    start = androidx.compose.ui.geometry.Offset(w * 0.50f, h * 0.14f),
+                    end = androidx.compose.ui.geometry.Offset(w * 0.50f, h * 0.66f),
+                    strokeWidth = sw,
+                    cap = StrokeCap.Round
+                )
+                drawPath(arrowHead, color = color, style = stroke)
+                drawLine(
+                    color = color.copy(alpha = 0.72f),
+                    start = androidx.compose.ui.geometry.Offset(w * 0.24f, h * 0.87f),
+                    end = androidx.compose.ui.geometry.Offset(w * 0.76f, h * 0.87f),
+                    strokeWidth = (sw * 0.90f),
+                    cap = StrokeCap.Round
+                )
+            }
+        }
+    )
+}
+
 @Composable
 fun SectionBanner(
     title: String,
     trailing: String? = null,
     horizontalPadding: Dp = 14.dp,
-    topPadding: Dp = 14.dp
+    topPadding: Dp = 14.dp,
+    centerContent: (@Composable () -> Unit)? = null
 ) {
     Row(
         modifier = Modifier
@@ -918,7 +957,7 @@ fun SectionBanner(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Row(
-            modifier = Modifier.weight(1f),
+            modifier = if (centerContent == null) Modifier.weight(1f) else Modifier,
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(7.dp)
         ) {
@@ -939,6 +978,14 @@ fun SectionBanner(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+        }
+        if (centerContent != null) {
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.Center
+            ) {
+                centerContent()
+            }
         }
         if (!trailing.isNullOrBlank()) {
             Text(

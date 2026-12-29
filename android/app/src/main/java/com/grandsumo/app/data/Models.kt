@@ -2,6 +2,38 @@ package com.grandsumo.app.data
 
 import androidx.compose.runtime.Immutable
 
+private val SANYAKU_SEQ_REGEX = Regex("""^(東|西)?(横綱|大関|関脇|小結)(\d+)(.*)$""")
+
+/**
+ * Strips SumoDB's internal sequence digits from Sanyaku ranks (横綱・大関・関脇・小結),
+ * matching official Japanese Banzuke notation where Sanyaku never carry 1/2/3 suffixes:
+ * - 東横綱1 -> 東横綱, 東大関2 -> 東大関, 西関脇1 -> 西関脇, 東小結2 -> 東小結
+ * - 東横綱2張出 -> 東張出横綱, 東大関2張出 -> 東張出大関
+ * - 東横綱1横綱大関 -> 東横綱大関
+ */
+fun cleanSanyakuRankJp(raw: String?): String? {
+    if (raw.isNullOrBlank()) return raw
+    val trimmed = raw.trim()
+    var hasDigit = false
+    for (i in trimmed.indices) {
+        if (trimmed[i] in '0'..'9') {
+            hasDigit = true
+            break
+        }
+    }
+    if (!hasDigit) return trimmed
+    val m = SANYAKU_SEQ_REGEX.matchEntire(trimmed) ?: return trimmed
+    val side = m.groupValues[1]
+    val rank = m.groupValues[2]
+    val suffix = m.groupValues[4]
+    return when (suffix) {
+        "" -> "$side$rank"
+        "張出" -> "${side}張出$rank"
+        "横綱大関" -> "${side}横綱大関"
+        else -> "$side$rank$suffix"
+    }
+}
+
 @Immutable
 data class BashoItem(
     val bashoId: String,

@@ -1908,7 +1908,7 @@ class SumoDatabase(private val context: Context) {
                         divisionCode = 1,
                         divisionName = c.str("division_name") ?: "幕内",
                         rikishiId = c.intOrNull("rikishi_id"),
-                        rankJp = c.str("rank_jp"),
+                        rankJp = cleanSanyakuRankJp(c.str("rank_jp")),
                         shikona = c.str("shikona") ?: "",
                         countNote = c.str("yusho_count_note"),
                         recordRaw = c.str("record_raw"),
@@ -1937,7 +1937,7 @@ class SumoDatabase(private val context: Context) {
                     sansho.add(
                         AllTimeSanshoRow(
                             c.str("basho_id") ?: bashoId, c.str("basho_label") ?: "", c.str("award_name") ?: "",
-                            c.intOrNull("rikishi_id"), c.str("rank_jp"), c.str("shikona") ?: "", c.str("award_count_note")
+                            c.intOrNull("rikishi_id"), cleanSanyakuRankJp(c.str("rank_jp")), c.str("shikona") ?: "", c.str("award_count_note")
                         )
                     )
                 }
@@ -2032,7 +2032,7 @@ class SumoDatabase(private val context: Context) {
                             divisionCode = 1,
                             divisionName = c.str("division_name") ?: "幕内",
                             rikishiId = c.intOrNull("rikishi_id"),
-                            rankJp = c.str("rank_jp"),
+                            rankJp = cleanSanyakuRankJp(c.str("rank_jp")),
                             shikona = c.str("shikona") ?: "",
                             countNote = c.str("yusho_count_note"),
                             recordRaw = c.str("record_raw"),
@@ -2360,7 +2360,7 @@ class SumoDatabase(private val context: Context) {
                             isDivisionDebut = !c.isNull(22) && c.getInt(22) == 1,
                             isRetiredAtBasho = !c.isNull(23) && c.getInt(23) == 1,
                             awardMarks = if (c.isNull(24)) null else c.getString(24),
-                            prevRankJp = if (c.isNull(25)) null else c.getString(25),
+                            prevRankJp = if (c.isNull(25)) null else cleanSanyakuRankJp(c.getString(25)),
                             prevRecordRaw = if (c.isNull(26)) null else c.getString(26),
                             rankMovement = if (c.isNull(27)) null else c.getString(27),
                             rankDelta = if (c.isNull(28)) null else c.getInt(28),
@@ -2701,7 +2701,7 @@ class SumoDatabase(private val context: Context) {
                 while (c.moveToNext()) {
                     kaimei.add(
                         BashoKaimeiItem(
-                            rankJp = if (c.isNull(0)) null else c.getString(0),
+                            rankJp = if (c.isNull(0)) null else cleanSanyakuRankJp(c.getString(0)),
                             rikishiId = if (c.isNull(1)) null else c.getInt(1),
                             newShikona = if (c.isNull(2)) "" else c.getString(2) ?: "",
                             kana = if (c.isNull(3)) null else c.getString(3),
@@ -2772,7 +2772,7 @@ class SumoDatabase(private val context: Context) {
                 while (c.moveToNext()) {
                     intai.add(
                         BashoIntaiItem(
-                            rankJp = if (c.isNull(0)) null else c.getString(0),
+                            rankJp = if (c.isNull(0)) null else cleanSanyakuRankJp(c.getString(0)),
                             rikishiId = if (c.isNull(1)) null else c.getInt(1),
                             shikona = if (c.isNull(2)) "" else c.getString(2) ?: "",
                             kana = if (c.isNull(3)) null else c.getString(3),
@@ -2908,11 +2908,11 @@ class SumoDatabase(private val context: Context) {
             isPlayoff = !c.isNull(5) && c.getInt(5) == 1,
             boutOrder = if (c.isNull(6)) 0 else c.getInt(6),
             eastRikishiId = if (c.isNull(7)) 0 else c.getInt(7),
-            eastRank = if (c.isNull(8)) null else c.getString(8),
+            eastRank = if (c.isNull(8)) null else cleanSanyakuRankJp(c.getString(8)),
             eastShikona = if (c.isNull(9)) "" else c.getString(9) ?: "",
             eastRecordRaw = if (c.isNull(10)) null else c.getString(10),
             westRikishiId = if (c.isNull(11)) 0 else c.getInt(11),
-            westRank = if (c.isNull(12)) null else c.getString(12),
+            westRank = if (c.isNull(12)) null else cleanSanyakuRankJp(c.getString(12)),
             westShikona = if (c.isNull(13)) "" else c.getString(13) ?: "",
             westRecordRaw = if (c.isNull(14)) null else c.getString(14),
             winnerSide = if (c.isNull(15)) null else c.getString(15),
@@ -3586,7 +3586,7 @@ class SumoDatabase(private val context: Context) {
                             isDivisionDebut = !c.isNull(21) && c.getInt(21) == 1,
                             isRetiredAtBasho = !c.isNull(22) && c.getInt(22) == 1,
                             awardMarks = if (c.isNull(23)) null else c.getString(23),
-                            prevRankJp = if (c.isNull(24)) null else c.getString(24),
+                            prevRankJp = if (c.isNull(24)) null else cleanSanyakuRankJp(c.getString(24)),
                             prevRecordRaw = if (c.isNull(25)) null else c.getString(25),
                             rankMovement = if (c.isNull(26)) null else c.getString(26),
                             rankDelta = if (c.isNull(27)) null else c.getInt(27),
@@ -6907,7 +6907,7 @@ class SumoDatabase(private val context: Context) {
                             divisionCode = if (c.isNull(2)) 1 else c.getInt(2),
                             divisionName = if (c.isNull(3)) "" else c.getString(3) ?: "",
                             rikishiId = if (c.isNull(4)) null else c.getInt(4),
-                            rankJp = if (c.isNull(5)) null else c.getString(5),
+                            rankJp = if (c.isNull(5)) null else cleanSanyakuRankJp(c.getString(5)),
                             shikona = if (c.isNull(6)) "" else c.getString(6) ?: "",
                             countNote = if (c.isNull(7)) null else c.getString(7),
                             recordRaw = if (c.isNull(8)) null else c.getString(8),
@@ -6948,7 +6948,7 @@ class SumoDatabase(private val context: Context) {
                             divisionCode = if (c.isNull(2)) 1 else c.getInt(2),
                             divisionName = if (c.isNull(3)) "" else c.getString(3) ?: "",
                             rikishiId = if (c.isNull(4)) null else c.getInt(4),
-                            rankJp = if (c.isNull(5)) null else c.getString(5),
+                            rankJp = if (c.isNull(5)) null else cleanSanyakuRankJp(c.getString(5)),
                             shikona = if (c.isNull(6)) "" else c.getString(6) ?: "",
                             countNote = if (c.isNull(7)) null else c.getString(7),
                             recordRaw = if (c.isNull(8)) null else c.getString(8),
@@ -7098,7 +7098,7 @@ class SumoDatabase(private val context: Context) {
                             if (c.isNull(1)) "" else c.getString(1) ?: "",
                             if (c.isNull(2)) "" else c.getString(2) ?: "",
                             if (c.isNull(3)) null else c.getInt(3),
-                            if (c.isNull(4)) null else c.getString(4),
+                            if (c.isNull(4)) null else cleanSanyakuRankJp(c.getString(4)),
                             if (c.isNull(5)) "" else c.getString(5) ?: "",
                             if (c.isNull(6)) null else c.getString(6),
                             if (c.isNull(7)) null else c.getString(7)

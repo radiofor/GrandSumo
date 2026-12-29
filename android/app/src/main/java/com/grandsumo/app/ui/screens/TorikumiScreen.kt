@@ -16,7 +16,9 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -24,7 +26,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
@@ -68,9 +72,11 @@ import com.grandsumo.app.data.H2HRecord
 import com.grandsumo.app.data.SumoDatabase
 import com.grandsumo.app.data.TorikumiBout
 import com.grandsumo.app.data.YushoRaceEntry
+import com.grandsumo.app.data.cleanSanyakuRankJp
 import com.grandsumo.app.ui.components.BindTabReselectScrollToTop
 import com.grandsumo.app.ui.components.ChevronGlyph
 import com.grandsumo.app.ui.components.LocalSumoNavigator
+import com.grandsumo.app.ui.components.PullRefreshDownIconGlyph
 import com.grandsumo.app.ui.components.ScrollToTopFab
 import com.grandsumo.app.ui.components.SectionBanner
 import com.grandsumo.app.ui.components.SegmentedTabGrid
@@ -86,6 +92,7 @@ import com.grandsumo.app.ui.components.isKinboshiBout
 import com.grandsumo.app.ui.theme.AdaptiveGridRow
 import com.grandsumo.app.ui.theme.HoshiStrip
 import com.grandsumo.app.ui.theme.LocalDataRevision
+import com.grandsumo.app.ui.theme.LocalIsCapturing
 import com.grandsumo.app.ui.theme.LocalSumoImage
 import com.grandsumo.app.ui.theme.LocalSumoWindowLayout
 import com.grandsumo.app.ui.theme.ResultMarkGlyph
@@ -266,9 +273,11 @@ fun TorikumiScreen(
         }
     }
 
+    val latestBashoIdInDb = allBashos.firstOrNull()?.bashoId
+
     // Single-pass resolution of available days + default day + page data in one coroutine
     // so cold-cache switches render immediately without bouncing through a second recomposition hop.
-    LaunchedEffect(selectedBashoId, selectedDay, selectedDiv, showRaceMode, dataRevision, todayJstIso) {
+    LaunchedEffect(selectedBashoId, selectedDay, selectedDiv, showRaceMode, dataRevision, todayJstIso, latestBashoIdInDb) {
         if (selectedBashoId.isBlank()) return@LaunchedEffect
         val days = db.peekAvailableTorikumiDays(selectedBashoId, selectedDiv)
             ?: db.getAvailableTorikumiDays(selectedBashoId, selectedDiv)
@@ -277,13 +286,19 @@ fun TorikumiScreen(
 
         val bashoObj = allBashos.firstOrNull { it.bashoId == selectedBashoId } ?: db.getBasho(selectedBashoId)
         val todayInBasho = (1..15).firstOrNull { d -> computeBashoDayIsoDate(bashoObj, d) == todayJstIso }
+        val isLatest = latestBashoIdInDb != null && selectedBashoId == latestBashoIdInDb
+        val elapsedInBasho = if (isLatest) {
+            (1..15).filter { d -> computeBashoDayIsoDate(bashoObj, d)?.let { it <= todayJstIso } == true }.toSet()
+        } else {
+            emptySet()
+        }
 
         val resolvedDay = if (!dayResolved) {
             // Active match day (todayInBasho): always allow landing on today even before Day N bouts are synced
-            todayInBasho ?: days.filter { it <= 15 }.maxOrNull() ?: 1
+            todayInBasho ?: days.filter { it <= 15 }.maxOrNull() ?: elapsedInBasho.maxOrNull() ?: 1
         } else if (showRaceMode && selectedDay == 16) {
             days.filter { it <= 15 }.maxOrNull() ?: 15
-        } else if (days.isNotEmpty() && selectedDay !in days && selectedDay != todayInBasho) {
+        } else if (days.isNotEmpty() && selectedDay !in days && selectedDay != todayInBasho && selectedDay !in elapsedInBasho) {
             days.filter { it <= 15 }.maxOrNull() ?: days.max()
         } else {
             selectedDay
@@ -293,7 +308,10 @@ fun TorikumiScreen(
         }
 
         suspend fun computeSenshurakuPending(undecided: Boolean, preloadedRace: List<YushoRaceEntry>? = null): Boolean {
-            if (resolvedDay != 15 || todayInBasho != 15 || undecided || 16 in days || selectedDiv > 2) return false
+            val day15Iso = computeBashoDayIsoDate(bashoObj, 15)
+            if (!isLatest || resolvedDay != 15 || day15Iso.isNullOrBlank() || day15Iso > todayJstIso || undecided || 16 in days || selectedDiv > 2) {
+                return false
+            }
             val race = preloadedRace
                 ?: db.peekYushoRace(selectedBashoId, 15, selectedDiv)
                 ?: db.getYushoRace(selectedBashoId, 15, selectedDiv)
@@ -521,9 +539,15 @@ fun TorikumiScreen(
         val todayInCurrentBasho = remember(currentBasho, todayJstIso) {
             (1..15).firstOrNull { d -> computeBashoDayIsoDate(currentBasho, d) == todayJstIso }
         }
+        val isLatestBasho = latestBashoIdInDb != null && selectedBashoId == latestBashoIdInDb
+        val elapsedDaysInLatest = remember(isLatestBasho, currentBasho, todayJstIso) {
+            if (!isLatestBasho) emptySet()
+            else (1..15).filter { d -> computeBashoDayIsoDate(currentBasho, d)?.let { it <= todayJstIso } == true }.toSet()
+        }
         fun isDayEnabled(d: Int): Boolean {
             if (showRaceMode && d == 16) return false
             if (d == todayInCurrentBasho) return true
+            if (isLatestBasho && d in elapsedDaysInLatest) return true
             val loaded = availableDays
             return if (loaded != null) {
                 d in loaded
@@ -593,13 +617,64 @@ fun TorikumiScreen(
             }
         }
 
-        // Pull-to-Refresh is strictly enabled ONLY on today's actual match day (JST) while bouts are undecided
-        // (or on Senshuraku when Day 15 finished in a multi-way tie awaiting a playoff).
-        val allowPullRefresh = onRefreshLive != null &&
-            !displayDateIso.isNullOrBlank() &&
-            displayDateIso == todayJstIso &&
-            (currentDayHasUndecided || senshurakuPlayoffPending)
+        // Pull-to-Refresh & banner hint are enabled whenever:
+        // 1) Viewing today's actual match day (JST) — kept enabled all day even if local bouts look complete,
+        //    so late corrections / missing results / playoffs are never blocked.
+        // 2) Viewing any elapsed match day in the latest basho whose local bouts are still empty/undecided
+        //    or awaiting a Senshuraku playoff (even on subsequent days after the tournament finished).
+        // 3) The latest basho has elapsed match days not yet synced locally (or Day 1 is <= 2 days away with empty schedule).
+        val latestElapsedDay = elapsedDaysInLatest.maxOrNull()
+        val maxSyncedRegularDay = availableDays?.filter { it <= 15 }?.maxOrNull() ?: 0
+        val hasUnsyncedElapsedDays = isLatestBasho &&
+            latestElapsedDay != null &&
+            availableDays != null &&
+            maxSyncedRegularDay < latestElapsedDay
+        val isPreBashoScheduleWindow = remember(isLatestBasho, currentBasho, todayJstIso, availableDays) {
+            if (!isLatestBasho || availableDays?.isEmpty() != true) false
+            else {
+                val day1Iso = computeBashoDayIsoDate(currentBasho, 1)
+                if (day1Iso.isNullOrBlank()) false
+                else runCatching {
+                    val d1 = LocalDate.parse(day1Iso)
+                    val today = LocalDate.parse(todayJstIso)
+                    !today.isBefore(d1.minusDays(2)) && !today.isAfter(d1.plusDays(15))
+                }.getOrDefault(false)
+            }
+        }
+        val isTodayMatchDay = !displayDateIso.isNullOrBlank() && displayDateIso == todayJstIso
+        val isPastOrTodayInLatestBasho = isLatestBasho && !displayDateIso.isNullOrBlank() && displayDateIso <= todayJstIso
+        val allowPullRefresh = onRefreshLive != null && (
+            isTodayMatchDay ||
+                (isPastOrTodayInLatestBasho && (currentDayHasUndecided || senshurakuPlayoffPending)) ||
+                hasUnsyncedElapsedDays ||
+                isPreBashoScheduleWindow
+            )
         val pullState = rememberPullToRefreshState()
+        val isCapturing = LocalIsCapturing.current
+        val triggerLiveRefresh: () -> Unit = {
+            if (!isPullRefreshing && onRefreshLive != null) {
+                isPullRefreshing = true
+                scope.launch {
+                    try {
+                        onRefreshLive()
+                    } finally {
+                        isPullRefreshing = false
+                    }
+                }
+            }
+        }
+        val bannerRefreshHint: (@Composable () -> Unit)? =
+            if ((allowPullRefresh || isPullRefreshing) && !isCapturing) {
+                {
+                    TorikumiPullRefreshHint(
+                        isRefreshing = isPullRefreshing,
+                        pullFraction = { pullState.distanceFraction },
+                        onClick = triggerLiveRefresh
+                    )
+                }
+            } else {
+                null
+            }
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -608,18 +683,7 @@ fun TorikumiScreen(
                     isRefreshing = isPullRefreshing,
                     state = pullState,
                     enabled = allowPullRefresh,
-                    onRefresh = {
-                        if (!isPullRefreshing && onRefreshLive != null) {
-                            isPullRefreshing = true
-                            scope.launch {
-                                try {
-                                    onRefreshLive()
-                                } finally {
-                                    isPullRefreshing = false
-                                }
-                            }
-                        }
-                    }
+                    onRefresh = triggerLiveRefresh
                 )
         ) {
         AnimatedContent(
@@ -656,7 +720,11 @@ fun TorikumiScreen(
                 Box(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
                     LazyColumn(state = pageListState, modifier = Modifier.fillMaxSize().captureViewport(raceCaptureTarget), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         item(key = "race_banner", contentType = "banner") {
-                            SectionBanner("${DivisionNames.nameOf(snapDiv)} 優勝争い", "${if (snapDay == 16) 15 else snapDay}日目終了時点")
+                            SectionBanner(
+                                title = "${DivisionNames.nameOf(snapDiv)} 優勝争い",
+                                trailing = "${if (snapDay == 16) 15 else snapDay}日目終了時点",
+                                centerContent = bannerRefreshHint
+                            )
                         }
                         if (snapRace.isEmpty()) {
                             item(key = "race_empty", contentType = "empty") {
@@ -786,7 +854,11 @@ fun TorikumiScreen(
                 Box(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
                     LazyColumn(state = pageListState, modifier = Modifier.fillMaxSize().captureViewport(boutsCaptureTarget), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         item(key = "bouts_banner", contentType = "banner") {
-                            SectionBanner("${DivisionNames.nameOf(snapDiv)} $snapDayTitle", "${snapBouts.size}番")
+                            SectionBanner(
+                                title = "${DivisionNames.nameOf(snapDiv)} $snapDayTitle",
+                                trailing = "${snapBouts.size}番",
+                                centerContent = bannerRefreshHint
+                            )
                         }
                         if (snapBouts.isNotEmpty()) {
                             item(key = "bouts_col_hdr", contentType = "col_hdr") {
@@ -844,6 +916,7 @@ fun TorikumiScreen(
                             item(key = "bouts_empty", contentType = "empty") {
                                 val emptyMsg = when {
                                     snap.bashoId < "195801" -> "1958年より前の日別取組データは未収録です"
+                                    allowPullRefresh -> "この日の取組データはまだ同期されていません"
                                     availableDays?.isEmpty() == true -> "この場所の取組はまだ発表されていません"
                                     else -> "この日の取組データはありません"
                                 }
@@ -936,6 +1009,54 @@ fun TorikumiScreen(
                 showPicker = false
             },
             onDismiss = { showPicker = false }
+        )
+    }
+}
+
+@Composable
+private fun TorikumiPullRefreshHint(
+    isRefreshing: Boolean,
+    pullFraction: () -> Float,
+    onClick: () -> Unit
+) {
+    val fraction = pullFraction().coerceIn(0f, 1.2f)
+    val highlighted = isRefreshing || fraction > 0.35f
+    val bgColor = if (highlighted) SumoColors.Indigo.copy(alpha = 0.13f) else SumoColors.IndigoSoft
+    val borderColor = if (highlighted) SumoColors.Indigo.copy(alpha = 0.34f) else SumoColors.Indigo.copy(alpha = 0.20f)
+    Row(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(bgColor)
+            .border(0.7.dp, borderColor, CircleShape)
+            .clickable(enabled = !isRefreshing, onClick = onClick)
+            .padding(horizontal = 9.dp, vertical = 3.5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        if (isRefreshing) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(10.5.dp),
+                strokeWidth = 1.6.dp,
+                color = SumoColors.Indigo
+            )
+        } else {
+            PullRefreshDownIconGlyph(
+                color = SumoColors.Indigo,
+                modifier = Modifier
+                    .size(11.dp)
+                    .offset(y = (fraction * 2.2f).dp)
+            )
+        }
+        Text(
+            text = if (isRefreshing) "更新中..." else "引いて更新",
+            style = SumoTightTextStyle,
+            fontSize = 10.5.sp,
+            lineHeight = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = SumoColors.Indigo,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -1185,7 +1306,7 @@ fun TorikumiBoutRow(
                     if (eastMark != '-') {
                         ResultMarkGlyph(eastMark, size = if (eastMark == '★') 12.5.dp else 10.5.dp)
                     }
-                    val eRank = remember(bout.eastRank) { (bout.eastRank ?: "").removePrefix("東").trim() }
+                    val eRank = remember(bout.eastRank) { (cleanSanyakuRankJp(bout.eastRank) ?: "").removePrefix("東").trim() }
                     val eRankSp = ((when {
                         eRank.length >= 7 -> 8.5f
                         eRank.length >= 5 -> 9f
@@ -1358,7 +1479,7 @@ fun TorikumiBoutRow(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterHorizontally)
                 ) {
-                    val wRank = remember(bout.westRank) { (bout.westRank ?: "").removePrefix("西").trim() }
+                    val wRank = remember(bout.westRank) { (cleanSanyakuRankJp(bout.westRank) ?: "").removePrefix("西").trim() }
                     val wRankSp = ((when {
                         wRank.length >= 7 -> 8.5f
                         wRank.length >= 5 -> 9f
