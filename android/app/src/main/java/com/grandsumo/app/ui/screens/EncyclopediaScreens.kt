@@ -1723,7 +1723,7 @@ fun YushoSanshoScreen(
                 headerItemCount = 1,
                 itemsPerRow = yushoCols
             )
-            val divBadgeScale = androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceIn(1f, 1.25f)
+            val divBadgeScale = androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceIn(1f, 1.18f)
             val groupedYushoRows = remember(snapGroupedYusho, yushoCols) { snapGroupedYusho.chunked(yushoCols) }
             val singleYushoRows = remember(snapSingleYusho, yushoCols) { snapSingleYusho.chunked(yushoCols) }
             val groupedSanshoRows = remember(snapGroupedSansho, yushoCols) { snapGroupedSansho.chunked(yushoCols) }
@@ -1789,49 +1789,83 @@ fun YushoSanshoScreen(
                                     else -> SumoColors.MutedText
                                 }
                                 Row(
-                                    modifier = Modifier.fillMaxWidth().padding(vertical = 1.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 1.5.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
+                                    // Col 1: Division badge (fixed width)
                                     Box(
                                         modifier = Modifier
-                                            .widthIn(min = (48f * divBadgeScale).dp)
+                                            .width((44f * divBadgeScale).dp)
                                             .clip(RoundedCornerShape(4.dp))
                                             .background(divBg)
-                                            .padding(horizontal = 4.dp, vertical = 2.5.dp),
+                                            .padding(horizontal = 3.dp, vertical = 2.5.dp),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Text(
                                             y.divisionName,
                                             style = SumoTightTextStyle,
-                                            fontSize = 10.5.sp,
-                                            lineHeight = 12.5.sp,
+                                            fontSize = 10.sp,
+                                            lineHeight = 12.sp,
                                             fontWeight = if (y.divisionCode <= 2) FontWeight.Bold else FontWeight.Medium,
                                             color = divFg,
                                             maxLines = 1,
                                             softWrap = false
                                         )
                                     }
+                                    // Col 2: Rank (fixed width)
                                     Text(
-                                        "${y.rankJp ?: ""} ${y.shikona}${y.countNote?.let { "（$it）" } ?: ""}".trim(),
+                                        text = y.rankJp.orEmpty(),
+                                        style = SumoTightTextStyle,
+                                        fontSize = 11.sp,
+                                        lineHeight = 14.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = SumoColors.MutedText,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.width((46f * divBadgeScale).dp)
+                                    )
+                                    // Col 3: Shikona (flexible primary column)
+                                    Text(
+                                        text = y.shikona,
                                         style = SumoTightTextStyle,
                                         fontSize = 12.5.sp,
                                         lineHeight = 16.sp,
-                                        fontWeight = if (y.divisionCode == 1) FontWeight.Bold else FontWeight.Medium,
+                                        fontWeight = if (y.divisionCode == 1) FontWeight.Bold else FontWeight.SemiBold,
                                         color = if (y.rikishiId != null) SumoColors.Link else SumoColors.Heading,
-                                        maxLines = 2,
+                                        maxLines = 1,
+                                        softWrap = false,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier
                                             .weight(1f)
                                             .let { m -> if (y.rikishiId != null) m.clickable { onOpenRikishi(y.rikishiId) } else m }
                                     )
+                                    // Col 4: Title count (fixed right-aligned column)
+                                    Text(
+                                        text = y.countNote.orEmpty(),
+                                        style = SumoTightTextStyle,
+                                        fontSize = 10.5.sp,
+                                        lineHeight = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (y.divisionCode == 1) SumoColors.AwardGold else SumoColors.MutedText,
+                                        textAlign = TextAlign.End,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.width((36f * divBadgeScale).dp)
+                                    )
+                                    // Col 5: Playoff tag slot + Record pill (flush right-aligned)
                                     if (!y.recordRaw.isNullOrBlank()) {
                                         YushoRecordBadge(
                                             recordRaw = y.recordRaw,
                                             hasPlayoff = y.hasPlayoff,
                                             compact = true,
+                                            reservePlayoffSlot = true,
+                                            scale = divBadgeScale,
                                             onClick = y.rikishiId?.let { rid -> { onOpenRikishiBasho(rid, y.bashoId) } }
                                         )
+                                    } else {
+                                        Spacer(Modifier.width((83f * divBadgeScale).dp))
                                     }
                                 }
                             }
@@ -1903,7 +1937,7 @@ fun YushoSanshoScreen(
                                 modifier = Modifier.weight(1f),
                                 verticalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
-                                // Line 1: Basho pill + Rank (full breathing room, never collides with score)
+                                // Line 1: Fixed-width Basho pill + aligned Rank
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1911,6 +1945,7 @@ fun YushoSanshoScreen(
                                 ) {
                                     Box(
                                         modifier = Modifier
+                                            .widthIn(min = (76f * divBadgeScale).dp)
                                             .clip(RoundedCornerShape(4.dp))
                                             .background(SumoColors.IndigoSoft)
                                             .clickable { onOpenBanzuke(y.bashoId) }
@@ -1934,13 +1969,16 @@ fun YushoSanshoScreen(
                                             style = SumoTightTextStyle,
                                             fontSize = 11.sp,
                                             lineHeight = 13.sp,
+                                            fontWeight = FontWeight.Medium,
                                             color = SumoColors.MutedText,
                                             maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
                                         )
                                     }
                                 }
-                                // Line 2: Champion Shikona + Count note
+                                // Line 2: Aligned Shikona + fixed right-aligned Count column
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -1951,33 +1989,37 @@ fun YushoSanshoScreen(
                                     Text(
                                         text = y.shikona,
                                         style = SumoTightTextStyle,
-                                        fontSize = 15.5.sp,
+                                        fontSize = 15.sp,
                                         lineHeight = 18.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = if (y.rikishiId != null) SumoColors.Link else SumoColors.Heading,
                                         maxLines = 1,
+                                        softWrap = false,
                                         overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false)
+                                        modifier = Modifier.weight(1f)
                                     )
-                                    if (!y.countNote.isNullOrBlank()) {
+                                    if (activeDiv <= 2 || !y.countNote.isNullOrBlank()) {
                                         Text(
-                                            text = "（${y.countNote}）",
+                                            text = y.countNote.orEmpty(),
                                             style = SumoTightTextStyle,
                                             fontSize = 11.5.sp,
                                             lineHeight = 14.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             color = SumoColors.AwardGold,
+                                            textAlign = TextAlign.End,
                                             maxLines = 1,
-                                            softWrap = false
+                                            softWrap = false,
+                                            modifier = Modifier.width((40f * divBadgeScale).dp)
                                         )
                                     }
                                 }
-                                // Line 3: Clickable Stable + Clickable Full Official Birthplace
+                                // Line 3: Uniform-width Clickable Stable pill + Clickable Birthplace
                                 EncyclopediaClickableMeta(
                                     heyaName = y.heyaName,
                                     shusshin = y.shusshin,
                                     extra = null,
-                                    withHeyaSuffix = false
+                                    withHeyaSuffix = false,
+                                    heyaFixedWidth = (54f * divBadgeScale).dp
                                 )
                             }
                             if (!y.recordRaw.isNullOrBlank()) {
@@ -1985,6 +2027,8 @@ fun YushoSanshoScreen(
                                     recordRaw = y.recordRaw,
                                     hasPlayoff = y.hasPlayoff,
                                     compact = false,
+                                    reservePlayoffSlot = true,
+                                    scale = divBadgeScale,
                                     onClick = y.rikishiId?.let { rid -> { onOpenRikishiBasho(rid, y.bashoId) } }
                                 )
                             }
@@ -1999,6 +2043,7 @@ fun YushoSanshoScreen(
                             ) {
                                 Box(
                                     modifier = Modifier
+                                        .width((44f * divBadgeScale).dp)
                                         .clip(RoundedCornerShape(4.dp))
                                         .background(if (isDo) SumoColors.CrimsonSoft else SumoColors.IndigoSoft)
                                         .border(
@@ -2006,7 +2051,7 @@ fun YushoSanshoScreen(
                                             if (isDo) SumoColors.Crimson.copy(alpha = 0.45f) else SumoColors.Indigo.copy(alpha = 0.28f),
                                             RoundedCornerShape(4.dp)
                                         )
-                                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                                        .padding(horizontal = 4.dp, vertical = 2.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
@@ -2151,6 +2196,8 @@ private fun YushoRecordBadge(
     recordRaw: String,
     hasPlayoff: Boolean,
     compact: Boolean,
+    reservePlayoffSlot: Boolean = false,
+    scale: Float = 1f,
     onClick: (() -> Unit)?
 ) {
     val isZensho = remember(recordRaw) { ZENSHO_YUSHO_REGEX.matches(recordRaw.trim()) }
@@ -2161,6 +2208,7 @@ private fun YushoRecordBadge(
     val shape = RoundedCornerShape(radius)
 
     val badgeHeight = if (compact) 21.dp else 26.dp
+    val playoffWidth = ((if (compact) 18f else 21f) * scale).dp
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -2170,11 +2218,12 @@ private fun YushoRecordBadge(
         if (hasPlayoff) {
             Box(
                 modifier = Modifier
+                    .width(playoffWidth)
                     .defaultMinSize(minHeight = badgeHeight)
                     .clip(shape)
                     .background(SumoColors.CrimsonSoft)
                     .border(0.6.dp, SumoColors.Crimson.copy(alpha = 0.50f), shape)
-                    .padding(horizontal = if (compact) 4.5.dp else 5.5.dp, vertical = 2.dp),
+                    .padding(vertical = 2.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
@@ -2188,15 +2237,17 @@ private fun YushoRecordBadge(
                     softWrap = false
                 )
             }
+        } else if (reservePlayoffSlot) {
+            Spacer(Modifier.width(playoffWidth))
         }
         Box(
             modifier = Modifier
-                .widthIn(min = if (compact) 64.dp else 72.dp)
+                .widthIn(min = ((if (compact) 62f else 70f) * scale).dp)
                 .defaultMinSize(minHeight = badgeHeight)
                 .clip(shape)
                 .background(recBg)
                 .border(if (isZensho) 0.9.dp else 0.6.dp, recBorder, shape)
-                .padding(horizontal = if (compact) 5.dp else 8.dp, vertical = 2.dp),
+                .padding(horizontal = if (compact) 5.dp else 7.dp, vertical = 2.dp),
             contentAlignment = Alignment.Center
         ) {
             Text(
@@ -2219,7 +2270,8 @@ private fun EncyclopediaClickableMeta(
     heyaName: String?,
     shusshin: String?,
     extra: String?,
-    withHeyaSuffix: Boolean
+    withHeyaSuffix: Boolean,
+    heyaFixedWidth: androidx.compose.ui.unit.Dp? = null
 ) {
     val nav = LocalSumoNavigator.current
     val heyaDisplay = formatHeyaName(heyaName, withSuffix = withHeyaSuffix, compact = true)
@@ -2245,10 +2297,11 @@ private fun EncyclopediaClickableMeta(
             if (isPill) {
                 Box(
                     modifier = Modifier
+                        .let { m -> if (heyaFixedWidth != null) m.width(heyaFixedWidth) else m }
                         .clip(RoundedCornerShape(4.dp))
                         .background(Color(0xFFF0F5FD))
                         .let { m -> if (action != null) m.clickable(onClick = action) else m }
-                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                        .padding(horizontal = if (heyaFixedWidth != null) 3.dp else 5.dp, vertical = 2.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
@@ -2344,7 +2397,6 @@ private fun formatCompactTenureJp(raw: String?): String? {
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SanshoGroupRow(
     awardLabel: String,
@@ -2353,16 +2405,17 @@ private fun SanshoGroupRow(
     onOpenRikishi: (Int) -> Unit
 ) {
     val nav = LocalSumoNavigator.current
+    val colScale = androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceIn(1f, 1.18f)
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .height(IntrinsicSize.Max),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        horizontalArrangement = Arrangement.spacedBy(7.dp)
     ) {
         Box(
             modifier = Modifier
-                .widthIn(min = 54.dp)
+                .width((52f * colScale).dp)
                 .fillMaxHeight()
                 .clip(RoundedCornerShape(5.dp))
                 .background(accent.copy(alpha = 0.12f))
@@ -2372,7 +2425,7 @@ private fun SanshoGroupRow(
                         size = Size(2.5.dp.toPx(), size.height)
                     )
                 }
-                .padding(start = 6.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                .padding(start = 5.dp, end = 3.dp, top = 4.dp, bottom = 4.dp),
             contentAlignment = Alignment.Center
         ) {
             Text(
@@ -2390,34 +2443,69 @@ private fun SanshoGroupRow(
             modifier = Modifier
                 .weight(1f)
                 .padding(vertical = 2.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+            verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             items.forEach { s ->
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(1.dp),
-                    itemVerticalAlignment = Alignment.CenterVertically
+                val heyaLabel = formatHeyaName(s.heyaName, withSuffix = false, compact = true)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
+                    // Col 1: Rank (fixed width)
                     Text(
-                        "${s.rankJp ?: ""} ${s.shikona}${s.countNote?.let { "（$it）" } ?: ""}".trim(),
+                        text = s.rankJp.orEmpty(),
+                        style = SumoTightTextStyle,
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = SumoColors.MutedText,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.width((48f * colScale).dp)
+                    )
+                    // Col 2: Shikona (flexible primary column)
+                    Text(
+                        text = s.shikona,
                         style = SumoTightTextStyle,
                         fontSize = 13.sp,
                         lineHeight = 16.sp,
                         fontWeight = FontWeight.Bold,
                         color = if (s.rikishiId != null) SumoColors.Link else SumoColors.Heading,
-                        modifier = Modifier.let { m -> if (s.rikishiId != null) m.clickable { onOpenRikishi(s.rikishiId) } else m }
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f)
+                            .let { m -> if (s.rikishiId != null) m.clickable { onOpenRikishi(s.rikishiId) } else m }
                     )
-                    formatHeyaName(s.heyaName, withSuffix = false, compact = true)?.let { heyaLabel ->
+                    // Col 3: Award count (fixed right-aligned column)
+                    Text(
+                        text = s.countNote.orEmpty(),
+                        style = SumoTightTextStyle,
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = SumoColors.MutedText,
+                        textAlign = TextAlign.End,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.width((38f * colScale).dp)
+                    )
+                    // Col 4: Heya badge (uniform fixed width)
+                    if (!heyaLabel.isNullOrBlank() && !s.heyaName.isNullOrBlank()) {
                         Box(
                             modifier = Modifier
+                                .width((54f * colScale).dp)
                                 .clip(RoundedCornerShape(4.dp))
                                 .background(Color(0xFFF0F5FD))
-                                .clickable { nav.openHeyaByName(s.heyaName!!) }
-                                .padding(horizontal = 5.dp, vertical = 2.dp),
+                                .clickable { nav.openHeyaByName(s.heyaName) }
+                                .padding(horizontal = 3.dp, vertical = 2.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                heyaLabel,
+                                text = heyaLabel,
                                 style = SumoTightTextStyle,
                                 fontSize = 10.5.sp,
                                 lineHeight = 12.5.sp,
@@ -2428,6 +2516,8 @@ private fun SanshoGroupRow(
                                 softWrap = false
                             )
                         }
+                    } else {
+                        Spacer(Modifier.width((54f * colScale).dp))
                     }
                 }
             }
