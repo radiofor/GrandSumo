@@ -4236,6 +4236,7 @@ class SumoDatabase(private val context: Context) {
 
     companion object {
         const val REQUIRED_DB_SCHEMA_VERSION = 1
+        private val SANSHO_EMBEDDED_AWARD_REGEX = Regex("\\s*[優同準技殊敢]+\\s*")
 
         private val COVID_CONTINUING_ABSENCES: Set<Pair<Int, String>> = setOf(
             6 to "202207",     // 玉鷲 一朗 (JSA COVID quarantine non-breaking ruling)
@@ -6890,10 +6891,12 @@ class SumoDatabase(private val context: Context) {
                 """
                 SELECT y.basho_id, y.basho_label, y.division_code, y.division_name, y.rikishi_id,
                        y.rank_jp, y.shikona, y.yusho_count_note, y.record_raw, y.has_playoff,
-                       r.heya_name, r.shusshin,
+                       COALESCE(NULLIF(TRIM(b.heya_name_at_basho), ''), r.heya_name) AS heya_name,
+                       r.shusshin,
                        COALESCE(r.thumb_local_path, r.photo_local_path, r.sumodb_photo_local_path) AS img
                 FROM all_time_yusho y
                 LEFT JOIN rikishi r ON r.id = y.rikishi_id
+                LEFT JOIN banzuke b ON b.basho_id = y.basho_id AND b.rikishi_id = y.rikishi_id
                 WHERE y.division_code = ?
                 ORDER BY y.basho_id DESC, y.sort_order ASC
                 """,
@@ -6933,9 +6936,10 @@ class SumoDatabase(private val context: Context) {
                 """
                 SELECT y.basho_id, y.basho_label, y.division_code, y.division_name, y.rikishi_id,
                        y.rank_jp, y.shikona, y.yusho_count_note, y.record_raw, y.has_playoff,
-                       r.heya_name
+                       COALESCE(NULLIF(TRIM(b.heya_name_at_basho), ''), r.heya_name) AS heya_name
                 FROM all_time_yusho y
                 LEFT JOIN rikishi r ON r.id = y.rikishi_id
+                LEFT JOIN banzuke b ON b.basho_id = y.basho_id AND b.rikishi_id = y.rikishi_id
                 ORDER BY y.basho_id DESC, y.division_code ASC, y.sort_order ASC
                 """,
                 null
@@ -7084,14 +7088,33 @@ class SumoDatabase(private val context: Context) {
             d.rawQuery(
                 """
                 SELECT s.basho_id, s.basho_label, s.award_name, s.rikishi_id, s.rank_jp, s.shikona,
-                       s.award_count_note, r.heya_name
+                       s.award_count_note,
+                       COALESCE(NULLIF(TRIM(b.heya_name_at_basho), ''), r.heya_name) AS heya_name,
+                       b.record_raw, b.wins, b.losses, b.absences
                 FROM all_time_sansho s
                 LEFT JOIN rikishi r ON r.id = s.rikishi_id
+                LEFT JOIN banzuke b ON b.basho_id = s.basho_id AND b.rikishi_id = s.rikishi_id AND b.division_code = 1
                 ORDER BY s.basho_id DESC, s.award_name ASC, s.sort_order ASC
                 """,
                 null
             ).use { c ->
                 while (c.moveToNext()) {
+                    val rawRec = if (c.isNull(8)) null else c.getString(8)?.trim()
+                    val cleanedRec = rawRec
+                        ?.replace(SANSHO_EMBEDDED_AWARD_REGEX, " ")
+                        ?.trim()
+                        ?.removeSurrounding("(", ")")
+                        ?.removeSurrounding("（", "）")
+                        ?.trim()
+                        ?.ifBlank { null }
+                    val fallbackRec = if (cleanedRec != null) {
+                        cleanedRec
+                    } else if (!c.isNull(9) && !c.isNull(10)) {
+                        val w = c.getInt(9)
+                        val l = c.getInt(10)
+                        val abs = if (c.isNull(11)) 0 else c.getInt(11)
+                        if (abs > 0) "${w}勝${l}敗${abs}休" else "${w}勝${l}敗"
+                    } else null
                     out.add(
                         AllTimeSanshoRow(
                             if (c.isNull(0)) "" else c.getString(0) ?: "",
@@ -7101,7 +7124,8 @@ class SumoDatabase(private val context: Context) {
                             if (c.isNull(4)) null else cleanSanyakuRankJp(c.getString(4)),
                             if (c.isNull(5)) "" else c.getString(5) ?: "",
                             if (c.isNull(6)) null else c.getString(6),
-                            if (c.isNull(7)) null else c.getString(7)
+                            if (c.isNull(7)) null else c.getString(7),
+                            fallbackRec
                         )
                     )
                 }

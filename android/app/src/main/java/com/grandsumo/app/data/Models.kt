@@ -581,7 +581,8 @@ data class AllTimeSanshoRow(
     val rankJp: String?,
     val shikona: String,
     val countNote: String?,
-    val heyaName: String? = null
+    val heyaName: String? = null,
+    val recordRaw: String? = null
 )
 
 @Immutable
