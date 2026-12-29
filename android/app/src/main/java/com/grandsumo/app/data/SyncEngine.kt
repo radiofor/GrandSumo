@@ -81,6 +81,7 @@ class SyncEngine(
         private const val SYNC_PREFS_NAME = "grandsumo_sync_prefs"
         private const val KEY_LAST_LIVE_CHECK_MS = "last_live_check_epoch_ms"
         private const val KEY_LAST_SYNC_COMPLETED_MS = "last_sync_completed_epoch_ms"
+        private const val KEY_LAST_SUCCESSFUL_FULL_SYNC_MS = "last_successful_full_sync_epoch_ms"
         private const val KEY_LAST_CHECK_HAD_CHANGES = "last_check_had_changes"
         private const val KEY_LAST_CHECK_STATUS_MSG = "last_check_status_msg"
         private const val KEY_LAST_CHECK_OUTCOME_KIND = "last_check_outcome_kind"
@@ -2470,6 +2471,25 @@ class SyncEngine(
 
     fun getLastSyncCompletedEpochMs(): Long =
         syncPrefs.getLong(KEY_LAST_SYNC_COMPLETED_MS, 0L)
+
+    fun getLastSuccessfulFullSyncEpochMs(): Long = synchronized(syncPrefs) {
+        val explicit = syncPrefs.getLong(KEY_LAST_SUCCESSFUL_FULL_SYNC_MS, 0L)
+        if (explicit > 0L) return@synchronized explicit
+        // Smooth migration for existing installs: trust prior check timestamp only when its outcome was clean success
+        val kind = syncPrefs.getString(KEY_LAST_CHECK_OUTCOME_KIND, "").orEmpty()
+        if (kind == "updated" || kind == "up_to_date") {
+            syncPrefs.getLong(KEY_LAST_SYNC_COMPLETED_MS, 0L)
+        } else {
+            0L
+        }
+    }
+
+    fun markLastSuccessfulFullSync(epochMs: Long) = synchronized(syncPrefs) {
+        val prev = syncPrefs.getLong(KEY_LAST_SUCCESSFUL_FULL_SYNC_MS, 0L)
+        if (epochMs > prev) {
+            syncPrefs.edit().putLong(KEY_LAST_SUCCESSFUL_FULL_SYNC_MS, epochMs).apply()
+        }
+    }
 
     fun getLastCheckSummary(): LastSyncCheckSummary = synchronized(syncPrefs) {
         LastSyncCheckSummary(

@@ -58,6 +58,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -90,6 +91,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -323,6 +327,27 @@ class MainActivity : ComponentActivity() {
                 var dataReady by remember { mutableStateOf(database.hasAllInitialDataQuick()) }
                 var latestBashoId by remember { mutableStateOf(database.peekAllBashos().firstOrNull()?.bashoId ?: "") }
                 var latestTorikumiBashoId by remember { mutableStateOf(database.peekLatestTorikumiBashoId() ?: "") }
+
+                val lifecycleOwner = LocalLifecycleOwner.current
+                DisposableEffect(lifecycleOwner, dataReady) {
+                    if (!dataReady) {
+                        onDispose {}
+                    } else {
+                        val obs = LifecycleEventObserver { _, event ->
+                            when (event) {
+                                Lifecycle.Event.ON_START -> app.onAppForegroundStarted()
+                                Lifecycle.Event.ON_RESUME -> app.onAppForegroundResumed()
+                                Lifecycle.Event.ON_STOP -> app.onAppForegroundStopped()
+                                else -> Unit
+                            }
+                        }
+                        lifecycleOwner.lifecycle.addObserver(obs)
+                        onDispose {
+                            lifecycleOwner.lifecycle.removeObserver(obs)
+                            app.onAppForegroundStopped()
+                        }
+                    }
+                }
 
                 // Verify DB readiness strictly on dataReady transitions (avoid redundant isReady() on every sync tick)
                 LaunchedEffect(dataReady) {

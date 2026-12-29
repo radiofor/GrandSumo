@@ -7458,6 +7458,64 @@ class SumoDatabase(private val context: Context) {
         return RecordsLeaderboardPage(out, total)
     }
 
+    /**
+     * Returns true when the latest basho is currently within its active tournament window (start-2d .. end)
+     * OR ended within the past 7 days while local Makuuchi/Juryo torikumi is still incomplete (missing days or undecided bouts).
+     * Used to enable 30-minute foreground-resume catch-up syncs without waking up during off-season.
+     */
+    suspend fun hasActiveOrIncompleteLatestBashoTorikumi(): Boolean = withContext(Dispatchers.IO) {
+        withDb { d ->
+            var latestId: String? = null
+            var startDate: String? = null
+            var endDate: String? = null
+            d.rawQuery(
+                "SELECT basho_id, start_date, end_date FROM basho ORDER BY basho_id DESC LIMIT 1",
+                null
+            ).use { c ->
+                if (c.moveToFirst()) {
+                    latestId = c.getString(0)
+                    startDate = if (c.isNull(1)) null else c.getString(1)
+                    endDate = if (c.isNull(2)) null else c.getString(2)
+                }
+            }
+            val bid = latestId?.takeIf { it.isNotBlank() } ?: return@withDb false
+            val start = startDate?.trim()?.takeIf { it.length >= 10 }?.let {
+                runCatching { java.time.LocalDate.parse(it.substring(0, 10)) }.getOrNull()
+            } ?: return@withDb false
+            val end = endDate?.trim()?.takeIf { it.length >= 10 }?.let {
+                runCatching { java.time.LocalDate.parse(it.substring(0, 10)) }.getOrNull()
+            } ?: start.plusDays(14)
+            val todayJst = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Tokyo"))
+            if (!todayJst.isBefore(start.minusDays(2)) && !todayJst.isAfter(end)) {
+                return@withDb true
+            }
+            if (todayJst.isAfter(end) && !todayJst.isAfter(end.plusDays(7))) {
+                var maxDay = 0
+                d.rawQuery(
+                    "SELECT COALESCE(MAX(day), 0) FROM torikumi WHERE basho_id = ? AND division_code = 1 AND is_playoff = 0",
+                    arrayOf(bid)
+                ).use { c ->
+                    if (c.moveToFirst()) maxDay = c.getInt(0)
+                }
+                if (maxDay < 15) return@withDb true
+                var undecided = 0
+                d.rawQuery(
+                    """
+                    SELECT COUNT(1) FROM torikumi
+                    WHERE basho_id = ? AND division_code IN (1, 2)
+                      AND (winner_side IS NULL OR winner_side = '' OR winner_side = 'none')
+                      AND COALESCE(is_fusensho, 0) = 0
+                    """,
+                    arrayOf(bid)
+                ).use { c ->
+                    if (c.moveToFirst()) undecided = c.getInt(0)
+                }
+                if (undecided > 0) return@withDb true
+            }
+            false
+        }
+    }
+
     /** Serves paginated records leaderboards directly from the in-memory RikishiSearchIndex with O(limit) slicing. */
     suspend fun getRecordsPage(
         mode: String,
