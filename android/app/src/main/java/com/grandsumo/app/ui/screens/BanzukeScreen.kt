@@ -1142,11 +1142,10 @@ private fun ClickableMetaLine(
 
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         if (hasHeya || hasBp) {
-            FlowRow(
+            Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-                itemVerticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 if (hasHeya) {
                     Text(
@@ -1156,7 +1155,7 @@ private fun ClickableMetaLine(
                         lineHeight = lineH,
                         color = SumoColors.Link,
                         fontWeight = FontWeight.Medium,
-                        modifier = (if (hasBp) Modifier.widthIn(min = heyaColW) else Modifier)
+                        modifier = (if (hasBp) Modifier.width(heyaColW) else Modifier.weight(1f))
                             .clickable { nav.openHeyaByName(heyaName!!) }
                     )
                 }
@@ -1168,9 +1167,9 @@ private fun ClickableMetaLine(
                         lineHeight = lineH,
                         color = if (bpKey != null) SumoColors.Link else SumoColors.TextSecondary,
                         fontWeight = if (bpKey != null) FontWeight.Medium else FontWeight.Normal,
-                        modifier = if (bpKey != null) {
-                            Modifier.clickable { nav.openSearchFiltered(null, bpKey, null, null) }
-                        } else Modifier
+                        modifier = Modifier
+                            .weight(1f)
+                            .let { m -> if (bpKey != null) m.clickable { nav.openSearchFiltered(null, bpKey, null, null) } else m }
                     )
                 }
             }

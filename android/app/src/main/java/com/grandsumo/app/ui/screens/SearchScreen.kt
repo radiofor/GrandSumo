@@ -1160,14 +1160,13 @@ fun RikishiSummaryRow(
                         verticalArrangement = Arrangement.spacedBy(3.5.dp)
                     ) {
                         val effMetaScale = (fontScale * metaDamp).coerceIn(1f, 1.15f)
-                        val col1W = ((if (compact && !stackStatBelow) 100f else 114f) * effMetaScale).dp
+                        val col1W = ((if (compact && !stackStatBelow) 108f else 118f) * effMetaScale).dp
 
-                        // Line 1: Shikona | Active tag aligned on the same col1W vertical grid as Heya & University
-                        FlowRow(
+                        // Line 1: Shikona | Active tag locked on the exact col1W vertical grid as Heya & University
+                        Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(3.dp),
-                            itemVerticalAlignment = Alignment.CenterVertically
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
                                 text = cleanName,
@@ -1176,37 +1175,41 @@ fun RikishiSummaryRow(
                                 lineHeight = (18.5f * denseFontDamp(fontScale, 1.25f, 0.65f)).sp,
                                 fontWeight = FontWeight.Bold,
                                 color = SumoColors.Heading,
-                                modifier = if (isActive) Modifier.widthIn(min = col1W) else Modifier
+                                modifier = if (isActive) Modifier.width(col1W) else Modifier.weight(1f)
                             )
                             if (isActive) {
                                 Box(
-                                    modifier = Modifier
-                                        .clip(SumoShapes.Xs)
-                                        .background(SumoColors.Indigo)
-                                        .padding(horizontal = 5.dp, vertical = 2.dp),
-                                    contentAlignment = Alignment.Center
+                                    modifier = Modifier.weight(1f),
+                                    contentAlignment = Alignment.CenterStart
                                 ) {
-                                    Text(
-                                        text = "現役",
-                                        style = SumoTightTextStyle,
-                                        fontSize = (9.5f * metaDamp).sp,
-                                        lineHeight = (11f * metaDamp).sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = SumoColors.Gold,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(SumoShapes.Xs)
+                                            .background(SumoColors.Indigo)
+                                            .padding(horizontal = 5.dp, vertical = 2.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "現役",
+                                            style = SumoTightTextStyle,
+                                            fontSize = (9.5f * metaDamp).sp,
+                                            lineHeight = (11f * metaDamp).sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = SumoColors.Gold,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
                                 }
                             }
                         }
 
-                        // Line 2: Aligned Rank | Heya (widthIn(min = col1W) aligns normal rows cleanly and expands/wraps long strings with 0 ellipsis)
+                        // Line 2: Strictly aligned Rank | Heya on col1W (long text wraps cleanly inside its column with 0 ellipsis)
                         if (!rankText.isNullOrBlank() || hasHeya) {
-                            FlowRow(
+                            Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
-                                itemVerticalAlignment = Alignment.CenterVertically
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
                                 if (!rankText.isNullOrBlank()) {
                                     Text(
@@ -1216,7 +1219,7 @@ fun RikishiSummaryRow(
                                         lineHeight = metaLineH,
                                         fontWeight = FontWeight.SemiBold,
                                         color = if (isActive) SumoColors.Indigo else SumoColors.TextSecondary,
-                                        modifier = if (hasHeya) Modifier.widthIn(min = col1W) else Modifier
+                                        modifier = if (hasHeya) Modifier.width(col1W) else Modifier.weight(1f)
                                     )
                                 } else {
                                     Spacer(Modifier.width(col1W))
@@ -1229,20 +1232,21 @@ fun RikishiSummaryRow(
                                         lineHeight = metaLineH,
                                         fontWeight = FontWeight.Medium,
                                         color = SumoColors.Link,
-                                        modifier = Modifier.clickable { nav.openHeyaByName(r.heyaName!!) }
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clickable { nav.openHeyaByName(r.heyaName!!) }
                                     )
                                 }
                             }
                         }
 
-                        // Line 3: Aligned Birthplace | University (widthIn(min = col1W) keeps normal rows aligned under Heya and never ellipsizes long names)
+                        // Line 3: Strictly aligned Birthplace | University on col1W (no shift even for long foreign birthplaces; 0 ellipsis)
                         if (!bpDisplay.isNullOrBlank() || !uniDisplay.isNullOrBlank()) {
                             if (!uniDisplay.isNullOrBlank()) {
-                                FlowRow(
+                                Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                                    itemVerticalAlignment = Alignment.CenterVertically
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     if (!bpDisplay.isNullOrBlank()) {
                                         Text(
@@ -1252,7 +1256,7 @@ fun RikishiSummaryRow(
                                             lineHeight = metaLineH,
                                             color = if (bpKey != null) SumoColors.TextSecondary else SumoColors.MutedText,
                                             modifier = Modifier
-                                                .widthIn(min = col1W)
+                                                .width(col1W)
                                                 .let { m -> if (bpKey != null) m.clickable { nav.openSearchFiltered(null, bpKey, null, null) } else m }
                                         )
                                     } else {
@@ -1265,7 +1269,9 @@ fun RikishiSummaryRow(
                                         lineHeight = metaLineH,
                                         fontWeight = FontWeight.Medium,
                                         color = SumoColors.AwardGold,
-                                        modifier = Modifier.clickable { nav.openSearchFiltered(null, null, null, uniDisplay) }
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clickable { nav.openSearchFiltered(null, null, null, uniDisplay) }
                                     )
                                 }
                             } else {

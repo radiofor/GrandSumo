@@ -492,7 +492,7 @@ fun HeyaDetailScreen(
                                             ) {
                                                 Box(
                                                     modifier = Modifier
-                                                        .widthIn(min = (34f * (detailFontScale * detailDamp).coerceIn(1f, 1.18f)).dp)
+                                                        .widthIn(min = (42f * (detailFontScale * detailDamp).coerceIn(1f, 1.18f)).dp)
                                                         .clip(SumoShapes.Xs)
                                                         .background(roleColors.pillBg)
                                                         .padding(horizontal = 5.dp, vertical = 2.dp),
@@ -664,67 +664,56 @@ fun HeyaDetailScreen(
                                                 fontWeight = FontWeight.ExtraBold,
                                                 color = SumoColors.Heading
                                             )
+                                            val effMetaScale = (detailFontScale * detailDamp).coerceIn(1f, 1.15f)
+                                            val rankColW = ((if (detailCompact && !detailStackRightBelow) 96f else 104f) * effMetaScale).dp
+                                            // Line 2: Rank badge (fixed col1 width when university present) | Aligned University
                                             Row(
-                                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
                                                 Box(
-                                                    modifier = Modifier
-                                                        .clip(SumoShapes.Xs)
-                                                        .background(divStyle.bg)
-                                                        .padding(horizontal = 5.dp, vertical = 2.dp),
-                                                    contentAlignment = Alignment.Center
+                                                    modifier = if (!uniDisplay.isNullOrBlank()) Modifier.width(rankColW) else Modifier,
+                                                    contentAlignment = Alignment.CenterStart
                                                 ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .clip(SumoShapes.Xs)
+                                                            .background(divStyle.bg)
+                                                            .padding(horizontal = 5.dp, vertical = 2.dp),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Text(
+                                                            text = r.rankName.ifBlank { r.division },
+                                                            style = SumoTightTextStyle,
+                                                            fontSize = (10f * detailDamp).sp,
+                                                            lineHeight = (12.5f * detailDamp).sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = divStyle.fg
+                                                        )
+                                                    }
+                                                }
+                                                if (!uniDisplay.isNullOrBlank()) {
                                                     Text(
-                                                        text = r.rankName.ifBlank { r.division },
+                                                        text = uniDisplay,
                                                         style = SumoTightTextStyle,
-                                                        fontSize = (10f * detailDamp).sp,
-                                                        lineHeight = (12.5f * detailDamp).sp,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = divStyle.fg
+                                                        fontSize = (10.6f * detailDamp).sp,
+                                                        lineHeight = (14f * detailDamp).sp,
+                                                        fontWeight = FontWeight.Medium,
+                                                        color = SumoColors.AwardGold,
+                                                        modifier = Modifier.weight(1f)
                                                     )
                                                 }
                                             }
-                                            if (!bpDisplay.isNullOrBlank() || !uniDisplay.isNullOrBlank()) {
-                                                if (!uniDisplay.isNullOrBlank()) {
-                                                    val effMetaScale = (detailFontScale * detailDamp).coerceIn(1f, 1.15f)
-                                                    val bpColW = ((if (detailCompact && !detailStackRightBelow) 90f else 102f) * effMetaScale).dp
-                                                    FlowRow(
-                                                        modifier = Modifier.fillMaxWidth(),
-                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                                                        itemVerticalAlignment = Alignment.CenterVertically
-                                                    ) {
-                                                        if (!bpDisplay.isNullOrBlank()) {
-                                                            Text(
-                                                                text = bpDisplay,
-                                                                style = SumoTightTextStyle,
-                                                                fontSize = (10.6f * detailDamp).sp,
-                                                                lineHeight = (14f * detailDamp).sp,
-                                                                color = SumoColors.MutedText,
-                                                                modifier = Modifier.widthIn(min = bpColW)
-                                                            )
-                                                        } else {
-                                                            Spacer(Modifier.width(bpColW))
-                                                        }
-                                                        Text(
-                                                            text = uniDisplay,
-                                                            style = SumoTightTextStyle,
-                                                            fontSize = (10.6f * detailDamp).sp,
-                                                            lineHeight = (14f * detailDamp).sp,
-                                                            fontWeight = FontWeight.Medium,
-                                                            color = SumoColors.AwardGold
-                                                        )
-                                                    }
-                                                } else {
-                                                    Text(
-                                                        text = bpDisplay!!,
-                                                        style = SumoTightTextStyle,
-                                                        fontSize = (10.8f * detailDamp).sp,
-                                                        lineHeight = (14f * detailDamp).sp,
-                                                        color = SumoColors.MutedText
-                                                    )
-                                                }
+                                            // Line 3: Birthplace gets the full row width so long foreign places never collide with University
+                                            if (!bpDisplay.isNullOrBlank()) {
+                                                Text(
+                                                    text = bpDisplay,
+                                                    style = SumoTightTextStyle,
+                                                    fontSize = (10.8f * detailDamp).sp,
+                                                    lineHeight = (14f * detailDamp).sp,
+                                                    color = SumoColors.MutedText
+                                                )
                                             }
                                             if (detailStackRightBelow) {
                                                 Text(

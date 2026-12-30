@@ -2447,12 +2447,11 @@ private fun ProfileBasicTab(
                                             )
                                             if (!rel.targetRank.isNullOrBlank() || !relDetail.isNullOrBlank()) {
                                                 val relLineH = (14f * stageDamp).sp
-                                                val rankColW = (92f * (basicFontScale * stageDamp).coerceIn(1f, 1.18f)).dp
-                                                FlowRow(
+                                                val rankColW = (100f * (basicFontScale * stageDamp).coerceIn(1f, 1.18f)).dp
+                                                Row(
                                                     modifier = Modifier.fillMaxWidth(),
                                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                                                    itemVerticalAlignment = Alignment.CenterVertically
+                                                    verticalAlignment = Alignment.CenterVertically
                                                 ) {
                                                     if (!rel.targetRank.isNullOrBlank()) {
                                                         Text(
@@ -2462,8 +2461,10 @@ private fun ProfileBasicTab(
                                                             lineHeight = relLineH,
                                                             fontWeight = FontWeight.SemiBold,
                                                             color = SumoColors.IndigoMid,
-                                                            modifier = if (!relDetail.isNullOrBlank()) Modifier.widthIn(min = rankColW) else Modifier
+                                                            modifier = if (!relDetail.isNullOrBlank()) Modifier.width(rankColW) else Modifier.weight(1f)
                                                         )
+                                                    } else {
+                                                        Spacer(Modifier.width(rankColW))
                                                     }
                                                     if (!relDetail.isNullOrBlank()) {
                                                         Text(
@@ -2471,7 +2472,8 @@ private fun ProfileBasicTab(
                                                             style = SumoTabularTextStyle,
                                                             fontSize = (10.8f * stageDamp).sp,
                                                             lineHeight = relLineH,
-                                                            color = SumoColors.MutedText
+                                                            color = SumoColors.MutedText,
+                                                            modifier = Modifier.weight(1f)
                                                         )
                                                     }
                                                 }
@@ -3594,12 +3596,11 @@ private fun ProfileH2HTab(
                                         modifier = Modifier.clickable { onOpenRikishi(item.opponentId) }
                                     )
                                     if (hr != null || heyaLabel != null) {
-                                        val h2hRankW = (76f * (h2hFontScale * h2hDamp).coerceIn(1f, 1.15f)).dp
-                                        FlowRow(
+                                        val h2hRankW = (86f * (h2hFontScale * h2hDamp).coerceIn(1f, 1.15f)).dp
+                                        Row(
                                             modifier = Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                                            itemVerticalAlignment = Alignment.CenterVertically
+                                            verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             if (hr != null) {
                                                 Text(
@@ -3609,7 +3610,7 @@ private fun ProfileH2HTab(
                                                     lineHeight = (14f * h2hDamp).sp,
                                                     color = SumoColors.TextSecondary,
                                                     fontWeight = FontWeight.Medium,
-                                                    modifier = if (heyaLabel != null) Modifier.widthIn(min = h2hRankW) else Modifier
+                                                    modifier = if (heyaLabel != null) Modifier.width(h2hRankW) else Modifier.weight(1f)
                                                 )
                                             } else {
                                                 Spacer(Modifier.width(h2hRankW))
@@ -3622,7 +3623,9 @@ private fun ProfileH2HTab(
                                                     lineHeight = (14f * h2hDamp).sp,
                                                     color = SumoColors.Link,
                                                     fontWeight = FontWeight.Medium,
-                                                    modifier = Modifier.clickable { nav.openHeyaByName(item.opponentHeyaName!!) }
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .clickable { nav.openHeyaByName(item.opponentHeyaName!!) }
                                                 )
                                             }
                                         }

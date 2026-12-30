@@ -2259,16 +2259,15 @@ private fun EncyclopediaClickableMeta(
     if (!hasHeya && !hasBp && !hasExtra) return
 
     val lineH = (14.5f * damp).sp
-    val heyaColW = ((if (withHeyaSuffix) 72f else 50f) * (fontScale * damp).coerceIn(1f, 1.15f)).dp
+    val heyaColW = ((if (withHeyaSuffix) 76f else 56f) * (fontScale * damp).coerceIn(1f, 1.15f)).dp
 
-    // Aligned Heya | Birthplace via FlowRow + widthIn(min = heyaColW): aligns normal rows & never ellipsizes long names
+    // Strictly aligned Heya | Birthplace column grid (wraps cleanly with 0 ellipsis)
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         if (hasHeya || hasBp) {
-            FlowRow(
+            Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-                itemVerticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 if (hasHeya) {
                     Text(
@@ -2278,7 +2277,7 @@ private fun EncyclopediaClickableMeta(
                         lineHeight = lineH,
                         fontWeight = FontWeight.SemiBold,
                         color = SumoColors.Link,
-                        modifier = (if (hasBp) Modifier.widthIn(min = heyaColW) else Modifier)
+                        modifier = (if (hasBp) Modifier.width(heyaColW) else Modifier.weight(1f))
                             .padding(vertical = 0.5.dp)
                             .clickable { nav.openHeyaByName(heyaName!!) }
                     )
@@ -2292,6 +2291,7 @@ private fun EncyclopediaClickableMeta(
                         fontWeight = FontWeight.Normal,
                         color = if (bpKey != null) SumoColors.Link else SumoColors.MutedText,
                         modifier = Modifier
+                            .weight(1f)
                             .padding(vertical = 0.5.dp)
                             .let { m -> if (bpKey != null) m.clickable { nav.openSearchFiltered(null, bpKey, null, null) } else m }
                     )
@@ -3005,14 +3005,13 @@ private fun RecordsLeaderboardRow(
                 verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 val effMetaScale = (fontScale * metricDamp).coerceIn(1f, 1.15f)
-                val col1W = ((if (compact && !stackMetricBelow) 94f else 108f) * effMetaScale).dp
+                val col1W = ((if (compact && !stackMetricBelow) 104f else 116f) * effMetaScale).dp
 
-                // Line 1: Shikona | Active tag aligned on the same col1W vertical grid as Heya
-                FlowRow(
+                // Line 1: Shikona | Active tag locked on the exact col1W vertical grid as Heya
+                Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
-                    itemVerticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
                         text = cleanName,
@@ -3021,36 +3020,40 @@ private fun RecordsLeaderboardRow(
                         lineHeight = (18f * denseFontDamp(fontScale, 1.25f, 0.65f)).sp,
                         fontWeight = FontWeight.Bold,
                         color = SumoColors.Heading,
-                        modifier = if (isActive) Modifier.widthIn(min = col1W) else Modifier
+                        modifier = if (isActive) Modifier.width(col1W) else Modifier.weight(1f)
                     )
                     if (isActive) {
                         Box(
-                            modifier = Modifier
-                                .clip(SumoShapes.Xs)
-                                .background(SumoColors.Indigo)
-                                .padding(horizontal = 4.5.dp, vertical = 1.5.dp),
-                            contentAlignment = Alignment.Center
+                            modifier = Modifier.weight(1f),
+                            contentAlignment = Alignment.CenterStart
                         ) {
-                            Text(
-                                text = "現役",
-                                style = SumoTightTextStyle,
-                                fontSize = (9f * metricDamp).sp,
-                                lineHeight = (10.5f * metricDamp).sp,
-                                fontWeight = FontWeight.Bold,
-                                color = SumoColors.Gold,
-                                maxLines = 1,
-                                softWrap = false
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .clip(SumoShapes.Xs)
+                                    .background(SumoColors.Indigo)
+                                    .padding(horizontal = 4.5.dp, vertical = 1.5.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "現役",
+                                    style = SumoTightTextStyle,
+                                    fontSize = (9f * metricDamp).sp,
+                                    lineHeight = (10.5f * metricDamp).sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = SumoColors.Gold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
                         }
                     }
                 }
-                // Aligned Rank | Heya via FlowRow + widthIn(min = col1W): aligns normal rows & never ellipsizes long ranks
+                // Strictly aligned Rank | Heya on col1W (long ranks wrap cleanly inside col1W with 0 ellipsis)
                 if (!rankLabel.isNullOrBlank() || hasHeya) {
-                    FlowRow(
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                        itemVerticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         if (!rankLabel.isNullOrBlank()) {
                             Text(
@@ -3060,7 +3063,7 @@ private fun RecordsLeaderboardRow(
                                 lineHeight = metaLineH,
                                 fontWeight = FontWeight.SemiBold,
                                 color = if (isActive) SumoColors.Indigo else SumoColors.TextSecondary,
-                                modifier = if (hasHeya) Modifier.widthIn(min = col1W) else Modifier
+                                modifier = if (hasHeya) Modifier.width(col1W) else Modifier.weight(1f)
                             )
                         } else {
                             Spacer(Modifier.width(col1W))
@@ -3073,7 +3076,9 @@ private fun RecordsLeaderboardRow(
                                 lineHeight = metaLineH,
                                 fontWeight = FontWeight.Medium,
                                 color = SumoColors.Link,
-                                modifier = Modifier.clickable { nav.openHeyaByName(r.heyaName!!) }
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { nav.openHeyaByName(r.heyaName!!) }
                             )
                         }
                     }
