@@ -1317,18 +1317,15 @@ private fun pairBanzukeRows(
     val cutoffs = if (divCode == 1 && allDivRows.any { it.rankName.startsWith("張出") }) {
         SumoDatabase.computeHaridashiCutoffsFromRows(allDivRows)
     } else null
-    // Primary (first-row) rankValue for Yokozuna (tier 1) & Ozeki (tier 2) from the full unfiltered division,
-    // so additional Yokozuna/Ozeki rows (e.g. 3rd/4th Yokozuna or 3rd+ Ozeki) are marked 張出 even when filtered.
-    var minYokoRv: Int? = null
-    var minOzekiRv: Int? = null
+    // Primary (first-row) rankValue for all Sanyaku tiers (1:横綱, 2:大関, 3:関脇, 4:小結) from the full
+    // unfiltered division, so additional Sanyaku rows (3rd+ wrestlers) are marked 張出 even when filtered.
+    val minSanyakuRv = IntArray(5) { Int.MAX_VALUE }
     val yokoOzekiIds = if (divCode == 1 && allDivRows.isNotEmpty()) {
         for (r in allDivRows) {
             if (r.rankName.startsWith("張出")) continue
             val tier = SumoDatabase.resolveEffectiveRankTier(1, r.rankValue, r.rankName, cutoffs)
-            if (tier == 1) {
-                minYokoRv = if (minYokoRv == null) r.rankValue else minOf(minYokoRv, r.rankValue)
-            } else if (tier == 2) {
-                minOzekiRv = if (minOzekiRv == null) r.rankValue else minOf(minOzekiRv, r.rankValue)
+            if (tier in 1..4 && r.rankValue < minSanyakuRv[tier]) {
+                minSanyakuRv[tier] = r.rankValue
             }
         }
         SumoDatabase.resolveYokozunaOzekiIdsFromRows(allDivRows, cutoffs)
@@ -1389,12 +1386,11 @@ private fun pairBanzukeRows(
         val easts = list.filter { it.side == "east" }
         val wests = list.filter { it.side == "west" }
         val others = list.filter { it.side != "east" && it.side != "west" }
-        val isExtraYoko = divCode == 1 && !gk.isHaridashi && gk.effectiveTier == 1 &&
-            minYokoRv != null && gk.rankValue > minYokoRv &&
-            list.none { it.rankName == "横綱大関" || it.rikishiId in yokoOzekiIds }
-        val isExtraOzeki = divCode == 1 && !gk.isHaridashi && gk.effectiveTier == 2 &&
-            minOzekiRv != null && gk.rankValue > minOzekiRv
-        val baseLabel = if (gk.isHaridashi || isExtraYoko || isExtraOzeki) {
+        val isExtraSanyaku = divCode == 1 && !gk.isHaridashi && gk.effectiveTier in 1..4 &&
+            minSanyakuRv[gk.effectiveTier] != Int.MAX_VALUE &&
+            gk.rankValue > minSanyakuRv[gk.effectiveTier] &&
+            (gk.effectiveTier != 1 || list.none { it.rankName == "横綱大関" || it.rikishiId in yokoOzekiIds })
+        val baseLabel = if (gk.isHaridashi || isExtraSanyaku) {
             when {
                 divCode == 1 && gk.effectiveTier == 1 -> "張出横綱"
                 divCode == 1 && gk.effectiveTier == 2 -> "張出大関"
@@ -1420,10 +1416,15 @@ private fun pairBanzukeRows(
             val eRow = easts.getOrNull(i)
             val wRow = wests.getOrNull(i)
             val rowLabel = if (!gk.isHaridashi && divCode == 1 && i > 0 &&
-                (gk.effectiveTier == 1 || gk.effectiveTier == 2) &&
-                list.none { it.rankName == "横綱大関" || it.rikishiId in yokoOzekiIds }
+                gk.effectiveTier in 1..4 &&
+                (gk.effectiveTier != 1 || list.none { it.rankName == "横綱大関" || it.rikishiId in yokoOzekiIds })
             ) {
-                if (gk.effectiveTier == 1) "張出横綱" else "張出大関"
+                when (gk.effectiveTier) {
+                    1 -> "張出横綱"
+                    2 -> "張出大関"
+                    3 -> "張出関脇"
+                    else -> "張出小結"
+                }
             } else {
                 baseLabel
             }
