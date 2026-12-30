@@ -53,7 +53,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -321,9 +320,7 @@ fun BanzukeScreen(
                             lineHeight = (15.5f * stepperDamp).sp,
                             fontWeight = FontWeight.Bold,
                             color = SumoColors.Indigo,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
                             modifier = Modifier.weight(1f, fill = false)
                         )
                         DropdownArrowGlyph(expanded = showPicker, color = SumoColors.Indigo, size = 9.5.dp)
@@ -802,9 +799,7 @@ fun BanzukeScreen(
                                     fontSize = 15.sp,
                                     lineHeight = 18.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = SumoColors.Heading,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
+                                    color = SumoColors.Heading
                                 )
                                 ClickableMetaLine(
                                     heyaName = r.heyaNameAtBasho,
@@ -1005,9 +1000,7 @@ private fun BanzukeDivisionTab(
             lineHeight = (fontSp.value + 1.5f).sp,
             fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
             color = if (selected) Color.White else SumoColors.Text,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis
+            textAlign = TextAlign.Center
         )
     }
 }
@@ -1057,9 +1050,7 @@ private fun BanzukeToolButton(
             lineHeight = (fontSp.value + 1.5f).sp,
             fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
             color = contentColor,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
             modifier = Modifier.weight(1f, fill = false)
         )
         if (trailingArrowExpanded != null) {
@@ -1151,22 +1142,21 @@ private fun ClickableMetaLine(
 
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         if (hasHeya || hasBp) {
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+                itemVerticalAlignment = Alignment.CenterVertically
             ) {
                 if (hasHeya) {
                     Text(
                         text = heyaDisplay!!,
                         style = SumoTightTextStyle,
-                        fontSize = ((if (heyaDisplay.length >= 6) 10.2f else 11.2f) * damp).sp,
+                        fontSize = (11.2f * damp).sp,
                         lineHeight = lineH,
                         color = SumoColors.Link,
                         fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = (if (hasBp) Modifier.width(heyaColW) else Modifier.weight(1f))
+                        modifier = (if (hasBp) Modifier.widthIn(min = heyaColW) else Modifier)
                             .clickable { nav.openHeyaByName(heyaName!!) }
                     )
                 }
@@ -1174,15 +1164,13 @@ private fun ClickableMetaLine(
                     Text(
                         text = bpDisplay!!,
                         style = SumoTightTextStyle,
-                        fontSize = ((if (bpDisplay.length >= 12) 10.2f else 11.2f) * damp).sp,
+                        fontSize = (11.2f * damp).sp,
                         lineHeight = lineH,
                         color = if (bpKey != null) SumoColors.Link else SumoColors.TextSecondary,
                         fontWeight = if (bpKey != null) FontWeight.Medium else FontWeight.Normal,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .weight(1f)
-                            .let { m -> if (bpKey != null) m.clickable { nav.openSearchFiltered(null, bpKey, null, null) } else m }
+                        modifier = if (bpKey != null) {
+                            Modifier.clickable { nav.openSearchFiltered(null, bpKey, null, null) }
+                        } else Modifier
                     )
                 }
             }
@@ -1193,9 +1181,7 @@ private fun ClickableMetaLine(
                 style = SumoTabularTextStyle,
                 fontSize = (10.8f * damp).sp,
                 lineHeight = lineH,
-                color = SumoColors.MutedText,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                color = SumoColors.MutedText
             )
         }
     }
@@ -1270,11 +1256,9 @@ private fun EventCardRow(
                                 badge,
                                 style = SumoTightTextStyle,
                                 fontSize = 10.sp,
-                                lineHeight = 12.sp,
+                                lineHeight = 12.5.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = SumoColors.Indigo,
-                                maxLines = 1,
-                                softWrap = false
+                                color = SumoColors.Indigo
                             )
                         }
                     }
@@ -1696,12 +1680,10 @@ private fun ModernBanzukeSideSlot(
                         text = shortName,
                         style = SumoTightTextStyle,
                         fontSize = nameFontSize,
-                        lineHeight = nameFontSize,
+                        lineHeight = (nameFontSize.value + 1.5f).sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = SumoColors.Heading,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
                         modifier = Modifier.weight(1f, fill = false)
                     )
                     RankDeltaBadge(
@@ -1719,7 +1701,7 @@ private fun ModernBanzukeSideSlot(
                             "${r.wins}-${r.losses}"
                         } else baseRec
                     }
-                    Row(
+                    FlowRow(
                         modifier = Modifier
                             .heightIn(min = 18.dp)
                             .let { m ->
@@ -1728,12 +1710,13 @@ private fun ModernBanzukeSideSlot(
                                 } else m
                             },
                         horizontalArrangement = Arrangement.spacedBy(if (awardLen >= 3) 2.dp else 2.5.dp, Alignment.CenterHorizontally),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        itemVerticalAlignment = Alignment.CenterVertically
                     ) {
                         if (displayRec.isNotBlank()) {
                             val isKachikoshi = (r.wins ?: 0) > (r.losses ?: 0)
                             val baseRecSp = when {
-                                displayRec.length >= 7 && awardLen >= 1 -> 8.5f
+                                displayRec.length >= 7 && awardLen >= 1 -> 9f
                                 displayRec.length >= 9 || awardLen >= 3 -> 9.5f
                                 displayRec.length >= 6 || awardLen >= 2 -> 10f
                                 awardLen == 1 -> 11f
@@ -1744,13 +1727,10 @@ private fun ModernBanzukeSideSlot(
                                 displayRec,
                                 style = SumoTabularTextStyle,
                                 fontSize = recFontSize,
-                                lineHeight = recFontSize,
+                                lineHeight = (recFontSize.value + 1.5f).sp,
                                 fontWeight = if (isKachikoshi) FontWeight.ExtraBold else FontWeight.SemiBold,
                                 color = if (isKachikoshi) SumoColors.Indigo else SumoColors.MutedText,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false)
+                                textAlign = TextAlign.Center
                             )
                         }
                         if (awardLen > 0) {
@@ -1769,12 +1749,10 @@ private fun ModernBanzukeSideSlot(
                             text = heyaLabel,
                             style = SumoTightTextStyle,
                             fontSize = heyaFont,
-                            lineHeight = (heyaFont.value + 1.5f).sp,
+                            lineHeight = (heyaFont.value + 1.8f).sp,
                             fontWeight = FontWeight.Medium,
                             color = SumoColors.Link,
                             textAlign = TextAlign.Center,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
                                 .clip(BZ_SHAPE_4)
                                 .clickable { r.heyaNameAtBasho?.let { nav.openHeyaByName(it) } }
@@ -1788,22 +1766,17 @@ private fun ModernBanzukeSideSlot(
                 ) {
                     if (!birthplaceLabel.isNullOrBlank()) {
                         val bpBase = when {
-                            birthplaceLabel.length >= 13 -> 7.5f
-                            birthplaceLabel.length >= 11 -> 8f
+                            birthplaceLabel.length >= 11 -> 8.5f
                             else -> 9f
                         }
                         val bpFont = (bpBase * denseScaleFactor).sp
-                        val bpSpacing = if (birthplaceLabel.length >= 11) (-0.3).sp else (-0.2).sp
                         Text(
                             text = birthplaceLabel,
                             style = SumoTightTextStyle,
                             fontSize = bpFont,
-                            lineHeight = (bpFont.value + 1.5f).sp,
-                            letterSpacing = bpSpacing,
+                            lineHeight = (bpFont.value + 1.8f).sp,
                             color = SumoColors.MutedText,
                             textAlign = TextAlign.Center,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
                             modifier = if (birthplaceKey != null) {
                                 Modifier
                                     .clip(BZ_SHAPE_4)
@@ -1906,21 +1879,17 @@ fun BashoPickerDialog(
                                 text = b.nameJp,
                                 style = SumoTabularTextStyle,
                                 fontSize = (13.5f * pickerDamp).sp,
-                                lineHeight = (16f * pickerDamp).sp,
+                                lineHeight = (16.5f * pickerDamp).sp,
                                 fontWeight = if (isCur) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                color = if (isCur) SumoColors.Indigo else SumoColors.Heading,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                color = if (isCur) SumoColors.Indigo else SumoColors.Heading
                             )
                             if (subMeta.isNotBlank()) {
                                 Text(
                                     text = subMeta,
                                     style = SumoTabularTextStyle,
                                     fontSize = (11f * pickerDamp).sp,
-                                    lineHeight = (13.5f * pickerDamp).sp,
-                                    color = SumoColors.MutedText,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    lineHeight = (14f * pickerDamp).sp,
+                                    color = SumoColors.MutedText
                                 )
                             }
                         }

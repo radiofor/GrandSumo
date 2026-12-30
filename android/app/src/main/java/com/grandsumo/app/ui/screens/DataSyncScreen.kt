@@ -36,7 +36,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grandsumo.app.GrandSumoApp
@@ -386,11 +385,9 @@ fun DataSyncScreen(
                                                 text = statusText,
                                                 style = SumoTightTextStyle,
                                                 fontSize = 10.5.sp,
-                                                lineHeight = 13.sp,
+                                                lineHeight = 13.5.sp,
                                                 fontWeight = FontWeight.Bold,
-                                                color = statusFg,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
+                                                color = statusFg
                                             )
                                         }
                                     }
@@ -421,9 +418,7 @@ fun DataSyncScreen(
                                                 isWarnState -> SumoColors.Warning
                                                 resolvedHadChanges -> SumoColors.Success
                                                 else -> SumoColors.MutedText
-                                            },
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis
+                                            }
                                         )
                                     }
                                 }
@@ -821,8 +816,6 @@ private fun UpdateHistoryRow(
                 lineHeight = 17.5.sp,
                 fontWeight = FontWeight.Bold,
                 color = if (onClick != null) SumoColors.Link else SumoColors.Heading,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
             if (onClick != null) {
@@ -948,11 +941,8 @@ private fun SyncStatTile(
             label,
             style = SumoTightTextStyle,
             fontSize = 11.sp,
-            lineHeight = 13.5.sp,
-            color = SumoColors.MutedText,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis
+            lineHeight = 14.sp,
+            color = SumoColors.MutedText
         )
         Text(
             value,
@@ -960,10 +950,7 @@ private fun SyncStatTile(
             fontSize = valueSp,
             lineHeight = (valueSp.value + 3f).sp,
             fontWeight = FontWeight.ExtraBold,
-            color = SumoColors.Indigo,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis
+            color = SumoColors.Indigo
         )
         if (subtitle.isNotBlank()) {
             Text(
@@ -971,9 +958,7 @@ private fun SyncStatTile(
                 style = SumoTightTextStyle,
                 fontSize = (10.5f * subDamp).sp,
                 lineHeight = (13.5f * subDamp).sp,
-                color = SumoColors.MutedText,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
+                color = SumoColors.MutedText
             )
         }
     }

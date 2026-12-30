@@ -3440,6 +3440,107 @@ class SumoDatabase(private val context: Context) {
     suspend fun getRikishiProfile(rikishiId: Int): RikishiProfile? = withContext(Dispatchers.IO) {
         synchronized(lruLock) { rikishiProfileCache[rikishiId] }?.let { return@withContext it }
         val gen = cacheGeneration.get()
+        if (rikishiId < 0) {
+            return@withContext withDb { d ->
+                d.rawQuery(
+                    """
+                    SELECT profile_id, role_type, shikona, shikona_kana, real_name,
+                           shikona_history, linked_heya_id, heya_name,
+                           birth_date_raw, birth_date, shusshin,
+                           height_cm, weight_kg, tokuiwaza,
+                           debut_raw, debut_basho, shin_juryo_raw, shin_nyumaku_raw,
+                           shin_sanyaku_raw, ozeki_promo_raw, yokozuna_promo_raw,
+                           intai_raw, intai_basho, photo_local_path, thumb_local_path,
+                           career_record_raw, career_wins, career_losses, career_absences, career_basho_count,
+                           makuuchi_record_raw, makuuchi_wins, makuuchi_losses, makuuchi_absences, makuuchi_basho_count,
+                           osaka_makuuchi_record_raw,
+                           yusho_makuuchi, yusho_juryo, yusho_makushita, yusho_sandanme, yusho_jonidan, yusho_jonokuchi,
+                           shukun_count, kanto_count, gino_count, kinboshi_count
+                    FROM rekidai_yokozuna_ozeki WHERE profile_id = ?
+                    """,
+                    arrayOf((-rikishiId).toString())
+                ).use { c ->
+                    if (!c.moveToFirst()) return@withContext null
+                    fun s(i: Int) = if (c.isNull(i)) null else c.getString(i)
+                    fun iv(i: Int) = if (c.isNull(i)) null else c.getInt(i)
+                    fun dv(i: Int) = if (c.isNull(i)) null else c.getDouble(i)
+                    val makuRaw = s(30)?.ifBlank { null }
+                        ?: s(35)?.ifBlank { null }?.let { "（大阪）$it" }
+                    RikishiProfile(
+                        id = rikishiId,
+                        nskId = null,
+                        sumodbId = null,
+                        sumoApiId = null,
+                        isRetired = true,
+                        shikona = s(2) ?: "",
+                        shikonaKana = s(3),
+                        shikonaEn = null,
+                        currentRank = null,
+                        currentRankEn = null,
+                        realName = s(4),
+                        realNameSumodb = null,
+                        shikonaHistory = s(5),
+                        shikonaHistorySumodb = null,
+                        toshiyoriHistory = null,
+                        university = null,
+                        heyaId = iv(6),
+                        heyaName = s(7),
+                        heyaEn = null,
+                        birthDateRaw = s(8),
+                        birthDate = s(9),
+                        shusshin = s(10),
+                        shusshinEn = null,
+                        heightCm = dv(11),
+                        weightKg = dv(12),
+                        tokuiwaza = s(13),
+                        debutRaw = s(14),
+                        debutBasho = s(15),
+                        shinJuryoRaw = s(16),
+                        shinNyumakuRaw = s(17),
+                        shinSanyakuRaw = s(18),
+                        ozekiPromoRaw = s(19),
+                        yokozunaPromoRaw = s(20),
+                        highestRank = if (s(1) == "ozeki") "大関" else "横綱",
+                        highestRankSumodb = null,
+                        intaiRaw = s(21),
+                        intaiBasho = s(22),
+                        photoLocalPath = s(23),
+                        thumbLocalPath = s(24),
+                        sumodbPhotoLocalPath = null,
+                        tegataLocalPath = null,
+                        careerRecordRaw = s(25),
+                        careerWins = iv(26),
+                        careerLosses = iv(27),
+                        careerAbsences = iv(28),
+                        careerBashoCount = iv(29),
+                        makuuchiRecordRaw = makuRaw,
+                        makuuchiWins = iv(31),
+                        makuuchiLosses = iv(32),
+                        makuuchiAbsences = iv(33),
+                        makuuchiBashoCount = iv(34),
+                        yushoMakuuchi = iv(36),
+                        yushoJuryo = iv(37),
+                        yushoMakushita = iv(38),
+                        yushoSandanme = iv(39),
+                        yushoJonidan = iv(40),
+                        yushoJonokuchi = iv(41),
+                        junYushoMakuuchi = null,
+                        shukunCount = iv(42),
+                        kantoCount = iv(43),
+                        ginoCount = iv(44),
+                        kinboshiCount = iv(45),
+                        sumodbCareerBreakdownJson = null,
+                        sumodbExtraFieldsJson = null,
+                        careerWinRate = computeWinRatePct(iv(26), iv(27)),
+                        makuuchiWinRate = computeWinRatePct(iv(31), iv(32)),
+                        maxConsecutiveBouts = null,
+                        maxMakuuchiConsecutiveBouts = null
+                    ).also {
+                        if (cacheGeneration.get() == gen) synchronized(lruLock) { rikishiProfileCache[rikishiId] = it }
+                    }
+                }
+            }
+        }
         withDb { d ->
             d.rawQuery(
                 """

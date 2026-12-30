@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
@@ -39,7 +40,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grandsumo.app.data.HeyaItem
@@ -208,9 +209,10 @@ fun HeyaListScreen(
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
                                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.5.dp)) {
-                                                    Row(
+                                                    FlowRow(
                                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                        verticalAlignment = Alignment.CenterVertically
+                                                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                                                        itemVerticalAlignment = Alignment.CenterVertically
                                                     ) {
                                                         Text(
                                                             h.name,
@@ -218,10 +220,7 @@ fun HeyaListScreen(
                                                             fontSize = 15.sp,
                                                             lineHeight = 18.5.sp,
                                                             fontWeight = FontWeight.ExtraBold,
-                                                            color = SumoColors.Heading,
-                                                            maxLines = 2,
-                                                            overflow = TextOverflow.Ellipsis,
-                                                            modifier = Modifier.weight(1f, fill = false)
+                                                            color = SumoColors.Heading
                                                         )
                                                         if (h.sekitoriCount > 0) {
                                                             Box(
@@ -250,9 +249,7 @@ fun HeyaListScreen(
                                                             style = SumoTightTextStyle,
                                                             fontSize = 11.sp,
                                                             lineHeight = 14.5.sp,
-                                                            color = SumoColors.MutedText,
-                                                            maxLines = 2,
-                                                            overflow = TextOverflow.Ellipsis
+                                                            color = SumoColors.MutedText
                                                         )
                                                     }
                                                 }
@@ -488,9 +485,10 @@ fun HeyaDetailScreen(
                                             placeholderText = s.roleJp
                                         )
                                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.5.dp)) {
-                                            Row(
+                                            FlowRow(
                                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                verticalAlignment = Alignment.CenterVertically
+                                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                                                itemVerticalAlignment = Alignment.CenterVertically
                                             ) {
                                                 Box(
                                                     modifier = Modifier
@@ -517,10 +515,7 @@ fun HeyaDetailScreen(
                                                     fontSize = ((if (detailCompact) 14f else 14.5f) * detailNameDamp).sp,
                                                     lineHeight = (17.5f * detailNameDamp).sp,
                                                     fontWeight = FontWeight.Bold,
-                                                    color = SumoColors.Heading,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.weight(1f, fill = false)
+                                                    color = SumoColors.Heading
                                                 )
                                             }
                                             if (metaLine.isNotBlank()) {
@@ -529,9 +524,7 @@ fun HeyaDetailScreen(
                                                     style = SumoTightTextStyle,
                                                     fontSize = (11f * detailDamp).sp,
                                                     lineHeight = (14.5f * detailDamp).sp,
-                                                    color = SumoColors.MutedText,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
+                                                    color = SumoColors.MutedText
                                                 )
                                             }
                                             if (detailStackRightBelow && rightMain != null) {
@@ -541,14 +534,13 @@ fun HeyaDetailScreen(
                                                     fontSize = (11f * detailDamp).sp,
                                                     lineHeight = (13.5f * detailDamp).sp,
                                                     fontWeight = FontWeight.Bold,
-                                                    color = rightAccent,
-                                                    maxLines = 2,
-                                                    overflow = TextOverflow.Ellipsis
+                                                    color = rightAccent
                                                 )
                                             }
                                         }
                                         if (!detailStackRightBelow && rightMain != null) {
                                             Column(
+                                                modifier = Modifier.widthIn(max = 112.dp),
                                                 horizontalAlignment = Alignment.End,
                                                 verticalArrangement = Arrangement.spacedBy(2.dp)
                                             ) {
@@ -557,22 +549,20 @@ fun HeyaDetailScreen(
                                                         text = rightTop,
                                                         style = SumoTightTextStyle,
                                                         fontSize = (9.5f * detailDamp).sp,
-                                                        lineHeight = (11.5f * detailDamp).sp,
+                                                        lineHeight = (12f * detailDamp).sp,
                                                         fontWeight = FontWeight.SemiBold,
                                                         color = SumoColors.MutedText,
-                                                        maxLines = 1,
-                                                        softWrap = false
+                                                        textAlign = TextAlign.End
                                                     )
                                                 }
                                                 Text(
                                                     text = rightMain,
                                                     style = SumoTightTextStyle,
                                                     fontSize = ((if (detailCompact) 11.5f else 12.5f) * detailDamp).sp,
-                                                    lineHeight = (14.5f * detailDamp).sp,
+                                                    lineHeight = (15f * detailDamp).sp,
                                                     fontWeight = FontWeight.ExtraBold,
                                                     color = rightAccent,
-                                                    maxLines = 1,
-                                                    softWrap = false
+                                                    textAlign = TextAlign.End
                                                 )
                                             }
                                         }
@@ -672,9 +662,7 @@ fun HeyaDetailScreen(
                                                 fontSize = ((if (detailCompact) 14f else 15f) * detailNameDamp).sp,
                                                 lineHeight = (18f * detailNameDamp).sp,
                                                 fontWeight = FontWeight.ExtraBold,
-                                                color = SumoColors.Heading,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
+                                                color = SumoColors.Heading
                                             )
                                             Row(
                                                 horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -691,11 +679,9 @@ fun HeyaDetailScreen(
                                                         text = r.rankName.ifBlank { r.division },
                                                         style = SumoTightTextStyle,
                                                         fontSize = (10f * detailDamp).sp,
-                                                        lineHeight = (12f * detailDamp).sp,
+                                                        lineHeight = (12.5f * detailDamp).sp,
                                                         fontWeight = FontWeight.Bold,
-                                                        color = divStyle.fg,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
+                                                        color = divStyle.fg
                                                     )
                                                 }
                                             }
@@ -703,37 +689,31 @@ fun HeyaDetailScreen(
                                                 if (!uniDisplay.isNullOrBlank()) {
                                                     val effMetaScale = (detailFontScale * detailDamp).coerceIn(1f, 1.15f)
                                                     val bpColW = ((if (detailCompact && !detailStackRightBelow) 90f else 102f) * effMetaScale).dp
-                                                    Row(
+                                                    FlowRow(
                                                         modifier = Modifier.fillMaxWidth(),
                                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                        verticalAlignment = Alignment.CenterVertically
+                                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                                        itemVerticalAlignment = Alignment.CenterVertically
                                                     ) {
                                                         if (!bpDisplay.isNullOrBlank()) {
-                                                            val bpSp = (if (bpDisplay.length >= 11) 9.8f else 10.6f) * detailDamp
                                                             Text(
                                                                 text = bpDisplay,
                                                                 style = SumoTightTextStyle,
-                                                                fontSize = bpSp.sp,
+                                                                fontSize = (10.6f * detailDamp).sp,
                                                                 lineHeight = (14f * detailDamp).sp,
                                                                 color = SumoColors.MutedText,
-                                                                maxLines = 1,
-                                                                overflow = TextOverflow.Ellipsis,
-                                                                modifier = Modifier.width(bpColW)
+                                                                modifier = Modifier.widthIn(min = bpColW)
                                                             )
                                                         } else {
                                                             Spacer(Modifier.width(bpColW))
                                                         }
-                                                        val uniSp = (if (uniDisplay.length >= 6) 9.8f else 10.6f) * detailDamp
                                                         Text(
                                                             text = uniDisplay,
                                                             style = SumoTightTextStyle,
-                                                            fontSize = uniSp.sp,
+                                                            fontSize = (10.6f * detailDamp).sp,
                                                             lineHeight = (14f * detailDamp).sp,
                                                             fontWeight = FontWeight.Medium,
-                                                            color = SumoColors.AwardGold,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis,
-                                                            modifier = Modifier.weight(1f)
+                                                            color = SumoColors.AwardGold
                                                         )
                                                     }
                                                 } else {
@@ -742,9 +722,7 @@ fun HeyaDetailScreen(
                                                         style = SumoTightTextStyle,
                                                         fontSize = (10.8f * detailDamp).sp,
                                                         lineHeight = (14f * detailDamp).sp,
-                                                        color = SumoColors.MutedText,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
+                                                        color = SumoColors.MutedText
                                                     )
                                                 }
                                             }
@@ -755,9 +733,7 @@ fun HeyaDetailScreen(
                                                     fontSize = (11f * detailDamp).sp,
                                                     lineHeight = (13.5f * detailDamp).sp,
                                                     fontWeight = FontWeight.Bold,
-                                                    color = rightPrimaryColor,
-                                                    maxLines = 2,
-                                                    overflow = TextOverflow.Ellipsis
+                                                    color = rightPrimaryColor
                                                 )
                                             }
                                         }
@@ -880,16 +856,11 @@ fun HeyaDetailScreen(
                     }
                     val careerRecFormatted = remember(st.careerRecordRaw) { formatRecordLineNoSplit(st.careerRecordRaw) }
                     val staffHistFormatted = remember(st.nameHistory) { formatArrowChainNoSplit(st.nameHistory) }
-                    val staffHistCount = remember(st.nameHistory) {
-                        st.nameHistory?.split('→')?.count { it.isNotBlank() } ?: 0
-                    }
 
                     data class StaffField(
                         val key: String,
                         val value: String,
-                        val onClick: (() -> Unit)? = null,
-                        val collapsibleMaxLines: Int? = null,
-                        val expandLabel: String? = null
+                        val onClick: (() -> Unit)? = null
                     )
                     val fields = buildList {
                         st.nameKana?.takeIf { it.isNotBlank() }?.let { add(StaffField("かな", it)) }
@@ -906,8 +877,7 @@ fun HeyaDetailScreen(
                                             selectedStaff = null
                                             nav.openSearchFiltered(null, key, null, null)
                                         }
-                                    },
-                                    collapsibleMaxLines = 2
+                                    }
                                 )
                             )
                         }
@@ -942,14 +912,7 @@ fun HeyaDetailScreen(
                         st.formerHighestRank?.takeIf { it.isNotBlank() }?.let { add(StaffField("元最高位", it)) }
                         careerRecFormatted?.takeIf { it.isNotBlank() }?.let { add(StaffField("生涯戦歴", it)) }
                         staffHistFormatted?.takeIf { it.isNotBlank() }?.let { histVal ->
-                            add(
-                                StaffField(
-                                    key = "名跡履歴",
-                                    value = histVal,
-                                    collapsibleMaxLines = 2,
-                                    expandLabel = if (staffHistCount >= 3) "全${staffHistCount}件" else null
-                                )
-                            )
+                            add(StaffField(key = "名跡履歴", value = histVal))
                         }
                     }
                     fields.forEachIndexed { idx, f ->
@@ -959,8 +922,6 @@ fun HeyaDetailScreen(
                             onClick = f.onClick,
                             outerHorizontalPadding = 0.dp,
                             keyWidth = 74.dp,
-                            collapsibleMaxLines = f.collapsibleMaxLines,
-                            expandCountLabel = f.expandLabel,
                             position = groupedRowPosition(idx, fields.size)
                         )
                     }

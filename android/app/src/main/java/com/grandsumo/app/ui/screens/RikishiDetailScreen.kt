@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -59,9 +60,9 @@ import kotlin.math.roundToInt
 import androidx.compose.ui.text.font.FontWeight
 import com.grandsumo.app.ui.theme.LocalImageReloadTick
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grandsumo.app.data.BanzukeRow
@@ -752,9 +753,7 @@ fun RikishiDetailScreen(
                         fontSize = (11.5f * heroBadgeDamp).sp,
                         lineHeight = (14f * heroBadgeDamp).sp,
                         fontWeight = FontWeight.Bold,
-                        color = SumoColors.Indigo,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
+                        color = SumoColors.Indigo
                     )
                 }
             }
@@ -875,7 +874,7 @@ fun RikishiDetailScreen(
                         if (displayedTab != 0) {
                             val sideQuickItems = remember(loadedProfile) {
                                 buildList<Pair<String, String>> {
-                                    formatHeyaName(loadedProfile.heyaName, withSuffix = true)?.let { add("所属部屋" to it) }
+                                    formatHeyaName(loadedProfile.heyaName, withSuffix = false)?.let { add("所属部屋" to it) }
                                     formatBirthplace(loadedProfile.shusshin)?.let { add("出身地" to it) }
                                     val hVal = loadedProfile.heightCm?.takeIf { it > 0 }
                                     val wVal = loadedProfile.weightKg?.takeIf { it > 0 }
@@ -928,9 +927,7 @@ fun RikishiDetailScreen(
                                                 fontSize = 12.sp,
                                                 lineHeight = 15.sp,
                                                 fontWeight = FontWeight.SemiBold,
-                                                color = Color.White,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis
+                                                color = Color.White
                                             )
                                         }
                                     }
@@ -1039,11 +1036,9 @@ fun RikishiDetailScreen(
                                                     text = line,
                                                     style = SumoTightTextStyle,
                                                     fontSize = if (idx == 0) 12.sp else 11.sp,
-                                                    lineHeight = 14.sp,
+                                                    lineHeight = 14.5.sp,
                                                     fontWeight = if (idx == 0) FontWeight.Bold else FontWeight.Medium,
-                                                    color = if (idx == 0) Color.White else Color.White.copy(alpha = 0.78f),
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
+                                                    color = if (idx == 0) Color.White else Color.White.copy(alpha = 0.78f)
                                                 )
                                             }
                                         }
@@ -1165,12 +1160,9 @@ private fun HeroStatsBar(
                                     text = label,
                                     style = SumoTightTextStyle,
                                     fontSize = compactLabelSp,
-                                    lineHeight = (compactLabelSp.value + 1.5f).sp,
+                                    lineHeight = (compactLabelSp.value + 2f).sp,
                                     color = Color.White.copy(alpha = 0.68f),
                                     fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    softWrap = false,
                                     modifier = Modifier.weight(1f)
                                 )
                                 Text(
@@ -1252,11 +1244,10 @@ private fun ProfileGalleryImageCard(
             text = caption,
             style = SumoTightTextStyle,
             fontSize = 11.5.sp,
-            lineHeight = 14.sp,
+            lineHeight = 14.5.sp,
             fontWeight = FontWeight.SemiBold,
             color = SumoColors.MutedText,
-            maxLines = 1,
-            softWrap = false
+            textAlign = TextAlign.Center
         )
     }
 }
@@ -1274,6 +1265,19 @@ private data class AwardDetailDialogState(
     val expectedCount: Int,
     val rows: List<BanzukeRow>,
     val isKinboshi: Boolean = false
+)
+
+private data class CareerBreakdownEntry(
+    val rankLabel: String,
+    val recordText: String?,
+    val appearances: Int?,
+    val basho: Int?,
+    val yusho: Int,
+    val junYusho: Int,
+    val shukun: Int,
+    val kanto: Int,
+    val gino: Int,
+    val kinboshi: Int
 )
 
 private class RikishiAwardBuckets(
@@ -1348,8 +1352,8 @@ private fun ProfileBasicTab(
             kinboshi = kinboshi
         )
     }
-    val yushoChips = remember(p, awardBuckets) {
-        buildList<ProfileActionChip> {
+    val (yushoWinChips, junYushoChips) = remember(p, awardBuckets) {
+        val wins = buildList<ProfileActionChip> {
             // 1) All 優勝 first (幕内 → 十両 → 幕下 → 三段目 → 序二段 → 序ノ口)
             val divYushoPairs = listOf(
                 1 to p.yushoMakuuchi,
@@ -1380,6 +1384,8 @@ private fun ProfileBasicTab(
                     )
                 )
             }
+        }
+        val runnerUps = buildList<ProfileActionChip> {
             // 2) Then 幕内準優勝 (distinguishing 同点 vs 次点) & 十両以下準優勝（同点）
             val junTotal = maxOf(p.junYushoMakuuchi ?: 0, awardBuckets.makuuchiRunnerUps.size)
             if (junTotal > 0) {
@@ -1426,6 +1432,7 @@ private fun ProfileBasicTab(
                 }
             }
         }
+        wins to runnerUps
     }
     val prizeChips = remember(p, awardBuckets) {
         buildList<ProfileActionChip> {
@@ -1505,9 +1512,11 @@ private fun ProfileBasicTab(
             }
         }
     }
-    val hasClickableAward = yushoChips.any { it.onClick != null } || prizeChips.any { it.onClick != null }
+    val hasClickableAward = yushoWinChips.any { it.onClick != null } ||
+        junYushoChips.any { it.onClick != null } ||
+        prizeChips.any { it.onClick != null }
     val breakdowns = remember(p.sumodbCareerBreakdownJson) {
-        val out = ArrayList<Pair<String, String>>()
+        val out = ArrayList<CareerBreakdownEntry>()
         p.sumodbCareerBreakdownJson?.let { raw ->
             try {
                 val obj = JSONObject(raw)
@@ -1516,11 +1525,41 @@ private fun ProfileBasicTab(
                     val k = keys.next()
                     // 生涯戦歴 and 幕内戦歴 are already rendered directly above in 生涯成績・各賞 with fresh live totals
                     if (k == "生涯戦歴" || k == "幕内戦歴") continue
-                    val v = obj.optJSONObject(k)?.optString("raw", "") ?: ""
-                    if (v.isNotBlank()) {
-                        val shortKey = k.removeSuffix("戦歴").ifBlank { k }
-                        out.add(shortKey to v)
-                    }
+                    val sub = obj.optJSONObject(k) ?: continue
+                    val rawStr = sub.optString("raw", "")
+                    if (rawStr.isBlank()) continue
+                    val shortKey = k.removeSuffix("戦歴").ifBlank { k }
+                    val w = if (sub.has("wins") && !sub.isNull("wins")) sub.optInt("wins") else null
+                    val l = if (sub.has("losses") && !sub.isNull("losses")) sub.optInt("losses") else null
+                    val abs = sub.optInt("absences", 0)
+                    val dr = sub.optInt("draws", 0)
+                    val az = sub.optInt("azukari", 0)
+                    val nc = sub.optInt("no_contest", 0)
+                    val recText = if (w != null && l != null) {
+                        buildString {
+                            append("${w}勝${l}敗")
+                            if (abs > 0) append("${abs}休")
+                            if (dr > 0) append("${dr}分")
+                            if (az > 0) append("${az}預")
+                            if (nc > 0) append("${nc}無")
+                        }
+                    } else null
+                    val app = if (sub.has("appearances") && !sub.isNull("appearances")) sub.optInt("appearances") else null
+                    val basho = if (sub.has("basho") && !sub.isNull("basho")) sub.optInt("basho") else null
+                    out.add(
+                        CareerBreakdownEntry(
+                            rankLabel = shortKey,
+                            recordText = recText,
+                            appearances = app,
+                            basho = basho,
+                            yusho = sub.optInt("yusho", 0),
+                            junYusho = sub.optInt("jun_yusho", 0),
+                            shukun = sub.optInt("shukun", 0),
+                            kanto = sub.optInt("kanto", 0),
+                            gino = sub.optInt("gino", 0),
+                            kinboshi = sub.optInt("kinboshi", 0)
+                        )
+                    )
                 }
             } catch (_: Exception) {
             }
@@ -1633,9 +1672,6 @@ private fun ProfileBasicTab(
                         else -> offRn
                     }
                 }
-                val realHistCount = remember(mergedRealName) {
-                    mergedRealName?.split('→')?.count { it.isNotBlank() } ?: 0
-                }
                 val birthLabel = remember(p.birthDateRaw, p.birthDate) { formatBirthDateJp(p.birthDateRaw, p.birthDate) }
                 val formattedShusshin = remember(p.shusshin) { formatBirthplace(p.shusshin) }
                 val bpKey = remember(formattedShusshin) { extractBirthplaceFilterKey(formattedShusshin) }
@@ -1670,14 +1706,8 @@ private fun ProfileBasicTab(
                 val displayShikonaHistory = remember(p.shikonaHistory, p.shikonaHistorySumodb, displayFullShikona, shikonaStages) {
                     formatArrowChainNoSplit(chooseBestShikonaHistoryDisplay(p.shikonaHistory, p.shikonaHistorySumodb, displayFullShikona, shikonaStages))
                 }
-                val shikonaHistoryCount = remember(displayShikonaHistory) {
-                    displayShikonaHistory?.split('→')?.count { it.isNotBlank() } ?: 0
-                }
                 val displayToshiyoriHistory = remember(p.toshiyoriHistory) {
                     formatArrowChainNoSplit(p.toshiyoriHistory)
-                }
-                val toshiyoriCount = remember(displayToshiyoriHistory) {
-                    displayToshiyoriHistory?.split('→')?.count { it.isNotBlank() } ?: 0
                 }
 
                 // Render all Basic Profile entries as ONE cohesive grouped inset surface
@@ -1685,16 +1715,7 @@ private fun ProfileBasicTab(
                     val shikonaVal = listOfNotNull(cleanShikona, cleanKana?.let { "（$it）" }).joinToString(" ").ifBlank { null }
                     if (shikonaVal != null) add { pos -> InfoKeyValueRow("四股名", shikonaVal, outerHorizontalPadding = basicHPad, position = pos) }
                     formatArrowChainNoSplit(mergedRealName)?.takeIf { it.isNotBlank() }?.let { rn ->
-                        add { pos ->
-                            InfoKeyValueRow(
-                                "本名",
-                                rn,
-                                outerHorizontalPadding = basicHPad,
-                                collapsibleMaxLines = 2,
-                                expandCountLabel = if (realHistCount >= 3) "全${realHistCount}件" else null,
-                                position = pos
-                            )
-                        }
+                        add { pos -> InfoKeyValueRow("本名", rn, outerHorizontalPadding = basicHPad, position = pos) }
                     }
                     birthLabel?.takeIf { it.isNotBlank() }?.let { b ->
                         add { pos -> InfoKeyValueRow("生年月日", b, outerHorizontalPadding = basicHPad, position = pos) }
@@ -1709,7 +1730,6 @@ private fun ProfileBasicTab(
                                 bp,
                                 onClick = bpKey?.let { key -> { nav.openSearchFiltered(null, key, null, null) } },
                                 outerHorizontalPadding = basicHPad,
-                                collapsibleMaxLines = 2,
                                 position = pos
                             )
                         }
@@ -1725,7 +1745,7 @@ private fun ProfileBasicTab(
                             )
                         }
                     }
-                    formatArrowChainNoSplit(formatHeyaName(p.heyaName))?.takeIf { it.isNotBlank() }?.let { hDisp ->
+                    formatArrowChainNoSplit(formatHeyaName(p.heyaName, withSuffix = false))?.takeIf { it.isNotBlank() }?.let { hDisp ->
                         add { pos ->
                             InfoKeyValueRow(
                                 "所属部屋",
@@ -1736,7 +1756,6 @@ private fun ProfileBasicTab(
                                     else -> null
                                 },
                                 outerHorizontalPadding = basicHPad,
-                                collapsibleMaxLines = 2,
                                 position = pos
                             )
                         }
@@ -1749,34 +1768,17 @@ private fun ProfileBasicTab(
                             ProfileActionChipRow(
                                 label = "得意技",
                                 chips = tokuiChips,
+                                columns = 3,
                                 outerHorizontalPadding = basicHPad,
                                 position = pos
                             )
                         }
                     }
                     displayShikonaHistory?.takeIf { it.isNotBlank() }?.let { sh ->
-                        add { pos ->
-                            InfoKeyValueRow(
-                                "改名歴",
-                                sh,
-                                outerHorizontalPadding = basicHPad,
-                                collapsibleMaxLines = 2,
-                                expandCountLabel = if (shikonaHistoryCount >= 3) "全${shikonaHistoryCount}件" else null,
-                                position = pos
-                            )
-                        }
+                        add { pos -> InfoKeyValueRow("改名歴", sh, outerHorizontalPadding = basicHPad, position = pos) }
                     }
                     displayToshiyoriHistory?.takeIf { it.isNotBlank() }?.let { th ->
-                        add { pos ->
-                            InfoKeyValueRow(
-                                "年寄名跡",
-                                th,
-                                outerHorizontalPadding = basicHPad,
-                                collapsibleMaxLines = 2,
-                                expandCountLabel = if (toshiyoriCount >= 3) "全${toshiyoriCount}件" else null,
-                                position = pos
-                            )
-                        }
+                        add { pos -> InfoKeyValueRow("年寄名跡", th, outerHorizontalPadding = basicHPad, position = pos) }
                     }
                 }
                 basicRows.forEachIndexed { idx, row ->
@@ -1856,16 +1858,33 @@ private fun ProfileBasicTab(
                 }
                 val careerRows = buildList<@Composable (GroupedRowPosition) -> Unit> {
                     careerRec?.takeIf { it.isNotBlank() }?.let { add { pos -> InfoKeyValueRow("生涯戦歴", it, outerHorizontalPadding = basicHPad, position = pos) } }
-                    makuRec?.takeIf { it.isNotBlank() }?.let { add { pos -> InfoKeyValueRow("幕内戦歴", it, outerHorizontalPadding = basicHPad, collapsibleMaxLines = 3, position = pos) } }
+                    makuRec?.takeIf { it.isNotBlank() }?.let { add { pos -> InfoKeyValueRow("幕内戦歴", it, outerHorizontalPadding = basicHPad, position = pos) } }
                     winRateSummary?.let { add { pos -> InfoKeyValueRow("勝率", it, outerHorizontalPadding = basicHPad, position = pos) } }
                     streakSummary?.let { add { pos -> InfoKeyValueRow("連続出場", it, outerHorizontalPadding = basicHPad, position = pos) } }
-                    if (yushoChips.isNotEmpty()) {
-                        add { pos -> ProfileActionChipRow("優勝・準優勝", yushoChips, outerHorizontalPadding = basicHPad, position = pos) }
+                    if (yushoWinChips.isNotEmpty() || junYushoChips.isNotEmpty()) {
+                        add { pos ->
+                            ProfileActionChipRow(
+                                label = "優勝・準優勝",
+                                chips = yushoWinChips,
+                                secondaryChips = junYushoChips,
+                                columns = 1,
+                                outerHorizontalPadding = basicHPad,
+                                position = pos
+                            )
+                        }
                     } else {
                         add { pos -> InfoKeyValueRow("優勝・準優勝", "なし", outerHorizontalPadding = basicHPad, position = pos) }
                     }
                     if (prizeChips.isNotEmpty()) {
-                        add { pos -> ProfileActionChipRow("三賞・金星", prizeChips, outerHorizontalPadding = basicHPad, position = pos) }
+                        add { pos ->
+                            ProfileActionChipRow(
+                                label = "三賞・金星",
+                                chips = prizeChips,
+                                columns = 2,
+                                outerHorizontalPadding = basicHPad,
+                                position = pos
+                            )
+                        }
                     } else {
                         add { pos -> InfoKeyValueRow("三賞・金星", "なし", outerHorizontalPadding = basicHPad, position = pos) }
                     }
@@ -1881,6 +1900,16 @@ private fun ProfileBasicTab(
                 }
                 itemsIndexed(shikonaStages, key = { idx, st -> "stage_${idx}_${st.startBashoId}" }) { idx, st ->
                     val isKachi = st.wins > st.losses
+                    val stackStageRightBelow = basicFontScale >= 1.35f && basicLayout.contentWidthDp < 380.dp
+                    val yushoText = when {
+                        st.makuuchiYushoCount > 0 && st.lowerYushoCount > 0 ->
+                            "幕内優勝${st.makuuchiYushoCount}・他${st.lowerYushoCount}回"
+                        st.makuuchiYushoCount > 0 ->
+                            "幕内優勝${st.makuuchiYushoCount}回"
+                        st.lowerYushoCount > 0 ->
+                            "各段優勝${st.lowerYushoCount}回"
+                        else -> null
+                    }
                     GroupedRowSurface(
                         position = groupedRowPosition(idx, shikonaStages.size),
                         horizontalOuterPadding = basicHPad,
@@ -1927,9 +1956,7 @@ private fun ProfileBasicTab(
                                         fontSize = (13.5f * stageDamp).sp,
                                         lineHeight = (16.5f * stageDamp).sp,
                                         fontWeight = FontWeight.ExtraBold,
-                                        color = SumoColors.Heading,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
+                                        color = SumoColors.Heading
                                     )
                                     if (st.highestRankLabel.isNotBlank()) {
                                         Text(
@@ -1938,9 +1965,7 @@ private fun ProfileBasicTab(
                                             fontSize = (10.5f * stageDamp).sp,
                                             lineHeight = (13f * stageDamp).sp,
                                             fontWeight = FontWeight.Medium,
-                                            color = SumoColors.IndigoMid,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
+                                            color = SumoColors.IndigoMid
                                         )
                                     }
                                 }
@@ -1949,44 +1974,60 @@ private fun ProfileBasicTab(
                                     style = SumoTabularTextStyle,
                                     fontSize = (10.5f * stageDamp).sp,
                                     lineHeight = (14f * stageDamp).sp,
-                                    color = SumoColors.MutedText,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
+                                    color = SumoColors.MutedText
                                 )
-                            }
-                            Column(
-                                horizontalAlignment = Alignment.End,
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                Text(
-                                    text = st.recordSummary,
-                                    style = SumoTabularTextStyle,
-                                    fontSize = (12f * stageDamp).sp,
-                                    lineHeight = (14.5f * stageDamp).sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = if (isKachi) SumoColors.AwardGold else SumoColors.Indigo,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                                if (st.makuuchiYushoCount > 0 || st.lowerYushoCount > 0) {
-                                    val yushoText = when {
-                                        st.makuuchiYushoCount > 0 && st.lowerYushoCount > 0 ->
-                                            "幕内優勝${st.makuuchiYushoCount}・他${st.lowerYushoCount}回"
-                                        st.makuuchiYushoCount > 0 ->
-                                            "幕内優勝${st.makuuchiYushoCount}回"
-                                        else ->
-                                            "各段優勝${st.lowerYushoCount}回"
+                                if (stackStageRightBelow) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                        itemVerticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = st.recordSummary,
+                                            style = SumoTabularTextStyle,
+                                            fontSize = (12f * stageDamp).sp,
+                                            lineHeight = (14.5f * stageDamp).sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = if (isKachi) SumoColors.AwardGold else SumoColors.Indigo
+                                        )
+                                        if (yushoText != null) {
+                                            Text(
+                                                text = yushoText,
+                                                style = SumoTabularTextStyle,
+                                                fontSize = (10f * stageDamp).sp,
+                                                lineHeight = (12.5f * stageDamp).sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (st.makuuchiYushoCount > 0) SumoColors.AwardGold else SumoColors.Indigo
+                                            )
+                                        }
                                     }
+                                }
+                            }
+                            if (!stackStageRightBelow) {
+                                Column(
+                                    horizontalAlignment = Alignment.End,
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
                                     Text(
-                                        text = yushoText,
+                                        text = st.recordSummary,
                                         style = SumoTabularTextStyle,
-                                        fontSize = (9.5f * stageDamp).sp,
-                                        lineHeight = (11.5f * stageDamp).sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (st.makuuchiYushoCount > 0) SumoColors.AwardGold else SumoColors.Indigo,
-                                        maxLines = 1,
-                                        softWrap = false
+                                        fontSize = (12f * stageDamp).sp,
+                                        lineHeight = (14.5f * stageDamp).sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = if (isKachi) SumoColors.AwardGold else SumoColors.Indigo,
+                                        textAlign = TextAlign.End
                                     )
+                                    if (yushoText != null) {
+                                        Text(
+                                            text = yushoText,
+                                            style = SumoTabularTextStyle,
+                                            fontSize = (9.5f * stageDamp).sp,
+                                            lineHeight = (12f * stageDamp).sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (st.makuuchiYushoCount > 0) SumoColors.AwardGold else SumoColors.Indigo,
+                                            textAlign = TextAlign.End
+                                        )
+                                    }
                                 }
                             }
                             ChevronGlyph(isLeft = false, color = SumoColors.MutedText.copy(alpha = 0.65f), size = 10.5.dp)
@@ -1996,15 +2037,169 @@ private fun ProfileBasicTab(
             }
 
             if (breakdowns.isNotEmpty()) {
+                val bdColScale = basicFontScale.coerceIn(1f, 1.18f)
+                val bdDamp = denseFontDamp(basicFontScale, targetMaxScale = 1.18f, minFloor = 0.60f)
+                val bdRankColW = (48f * bdColScale).dp
+                val bdAppColW = (54f * bdColScale).dp
+                val bdBashoColW = (50f * bdColScale).dp
                 item { SectionBanner("階級別戦歴", horizontalPadding = basicHPad) }
-                itemsIndexed(breakdowns, key = { idx, pair -> "bd_${idx}_${pair.first}" }) { idx, (k, v) ->
-                    InfoKeyValueRow(
-                        key = k,
-                        value = remember(v) { formatRecordLineNoSplit(v) },
-                        outerHorizontalPadding = basicHPad,
-                        collapsibleMaxLines = 3,
-                        position = groupedRowPosition(idx, breakdowns.size)
-                    )
+                item(key = "bd_header") {
+                    GroupedRowSurface(
+                        position = GroupedRowPosition.First,
+                        horizontalOuterPadding = basicHPad,
+                        backgroundColor = SumoColors.SurfaceSubtle,
+                        dividerColor = SumoColors.TableBorder,
+                        dividerStartPadding = 0.dp,
+                        dividerEndPadding = 0.dp
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "階級",
+                                style = SumoTightTextStyle,
+                                fontSize = (10.5f * bdDamp).sp,
+                                lineHeight = (13f * bdDamp).sp,
+                                fontWeight = FontWeight.Bold,
+                                color = SumoColors.MutedText,
+                                modifier = Modifier.width(bdRankColW)
+                            )
+                            Text(
+                                text = "戦績",
+                                style = SumoTightTextStyle,
+                                fontSize = (10.5f * bdDamp).sp,
+                                lineHeight = (13f * bdDamp).sp,
+                                fontWeight = FontWeight.Bold,
+                                color = SumoColors.MutedText,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = "出場",
+                                style = SumoTightTextStyle,
+                                fontSize = (10.5f * bdDamp).sp,
+                                lineHeight = (13f * bdDamp).sp,
+                                fontWeight = FontWeight.Bold,
+                                color = SumoColors.MutedText,
+                                textAlign = TextAlign.End,
+                                modifier = Modifier.width(bdAppColW)
+                            )
+                            Text(
+                                text = "場所",
+                                style = SumoTightTextStyle,
+                                fontSize = (10.5f * bdDamp).sp,
+                                lineHeight = (13f * bdDamp).sp,
+                                fontWeight = FontWeight.Bold,
+                                color = SumoColors.MutedText,
+                                textAlign = TextAlign.End,
+                                modifier = Modifier.width(bdBashoColW)
+                            )
+                        }
+                    }
+                }
+                itemsIndexed(breakdowns, key = { idx, entry -> "bd_${idx}_${entry.rankLabel}" }) { idx, entry ->
+                    val awards = remember(entry) {
+                        buildList<Triple<String, Color, Color>> {
+                            if (entry.yusho > 0) add(Triple("優勝 ${entry.yusho}", SumoColors.GoldSoft, SumoColors.AwardGold))
+                            if (entry.junYusho > 0) add(Triple("準優勝 ${entry.junYusho}", SumoColors.CrimsonSoft, SumoColors.Crimson))
+                            if (entry.shukun > 0) add(Triple("殊勲 ${entry.shukun}", SumoColors.CrimsonSoft, SumoColors.Crimson))
+                            if (entry.kanto > 0) add(Triple("敢闘 ${entry.kanto}", SumoColors.SurfaceSubtle, SumoColors.IndigoMid))
+                            if (entry.gino > 0) add(Triple("技能 ${entry.gino}", SumoColors.GoldSoft, SumoColors.AwardGold))
+                            if (entry.kinboshi > 0) add(Triple("金星 ${entry.kinboshi}", SumoColors.GoldSoft, SumoColors.AwardGold))
+                        }
+                    }
+                    val rankColor = when (entry.rankLabel) {
+                        "横綱" -> SumoColors.AwardGold
+                        "大関", "関脇", "小結" -> SumoColors.IndigoMid
+                        "前相撲", "番付外", "新序", "協会外" -> SumoColors.MutedText
+                        else -> SumoColors.Heading
+                    }
+                    GroupedRowSurface(
+                        position = if (idx == breakdowns.lastIndex) GroupedRowPosition.Last else GroupedRowPosition.Middle,
+                        horizontalOuterPadding = basicHPad,
+                        dividerStartPadding = 12.dp,
+                        dividerEndPadding = 12.dp
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.5.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = entry.rankLabel,
+                                    style = SumoTightTextStyle,
+                                    fontSize = (12f * bdDamp).sp,
+                                    lineHeight = (15f * bdDamp).sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = rankColor,
+                                    modifier = Modifier.width(bdRankColW)
+                                )
+                                Text(
+                                    text = entry.recordText ?: "—",
+                                    style = SumoTabularTextStyle,
+                                    fontSize = (12f * bdDamp).sp,
+                                    lineHeight = (15f * bdDamp).sp,
+                                    fontWeight = if (entry.recordText != null) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (entry.recordText != null) SumoColors.Heading else SumoColors.MutedText.copy(alpha = 0.55f),
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = entry.appearances?.let { "${it}出" } ?: "—",
+                                    style = SumoTabularTextStyle,
+                                    fontSize = (11.5f * bdDamp).sp,
+                                    lineHeight = (14.5f * bdDamp).sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (entry.appearances != null) SumoColors.TextSecondary else SumoColors.MutedText.copy(alpha = 0.55f),
+                                    textAlign = TextAlign.End,
+                                    modifier = Modifier.width(bdAppColW)
+                                )
+                                Text(
+                                    text = entry.basho?.let { "${it}場所" } ?: "—",
+                                    style = SumoTabularTextStyle,
+                                    fontSize = (11.5f * bdDamp).sp,
+                                    lineHeight = (14.5f * bdDamp).sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = SumoColors.MutedText,
+                                    textAlign = TextAlign.End,
+                                    modifier = Modifier.width(bdBashoColW)
+                                )
+                            }
+                            if (awards.isNotEmpty()) {
+                                FlowRow(
+                                    modifier = Modifier.padding(start = bdRankColW + 6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    awards.forEach { (txt, bg, fg) ->
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(4.dp))
+                                                .background(bg)
+                                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                        ) {
+                                            Text(
+                                                text = txt,
+                                                style = SumoTabularTextStyle,
+                                                fontSize = (10f * bdDamp).sp,
+                                                lineHeight = (12.5f * bdDamp).sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = fg
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -2155,8 +2350,6 @@ private fun ProfileBasicTab(
                                 lineHeight = 15.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = SumoColors.Heading,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
                             )
                             Text(
@@ -2226,30 +2419,26 @@ private fun ProfileBasicTab(
                                                 fontSize = (14f * stageDamp).sp,
                                                 lineHeight = (17f * stageDamp).sp,
                                                 color = if (rel.targetRikishiId != null) SumoColors.Link else SumoColors.Heading,
-                                                fontWeight = FontWeight.Bold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
+                                                fontWeight = FontWeight.Bold
                                             )
                                             if (!rel.targetRank.isNullOrBlank() || !relDetail.isNullOrBlank()) {
                                                 val relLineH = (14f * stageDamp).sp
                                                 val rankColW = (92f * (basicFontScale * stageDamp).coerceIn(1f, 1.18f)).dp
-                                                Row(
+                                                FlowRow(
                                                     modifier = Modifier.fillMaxWidth(),
                                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                    verticalAlignment = Alignment.CenterVertically
+                                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                                    itemVerticalAlignment = Alignment.CenterVertically
                                                 ) {
                                                     if (!rel.targetRank.isNullOrBlank()) {
-                                                        val rSp = (if (rel.targetRank.length >= 9) 9.8f else 10.8f) * stageDamp
                                                         Text(
                                                             text = rel.targetRank,
                                                             style = SumoTightTextStyle,
-                                                            fontSize = rSp.sp,
+                                                            fontSize = (10.8f * stageDamp).sp,
                                                             lineHeight = relLineH,
                                                             fontWeight = FontWeight.SemiBold,
                                                             color = SumoColors.IndigoMid,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis,
-                                                            modifier = if (!relDetail.isNullOrBlank()) Modifier.width(rankColW) else Modifier.weight(1f)
+                                                            modifier = if (!relDetail.isNullOrBlank()) Modifier.widthIn(min = rankColW) else Modifier
                                                         )
                                                     }
                                                     if (!relDetail.isNullOrBlank()) {
@@ -2258,10 +2447,7 @@ private fun ProfileBasicTab(
                                                             style = SumoTabularTextStyle,
                                                             fontSize = (10.8f * stageDamp).sp,
                                                             lineHeight = relLineH,
-                                                            color = SumoColors.MutedText,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis,
-                                                            modifier = Modifier.weight(1f)
+                                                            color = SumoColors.MutedText
                                                         )
                                                     }
                                                 }
@@ -2397,9 +2583,7 @@ private fun AwardBashoDetailDialog(
                                     lineHeight = (15f * dlgDamp).sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = SumoColors.Heading,
-                                    modifier = Modifier.weight(1f),
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
+                                    modifier = Modifier.weight(1f)
                                 )
                                 if (!cleanRec.isNullOrBlank()) {
                                     val isKachi = (row.wins ?: 0) > (row.losses ?: 0)
@@ -2604,8 +2788,6 @@ private fun ProfileBanzukeTab(
                                     lineHeight = (13f * chartDamp).sp,
                                     color = SumoColors.MutedText,
                                     textAlign = TextAlign.End,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
                                 )
                             }
@@ -2755,8 +2937,6 @@ private fun ProfileBanzukeTab(
                                     lineHeight = (15f * chartDamp).sp,
                                     fontWeight = FontWeight.ExtraBold,
                                     color = SumoColors.Indigo,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
                                 )
                                 Text(
@@ -2774,10 +2954,8 @@ private fun ProfileBanzukeTab(
                                 text = stageHeader.periodLabel,
                                 style = SumoTabularTextStyle,
                                 fontSize = (10.5f * chartDamp).sp,
-                                lineHeight = (13f * chartDamp).sp,
-                                color = SumoColors.MutedText,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                lineHeight = (13.5f * chartDamp).sp,
+                                color = SumoColors.MutedText
                             )
                         }
                     }
@@ -2805,12 +2983,10 @@ private fun ProfileBanzukeTab(
                             .padding(horizontal = 11.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
-                        val awardCount = remember(r.awardMarks) { r.awardMarks?.count { !it.isWhitespace() } ?: 0 }
-                        val stackAwardUnderRank = awardCount >= 2 || (awardCount == 1 && rowFontScale > 1.12f)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(7.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Row(
                                 modifier = Modifier
@@ -2835,25 +3011,16 @@ private fun ProfileBanzukeTab(
                                     isRePromotion = r.isRePromotion
                                 )
                             }
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(3.dp)
-                            ) {
-                                Text(
-                                    text = r.fullRankName,
-                                    style = SumoTightTextStyle,
-                                    fontSize = (13f * rowDamp).sp,
-                                    lineHeight = (16f * rowDamp).sp,
-                                    fontWeight = if (r.isNewHighestRank) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                    color = if (r.isNewHighestRank) SumoColors.Crimson else SumoColors.Heading,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                if (stackAwardUnderRank) {
-                                    AwardMarksRow(awardMarks = r.awardMarks, compact = true)
-                                }
-                            }
-                            if (awardCount == 1 && !stackAwardUnderRank) {
+                            Text(
+                                text = r.fullRankName,
+                                style = SumoTightTextStyle,
+                                fontSize = (13f * rowDamp).sp,
+                                lineHeight = (16f * rowDamp).sp,
+                                fontWeight = if (r.isNewHighestRank) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                color = if (r.isNewHighestRank) SumoColors.Crimson else SumoColors.Heading,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (!r.awardMarks.isNullOrBlank()) {
                                 AwardMarksRow(awardMarks = r.awardMarks, compact = true)
                             }
                             val cleanRec = remember(r.recordRaw) { cleanRecordRaw(r.recordRaw) }
@@ -2992,8 +3159,6 @@ private fun ProfileMeasurementsTab(
                                     lineHeight = (13f * msDamp).sp,
                                     color = SumoColors.MutedText,
                                     textAlign = TextAlign.End,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
                                 )
                             }
@@ -3171,9 +3336,7 @@ private fun ProfileMeasurementsTab(
                                             lineHeight = (16f * msDamp).sp,
                                             fontWeight = FontWeight.Bold,
                                             color = SumoColors.Heading,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            overflow = TextOverflow.Ellipsis
+                                            textAlign = TextAlign.End
                                         )
                                         if (deltaText != null) {
                                             Text(
@@ -3404,30 +3567,25 @@ private fun ProfileH2HTab(
                                         lineHeight = (18f * h2hDamp).sp,
                                         fontWeight = FontWeight.ExtraBold,
                                         color = SumoColors.Heading,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.clickable { onOpenRikishi(item.opponentId) }
                                     )
                                     if (hr != null || heyaLabel != null) {
                                         val h2hRankW = (76f * (h2hFontScale * h2hDamp).coerceIn(1f, 1.15f)).dp
-                                        Row(
+                                        FlowRow(
                                             modifier = Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            verticalAlignment = Alignment.CenterVertically
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                            itemVerticalAlignment = Alignment.CenterVertically
                                         ) {
                                             if (hr != null) {
-                                                val hrText = "最高位 $hr"
-                                                val hrSp = (if (hrText.length >= 8) 9.6f else 10.5f) * h2hDamp
                                                 Text(
-                                                    hrText,
+                                                    "最高位 $hr",
                                                     style = SumoTightTextStyle,
-                                                    fontSize = hrSp.sp,
+                                                    fontSize = (10.5f * h2hDamp).sp,
                                                     lineHeight = (14f * h2hDamp).sp,
                                                     color = SumoColors.TextSecondary,
                                                     fontWeight = FontWeight.Medium,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = if (heyaLabel != null) Modifier.width(h2hRankW) else Modifier.weight(1f)
+                                                    modifier = if (heyaLabel != null) Modifier.widthIn(min = h2hRankW) else Modifier
                                                 )
                                             } else {
                                                 Spacer(Modifier.width(h2hRankW))
@@ -3440,11 +3598,7 @@ private fun ProfileH2HTab(
                                                     lineHeight = (14f * h2hDamp).sp,
                                                     color = SumoColors.Link,
                                                     fontWeight = FontWeight.Medium,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier
-                                                        .weight(1f)
-                                                        .clickable { nav.openHeyaByName(item.opponentHeyaName!!) }
+                                                    modifier = Modifier.clickable { nav.openHeyaByName(item.opponentHeyaName!!) }
                                                 )
                                             }
                                         }
@@ -3456,8 +3610,6 @@ private fun ProfileH2HTab(
                                             fontSize = (10.5f * h2hDamp).sp,
                                             lineHeight = (13.5f * h2hDamp).sp,
                                             color = SumoColors.MutedText,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.clickable { onOpenBanzuke(item.lastBashoId) }
                                         )
                                     }
@@ -3688,8 +3840,6 @@ private fun KimariteStatBarRow(
                 lineHeight = (kimNameSp.value + 2.5f).sp,
                 fontWeight = FontWeight.Bold,
                 color = SumoColors.Heading,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.width(nameColWidth)
             )
             Box(modifier = Modifier.weight(1f).height(9.dp).clip(RoundedCornerShape(4.5.dp)).background(SumoColors.Page)) {
@@ -3732,6 +3882,8 @@ private fun KimariteStatBarRow(
 private fun ProfileActionChipRow(
     label: String,
     chips: List<ProfileActionChip>,
+    columns: Int = 1,
+    secondaryChips: List<ProfileActionChip> = emptyList(),
     outerHorizontalPadding: Dp = LocalSumoWindowLayout.current.horizontalPadding,
     position: GroupedRowPosition = GroupedRowPosition.Single
 ) {
@@ -3741,6 +3893,8 @@ private fun ProfileActionChipRow(
     val chipFontSp = (11.5f * chipDamp).sp
     val scaledLabelWidth = (86f * fontScale.coerceIn(1f, 1.18f)).dp
     val outerVertPad = if (position == GroupedRowPosition.Single) 2.dp else 0.dp
+    val cols = columns.coerceAtLeast(1)
+    val groups = listOf(chips, secondaryChips).filter { it.isNotEmpty() }
 
     GroupedRowSurface(
         position = position,
@@ -3765,52 +3919,109 @@ private fun ProfileActionChipRow(
                     .width(scaledLabelWidth)
                     .padding(top = 4.dp)
             )
-            FlowRow(
+            Column(
                 modifier = Modifier.weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-                chips.forEach { chip ->
-                    val bg = when (chip.tone) {
-                        ProfileChipTone.GOLD, ProfileChipTone.GINO -> SumoColors.GoldSoft
-                        ProfileChipTone.PLAYOFF_TIE, ProfileChipTone.SHUKUN -> SumoColors.CrimsonSoft
-                        ProfileChipTone.RUNNER_UP, ProfileChipTone.KANTO -> SumoColors.SurfaceSubtle
-                        ProfileChipTone.INDIGO -> SumoColors.IndigoSoft
-                        ProfileChipTone.NEUTRAL -> SumoColors.ChipBg
-                    }
-                    val fg = when (chip.tone) {
-                        ProfileChipTone.GOLD, ProfileChipTone.GINO -> SumoColors.AwardGold
-                        ProfileChipTone.PLAYOFF_TIE, ProfileChipTone.SHUKUN -> SumoColors.Crimson
-                        ProfileChipTone.RUNNER_UP, ProfileChipTone.KANTO -> SumoColors.IndigoMid
-                        ProfileChipTone.INDIGO -> if (chip.onClick != null) SumoColors.Link else SumoColors.Indigo
-                        ProfileChipTone.NEUTRAL -> SumoColors.Heading
-                    }
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(bg)
-                            .let { m -> if (chip.onClick != null) m.clickable(onClick = chip.onClick) else m }
-                            .padding(horizontal = 8.dp, vertical = 4.5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text(
-                            text = chip.label,
-                            style = SumoTabularTextStyle,
-                            fontSize = chipFontSp,
-                            lineHeight = (chipFontSp.value + 2.5f).sp,
-                            fontWeight = FontWeight.Bold,
-                            color = fg,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
+                groups.forEachIndexed { groupIdx, group ->
+                    if (groupIdx > 0) {
+                        HorizontalDivider(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 2.dp),
+                            thickness = 1.dp,
+                            color = SumoColors.TableBorder
                         )
-                        if (chip.onClick != null) {
-                            ChevronGlyph(isLeft = false, color = fg.copy(alpha = 0.72f), size = 8.5.dp)
+                    }
+                    if (cols == 1) {
+                        group.forEach { chip ->
+                            ProfileActionChipItem(
+                                chip = chip,
+                                chipFontSp = chipFontSp,
+                                columns = 1,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    } else {
+                        val colGap = if (cols >= 3) 4.dp else 6.dp
+                        group.chunked(cols).forEach { rowChips ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(IntrinsicSize.Max),
+                                horizontalArrangement = Arrangement.spacedBy(colGap),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                rowChips.forEach { chip ->
+                                    ProfileActionChipItem(
+                                        chip = chip,
+                                        chipFontSp = chipFontSp,
+                                        columns = cols,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .fillMaxHeight()
+                                    )
+                                }
+                                repeat(cols - rowChips.size) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ProfileActionChipItem(
+    chip: ProfileActionChip,
+    chipFontSp: TextUnit,
+    columns: Int,
+    modifier: Modifier = Modifier
+) {
+    val bg = when (chip.tone) {
+        ProfileChipTone.GOLD, ProfileChipTone.GINO -> SumoColors.GoldSoft
+        ProfileChipTone.PLAYOFF_TIE, ProfileChipTone.SHUKUN -> SumoColors.CrimsonSoft
+        ProfileChipTone.RUNNER_UP, ProfileChipTone.KANTO -> SumoColors.SurfaceSubtle
+        ProfileChipTone.INDIGO -> SumoColors.IndigoSoft
+        ProfileChipTone.NEUTRAL -> SumoColors.ChipBg
+    }
+    val fg = when (chip.tone) {
+        ProfileChipTone.GOLD, ProfileChipTone.GINO -> SumoColors.AwardGold
+        ProfileChipTone.PLAYOFF_TIE, ProfileChipTone.SHUKUN -> SumoColors.Crimson
+        ProfileChipTone.RUNNER_UP, ProfileChipTone.KANTO -> SumoColors.IndigoMid
+        ProfileChipTone.INDIGO -> if (chip.onClick != null) SumoColors.Link else SumoColors.Indigo
+        ProfileChipTone.NEUTRAL -> SumoColors.Heading
+    }
+    val hPad = when {
+        columns <= 1 -> 10.dp
+        columns == 2 -> 8.dp
+        else -> 4.5.dp
+    }
+    val innerGap = if (columns >= 3) 2.dp else 4.dp
+    val chevronSize = if (columns >= 3) 7.5.dp else 8.5.dp
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(bg)
+            .let { m -> if (chip.onClick != null) m.clickable(onClick = chip.onClick) else m }
+            .padding(horizontal = hPad, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(innerGap)
+    ) {
+        Text(
+            text = chip.label,
+            style = SumoTabularTextStyle,
+            fontSize = chipFontSp,
+            lineHeight = (chipFontSp.value + 2.5f).sp,
+            fontWeight = FontWeight.Bold,
+            color = fg,
+            modifier = Modifier.weight(1f)
+        )
+        if (chip.onClick != null) {
+            ChevronGlyph(isLeft = false, color = fg.copy(alpha = 0.72f), size = chevronSize)
         }
     }
 }

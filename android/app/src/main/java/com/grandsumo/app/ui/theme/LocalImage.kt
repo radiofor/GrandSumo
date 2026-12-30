@@ -31,11 +31,13 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.grandsumo.app.data.SumoDatabase
 import com.grandsumo.app.ui.components.SumoTightTextStyle
+import com.grandsumo.app.ui.components.denseFontDamp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
@@ -263,12 +265,13 @@ fun LocalSumoImage(
             contentAlignment = Alignment.Center
         ) {
             if (fileResolved && placeholderText.isNotEmpty()) {
+                val phDamp = denseFontDamp(LocalDensity.current.fontScale, targetMaxScale = 1.05f, minFloor = 0.55f)
                 Text(
                     placeholderText.take(2),
                     style = SumoTightTextStyle,
                     color = SumoColors.IndigoMid,
-                    fontSize = 12.sp,
-                    lineHeight = 14.sp,
+                    fontSize = (11.5f * phDamp).sp,
+                    lineHeight = (13.5f * phDamp).sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     softWrap = false
@@ -327,12 +330,13 @@ fun LocalSumoImage(
                 contentAlignment = Alignment.Center
             ) {
                 if (gifFailed && placeholderText.isNotEmpty()) {
+                    val phDamp = denseFontDamp(LocalDensity.current.fontScale, targetMaxScale = 1.05f, minFloor = 0.55f)
                     Text(
                         placeholderText.take(2),
                         style = SumoTightTextStyle,
                         color = SumoColors.IndigoMid,
-                        fontSize = 12.sp,
-                        lineHeight = 14.sp,
+                        fontSize = (11.5f * phDamp).sp,
+                        lineHeight = (13.5f * phDamp).sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         softWrap = false
@@ -414,12 +418,13 @@ fun LocalSumoImage(
                 alignment = resolvedAlignment
             )
         } else if (decodeFailed && placeholderText.isNotEmpty()) {
+            val phDamp = denseFontDamp(LocalDensity.current.fontScale, targetMaxScale = 1.05f, minFloor = 0.55f)
             Text(
                 placeholderText.take(2),
                 style = SumoTightTextStyle,
                 color = SumoColors.IndigoMid,
-                fontSize = 12.sp,
-                lineHeight = 14.sp,
+                fontSize = (11.5f * phDamp).sp,
+                lineHeight = (13.5f * phDamp).sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 softWrap = false

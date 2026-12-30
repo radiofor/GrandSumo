@@ -68,7 +68,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -846,10 +845,7 @@ fun TorikumiScreen(
                                             fontSize = raceRankSp,
                                             lineHeight = (raceRankSp.value + 2f).sp,
                                             color = SumoColors.MutedText,
-                                            modifier = Modifier.width(if (compactRaceCard) 44.dp else 54.dp),
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            overflow = TextOverflow.Ellipsis
+                                            modifier = Modifier.widthIn(min = if (compactRaceCard) 44.dp else 54.dp)
                                         )
                                         val raceNameBase = when {
                                             shortName.length >= 6 -> 10.5f
@@ -864,10 +860,7 @@ fun TorikumiScreen(
                                             lineHeight = (raceNameSp.value + 2f).sp,
                                             fontWeight = FontWeight.Bold,
                                             color = SumoColors.Heading,
-                                            modifier = Modifier.width(if (compactRaceCard) 72.dp else 88.dp),
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            overflow = TextOverflow.Ellipsis
+                                            modifier = Modifier.widthIn(min = if (compactRaceCard) 72.dp else 88.dp)
                                         )
                                         if (snapDiv <= 2) {
                                             val wlSp = (11f * raceDamp).sp
@@ -881,9 +874,8 @@ fun TorikumiScreen(
                                                 textAlign = TextAlign.Center,
                                                 maxLines = 1,
                                                 softWrap = false,
-                                                overflow = TextOverflow.Ellipsis,
                                                 modifier = Modifier
-                                                    .width(if (compactRaceCard) 36.dp else 40.dp)
+                                                    .widthIn(min = if (compactRaceCard) 36.dp else 40.dp)
                                                     .clickable { onOpenRikishiBasho(item.rikishiId, snapBashoId) }
                                             )
                                         }
@@ -974,9 +966,6 @@ fun TorikumiScreen(
                                             fontWeight = FontWeight.Bold,
                                             color = SumoColors.MutedText,
                                             textAlign = TextAlign.Center,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.width(hdrSpineW)
                                         )
                                         Text(
@@ -1126,8 +1115,7 @@ private fun TorikumiPullRefreshHint(
             fontWeight = FontWeight.SemiBold,
             color = SumoColors.Indigo,
             maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis
+            softWrap = false
         )
     }
 }
@@ -1163,9 +1151,7 @@ private fun TorikumiDivisionTab(
             lineHeight = (divFontSp.value + 1.5f).sp,
             fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
             color = if (selected) Color.White else SumoColors.Text,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis
+            textAlign = TextAlign.Center
         )
     }
 }
@@ -1218,9 +1204,7 @@ private fun TorikumiDayCell(
             letterSpacing = if (isPlayoff && label.length >= 3) (-0.5).sp else 0.sp,
             fontWeight = if (selected && enabled) FontWeight.ExtraBold else FontWeight.Medium,
             color = textColor,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis
+            textAlign = TextAlign.Center
         )
     }
 }
@@ -1382,11 +1366,9 @@ fun TorikumiBoutRow(
                         text = eRank,
                         style = SumoTightTextStyle,
                         fontSize = eRankSp,
-                        lineHeight = (eRankSp.value + 1.5f).sp,
+                        lineHeight = (eRankSp.value + 1.8f).sp,
                         color = SumoColors.MutedText,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
                         modifier = Modifier.weight(1f, fill = false)
                     )
                 }
@@ -1395,13 +1377,10 @@ fun TorikumiBoutRow(
                     text = eastName,
                     style = SumoTightTextStyle,
                     fontSize = eNameSp,
-                    lineHeight = (eNameSp.value + 1.5f).sp,
+                    lineHeight = (eNameSp.value + 1.8f).sp,
                     fontWeight = if (eastWon) FontWeight.ExtraBold else FontWeight.SemiBold,
                     color = if (eastWon) SumoColors.Heading else SumoColors.Text,
-                    textAlign = TextAlign.Center,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis
+                    textAlign = TextAlign.Center
                 )
                 if (hasAnyRecord) {
                     val recPad = if (onOpenRikishiBasho != null && bout.eastRikishiId > 0) 2.dp else 0.dp
@@ -1411,17 +1390,15 @@ fun TorikumiBoutRow(
                             text = eastRec,
                             style = SumoTabularTextStyle,
                             fontSize = eRecSp,
-                            lineHeight = (eRecSp.value + 1.5f).sp,
+                            lineHeight = (eRecSp.value + 1.8f).sp,
                             fontWeight = if (eastWon) FontWeight.Bold else FontWeight.Medium,
                             color = SumoColors.IndigoMid,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
                             modifier = Modifier.let { m ->
                                 if (onOpenRikishiBasho != null && bout.eastRikishiId > 0) {
                                     m.clip(TORIKUMI_SHAPE_7)
                                         .clickable { onOpenRikishiBasho(bout.eastRikishiId) }
-                                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                                        .padding(horizontal = 2.dp, vertical = 2.dp)
                                 } else m
                             }
                         )
@@ -1496,8 +1473,7 @@ fun TorikumiBoutRow(
                     letterSpacing = if (displayText.length >= 5) (-0.2).sp else 0.sp,
                     fontWeight = FontWeight.Bold,
                     color = kimFg,
-                    textAlign = TextAlign.Center,
-                    maxLines = 2
+                    textAlign = TextAlign.Center
                 )
             }
             if (h2h != null && onOpenOpponent != null && bout.eastRikishiId > 0 && bout.westRikishiId > 0) {
@@ -1554,11 +1530,9 @@ fun TorikumiBoutRow(
                         text = wRank,
                         style = SumoTightTextStyle,
                         fontSize = wRankSp,
-                        lineHeight = (wRankSp.value + 1.5f).sp,
+                        lineHeight = (wRankSp.value + 1.8f).sp,
                         color = SumoColors.MutedText,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
                         modifier = Modifier.weight(1f, fill = false)
                     )
                     if (westMark != '-') {
@@ -1570,13 +1544,10 @@ fun TorikumiBoutRow(
                     text = westName,
                     style = SumoTightTextStyle,
                     fontSize = wNameSp,
-                    lineHeight = (wNameSp.value + 1.5f).sp,
+                    lineHeight = (wNameSp.value + 1.8f).sp,
                     fontWeight = if (westWon) FontWeight.ExtraBold else FontWeight.SemiBold,
                     color = if (westWon) SumoColors.Heading else SumoColors.Text,
-                    textAlign = TextAlign.Center,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis
+                    textAlign = TextAlign.Center
                 )
                 if (hasAnyRecord) {
                     val recPad = if (onOpenRikishiBasho != null && bout.westRikishiId > 0) 2.dp else 0.dp
@@ -1586,17 +1557,15 @@ fun TorikumiBoutRow(
                             text = westRec,
                             style = SumoTabularTextStyle,
                             fontSize = wRecSp,
-                            lineHeight = (wRecSp.value + 1.5f).sp,
+                            lineHeight = (wRecSp.value + 1.8f).sp,
                             fontWeight = if (westWon) FontWeight.Bold else FontWeight.Medium,
                             color = SumoColors.IndigoMid,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
                             modifier = Modifier.let { m ->
                                 if (onOpenRikishiBasho != null && bout.westRikishiId > 0) {
                                     m.clip(TORIKUMI_SHAPE_7)
                                         .clickable { onOpenRikishiBasho(bout.westRikishiId) }
-                                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                                        .padding(horizontal = 2.dp, vertical = 2.dp)
                                 } else m
                             }
                         )

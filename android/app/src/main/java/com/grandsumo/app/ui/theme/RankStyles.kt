@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grandsumo.app.ui.components.SumoTightTextStyle
+import com.grandsumo.app.ui.components.denseFontDamp
 
 enum class SumoRankTier {
     YOKOZUNA,
@@ -609,7 +610,7 @@ fun RankSpineBadge(
         verticalRank.split('\n').any { line -> line.length >= 2 && line.any { ch -> ch >= '\u3000' } }
     }
     val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
-    val scaleFactor = if (fontScale > 1.15f) (1.10f / fontScale).coerceIn(0.76f, 0.94f) else 1f
+    val scaleFactor = denseFontDamp(fontScale, targetMaxScale = 1.10f, minFloor = 0.52f)
     val isCompactSpine = width < 36.dp
     val baseFontSp = when {
         hasWide3CjkLine -> if (isCompactSpine) 8.4f else 9.2f
@@ -748,8 +749,8 @@ fun RankSpineBadge(
                     Text(
                         text = subLabel,
                         style = SumoTightTextStyle,
-                        fontSize = 7.5.sp,
-                        lineHeight = 8.5.sp,
+                        fontSize = (7.5f * scaleFactor).sp,
+                        lineHeight = (8.5f * scaleFactor).sp,
                         fontWeight = FontWeight.Bold,
                         color = style.spineTextColor.copy(alpha = 0.92f),
                         textAlign = TextAlign.Center,

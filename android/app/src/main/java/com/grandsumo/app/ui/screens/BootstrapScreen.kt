@@ -269,8 +269,7 @@ fun LaunchSplashScreen(
                                 fontSize = stepLblSp,
                                 lineHeight = (stepLblSp.value + 2f).sp,
                                 fontWeight = if (st == StepState.Active) FontWeight.Bold else FontWeight.Medium,
-                                textAlign = TextAlign.Center,
-                                maxLines = 2
+                                textAlign = TextAlign.Center
                             )
                         }
                     }

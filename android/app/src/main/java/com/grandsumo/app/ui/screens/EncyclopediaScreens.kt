@@ -24,13 +24,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
@@ -55,7 +51,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -75,7 +70,6 @@ import com.grandsumo.app.ui.components.FullscreenLocalImageDialog
 import com.grandsumo.app.ui.components.GroupedRowPosition
 import com.grandsumo.app.ui.components.GroupedRowSurface
 import com.grandsumo.app.ui.components.HeroMetricBlock
-import com.grandsumo.app.ui.components.InfoKeyValueRow
 import com.grandsumo.app.ui.components.LeaderboardRankBadge
 import com.grandsumo.app.ui.components.LocalSumoNavigator
 import com.grandsumo.app.ui.components.ScrollToTopFab
@@ -92,19 +86,15 @@ import com.grandsumo.app.ui.components.cleanRecordRaw
 import com.grandsumo.app.ui.components.cleanShikonaDisplay
 import com.grandsumo.app.ui.components.denseFontDamp
 import com.grandsumo.app.ui.components.extractBirthplaceFilterKey
-import com.grandsumo.app.ui.components.formatArrowChainNoSplit
 import com.grandsumo.app.ui.components.sumoOpaqueCrossfade
 import com.grandsumo.app.ui.components.formatBashoIdJp
-import com.grandsumo.app.ui.components.formatBirthDateJp
 import com.grandsumo.app.ui.components.formatBirthplace
 import com.grandsumo.app.ui.components.formatHeyaName
 import com.grandsumo.app.ui.components.formatJunYushoSubLabel
-import com.grandsumo.app.ui.components.formatRecordLineNoSplit
 import com.grandsumo.app.ui.components.formatSanshoSubLabel
 import com.grandsumo.app.ui.components.groupedRowPosition
 import com.grandsumo.app.ui.components.isKinboshiBout
 import com.grandsumo.app.ui.components.normalizeCompactRankName
-import com.grandsumo.app.ui.components.parseJapaneseBashoId
 import com.grandsumo.app.ui.components.parseKanjiOrArabicInt
 import com.grandsumo.app.ui.theme.AdaptiveGridRow
 import com.grandsumo.app.ui.theme.LocalDataRevision
@@ -357,9 +347,7 @@ fun KimariteListScreen(
                                                 style = SumoTabularTextStyle,
                                                 fontSize = 11.sp,
                                                 lineHeight = 14.5.sp,
-                                                color = SumoColors.TextSecondary,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis
+                                                color = SumoColors.TextSecondary
                                             )
                                         }
                                     }
@@ -446,14 +434,13 @@ fun KimariteDetailScreen(
     } else {
         detailContainerW - hPad * 2
     }
-    val stackBoutHeader = detailFontScale >= 1.45f && detailCardW < 420.dp
+    val stackBoutHeader = detailFontScale >= 1.30f && detailCardW < 400.dp
 
     Column(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
         SumoTopBar(
             title = k?.name ?: "決まり手詳細",
             subtitle = k?.let { "${it.kana} ／ ${it.categoryJp}" },
-            onBack = onBack,
-            allowTwoLineTitle = true
+            onBack = onBack
         )
         if (k == null) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -531,8 +518,6 @@ fun KimariteDetailScreen(
                                         lineHeight = 13.5.sp,
                                         color = SumoColors.MutedText,
                                         textAlign = TextAlign.Center,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.padding(top = 5.dp)
                                     )
                                 }
@@ -563,8 +548,6 @@ fun KimariteDetailScreen(
                                         lineHeight = 13.5.sp,
                                         color = SumoColors.MutedText,
                                         textAlign = TextAlign.Center,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.padding(top = 5.dp)
                                     )
                                 }
@@ -659,9 +642,7 @@ fun KimariteDetailScreen(
                                                     fontSize = 14.5.sp,
                                                     lineHeight = 17.5.sp,
                                                     fontWeight = FontWeight.Bold,
-                                                    color = if (ld.rikishiId != null) SumoColors.Link else SumoColors.Heading,
-                                                    maxLines = 2,
-                                                    overflow = TextOverflow.Ellipsis
+                                                    color = if (ld.rikishiId != null) SumoColors.Link else SumoColors.Heading
                                                 )
                                                 if (!ld.rankLabel.isNullOrBlank()) {
                                                     Text(
@@ -670,9 +651,7 @@ fun KimariteDetailScreen(
                                                         fontSize = 10.5.sp,
                                                         lineHeight = 13.sp,
                                                         fontWeight = FontWeight.Medium,
-                                                        color = SumoColors.MutedText,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
+                                                        color = SumoColors.MutedText
                                                     )
                                                 }
                                             }
@@ -1037,8 +1016,6 @@ fun RekidaiScreen(
     var ozekiCount by remember {
         mutableIntStateOf(db.peekRekidaiList("ozeki")?.size ?: 0)
     }
-    var selected by remember { mutableStateOf<RekidaiItem?>(null) }
-    var fullscreenPhoto by remember { mutableStateOf<Pair<String, String>?>(null) }
     val nav = LocalSumoNavigator.current
 
     LaunchedEffect(roleType, dataRevision) {
@@ -1153,7 +1130,7 @@ fun RekidaiScreen(
                                     dividerEndPadding = 12.dp,
                                     accentBarColor = style.portraitBorderColor,
                                     modifier = itemMod,
-                                    onClick = { selected = item }
+                                    onClick = { onOpenRikishi(item.linkedRikishiId ?: -item.profileId) }
                                 ) {
                                     Row(
                                         modifier = Modifier
@@ -1211,8 +1188,6 @@ fun RekidaiScreen(
                                                     lineHeight = 18.sp,
                                                     fontWeight = FontWeight.Bold,
                                                     color = SumoColors.Heading,
-                                                    maxLines = 2,
-                                                    overflow = TextOverflow.Ellipsis,
                                                     modifier = Modifier.weight(1f, fill = false)
                                                 )
                                             }
@@ -1228,9 +1203,7 @@ fun RekidaiScreen(
                                                     style = SumoTabularTextStyle,
                                                     fontSize = 11.sp,
                                                     color = SumoColors.MutedText,
-                                                    lineHeight = 14.5.sp,
-                                                    maxLines = 3,
-                                                    overflow = TextOverflow.Ellipsis
+                                                    lineHeight = 14.5.sp
                                                 )
                                             }
                                             if (stackYushoBelow && yusho > 0) {
@@ -1277,183 +1250,6 @@ fun RekidaiScreen(
             }
             }
         }
-        }
-    }
-
-    val sel = selected
-    if (sel != null) {
-        AlertDialog(
-            onDismissRequest = { selected = null },
-            containerColor = SumoColors.Page,
-            shape = SumoShapes.Lg,
-            title = {
-                Text(
-                    "${sel.generationLabel ?: ""} ${sel.shikona}".trim(),
-                    style = SumoTightTextStyle,
-                    fontSize = 16.sp,
-                    lineHeight = 20.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = SumoColors.Heading
-                )
-            },
-            text = {
-                Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(0.dp)
-                ) {
-                    val dlgReloadTick = LocalImageReloadTick.current
-                    val hasDialogPhoto = remember(sel.photoLocalPath, dlgReloadTick) {
-                        !sel.photoLocalPath.isNullOrBlank() && (db.hasImageSync(sel.photoLocalPath) || !db.isImageFileCached(sel.photoLocalPath))
-                    }
-                    if (hasDialogPhoto) {
-                        LocalSumoImage(
-                            db = db,
-                            localPath = sel.photoLocalPath,
-                            contentDescription = sel.shikona,
-                            modifier = Modifier
-                                .align(Alignment.CenterHorizontally)
-                                .width(120.dp)
-                                .height(150.dp)
-                                .clip(SumoShapes.Sm)
-                                .border(SumoBorders.Thin, SumoColors.TableBorder, SumoShapes.Sm)
-                                .clickable { fullscreenPhoto = sel.photoLocalPath!! to sel.shikona },
-                            contentScale = ContentScale.Crop,
-                            alignment = Alignment.TopCenter,
-                            maxDecodePx = 640
-                        )
-                        Spacer(Modifier.height(10.dp))
-                    }
-                    val formattedTenureLines = remember(sel.tenureRaw) {
-                        sel.tenureRaw?.trim()?.ifBlank { null }
-                            ?.split(TENURE_SPACE_REGEX)
-                            ?.filter { it.isNotBlank() }
-                            ?.joinToString("\n")
-                    }
-                    val selBp = formatBirthplace(sel.shusshin)
-                    val selBpKey = extractBirthplaceFilterKey(selBp)
-                    val hw = listOfNotNull(
-                        sel.heightCm?.takeIf { it > 0 }?.let { String.format(Locale.US, "%.1fcm", it) },
-                        sel.weightKg?.takeIf { it > 0 }?.let { String.format(Locale.US, "%.1fkg", it) }
-                    ).joinToString(" ／ ").ifBlank { null }
-                    var bashoReady by remember(sel.profileId) { mutableStateOf(db.peekAllBashos().isNotEmpty()) }
-                    LaunchedEffect(sel.profileId) {
-                        if (!bashoReady) {
-                            db.getAllBashos()
-                            bashoReady = true
-                        }
-                    }
-                    val debutBid = remember(sel.debutRaw, bashoReady) {
-                        parseJapaneseBashoId(sel.debutRaw)?.takeIf { db.peekHasBasho(it) != false }
-                    }
-                    val intaiBid = remember(sel.intaiRaw, bashoReady) {
-                        parseJapaneseBashoId(sel.intaiRaw)?.takeIf { db.peekHasBasho(it) != false }
-                    }
-                    data class RekidaiDlgField(
-                        val key: String,
-                        val value: String,
-                        val onClick: (() -> Unit)? = null,
-                        val collapsibleMaxLines: Int? = null
-                    )
-                    val dlgFields = buildList {
-                        sel.shikonaKana?.takeIf { it.isNotBlank() }?.let { add(RekidaiDlgField("かな", it)) }
-                        formatArrowChainNoSplit(sel.realName)?.takeIf { it.isNotBlank() }?.let { add(RekidaiDlgField("本名", it, collapsibleMaxLines = 2)) }
-                        formatArrowChainNoSplit(formatHeyaName(sel.heyaName))?.takeIf { it.isNotBlank() }?.let { hVal ->
-                            add(
-                                RekidaiDlgField(
-                                    key = "部屋",
-                                    value = hVal,
-                                    onClick = sel.heyaName?.ifBlank { null }?.let { h ->
-                                        {
-                                            selected = null
-                                            nav.openHeyaByName(h)
-                                        }
-                                    },
-                                    collapsibleMaxLines = 2
-                                )
-                            )
-                        }
-                        formattedTenureLines?.takeIf { it.isNotBlank() }?.let { add(RekidaiDlgField("在位", it, collapsibleMaxLines = 3)) }
-                        formatArrowChainNoSplit(selBp)?.takeIf { it.isNotBlank() }?.let { bpVal ->
-                            add(
-                                RekidaiDlgField(
-                                    key = "出身地",
-                                    value = bpVal,
-                                    onClick = selBpKey?.let { key ->
-                                        {
-                                            selected = null
-                                            nav.openSearchFiltered(null, key, null, null)
-                                        }
-                                    },
-                                    collapsibleMaxLines = 2
-                                )
-                            )
-                        }
-                        formatBirthDateJp(sel.birthDateRaw, null)?.takeIf { it.isNotBlank() }?.let { add(RekidaiDlgField("生年月日", it)) }
-                        hw?.let { add(RekidaiDlgField("身長・体重", it)) }
-                        sel.tokuiwaza?.takeIf { it.isNotBlank() }?.let { add(RekidaiDlgField("得意技", it)) }
-                        sel.yushoMakuuchi?.takeIf { it > 0 }?.let { add(RekidaiDlgField("幕内優勝", "${it}回")) }
-                        formatRecordLineNoSplit(sel.careerRecordRaw)?.takeIf { it.isNotBlank() }?.let { add(RekidaiDlgField("生涯戦歴", it)) }
-                        formatRecordLineNoSplit(sel.makuuchiRecordRaw)?.takeIf { it.isNotBlank() }?.let { add(RekidaiDlgField("幕内戦歴", it, collapsibleMaxLines = 3)) }
-                        sel.debutRaw?.takeIf { it.isNotBlank() }?.let { dVal ->
-                            add(
-                                RekidaiDlgField(
-                                    key = "初土俵",
-                                    value = dVal,
-                                    onClick = debutBid?.let { bid ->
-                                        {
-                                            selected = null
-                                            nav.openBanzuke(bid)
-                                        }
-                                    }
-                                )
-                            )
-                        }
-                        sel.intaiRaw?.takeIf { it.isNotBlank() }?.let { iVal ->
-                            add(
-                                RekidaiDlgField(
-                                    key = "引退",
-                                    value = iVal,
-                                    onClick = intaiBid?.let { bid ->
-                                        {
-                                            selected = null
-                                            nav.openBanzuke(bid)
-                                        }
-                                    }
-                                )
-                            )
-                        }
-                    }
-                    dlgFields.forEachIndexed { idx, f ->
-                        InfoKeyValueRow(
-                            key = f.key,
-                            value = f.value,
-                            onClick = f.onClick,
-                            outerHorizontalPadding = 0.dp,
-                            keyWidth = 74.dp,
-                            collapsibleMaxLines = f.collapsibleMaxLines,
-                            position = groupedRowPosition(idx, dlgFields.size)
-                        )
-                    }
-                }
-            },
-            dismissButton = if (sel.linkedRikishiId != null) {
-                {
-                    TextButton(onClick = {
-                        val rid = sel.linkedRikishiId
-                        selected = null
-                        onOpenRikishi(rid)
-                    }) { Text("力士情報へ", fontWeight = FontWeight.Bold, color = SumoColors.Link) }
-                }
-            } else null,
-            confirmButton = {
-                TextButton(onClick = { selected = null }) { Text("閉じる", fontWeight = FontWeight.Bold, color = SumoColors.Indigo) }
-            }
-        )
-    }
-
-    fullscreenPhoto?.let { (path, title) ->
-        FullscreenLocalImageDialog(db = db, localPath = path, title = title) {
-            fullscreenPhoto = null
         }
     }
 }
@@ -1805,8 +1601,6 @@ fun YushoSanshoScreen(
                                     lineHeight = 16.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = SumoColors.Indigo,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
                                 )
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -1859,49 +1653,40 @@ fun YushoSanshoScreen(
                                             softWrap = false
                                         )
                                     }
-                                    // Col 2: Rank (adaptive fixed width, scaled sp for 5-char ranks like 東張出横綱)
+                                    // Col 2: Rank (adaptive fixed width, wraps cleanly if ultra-long; zero ellipsis)
                                     Text(
                                         text = rankText,
                                         style = SumoTightTextStyle,
                                         fontSize = (rankBaseSp * denseMetrics.textDamp).sp,
-                                        lineHeight = ((rankBaseSp + 3f) * denseMetrics.textDamp).sp,
+                                        lineHeight = ((rankBaseSp + 2.6f) * denseMetrics.textDamp).sp,
                                         fontWeight = FontWeight.Medium,
                                         color = SumoColors.MutedText,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.width(denseMetrics.rankW)
                                     )
-                                    // Col 3: Shikona (flexible primary column)
+                                    // Col 3: Shikona (flexible primary column; wraps cleanly if ultra-long; zero ellipsis)
                                     Text(
                                         text = y.shikona,
                                         style = SumoTightTextStyle,
                                         fontSize = (denseMetrics.nameSpYusho * denseMetrics.textDamp).sp,
-                                        lineHeight = ((denseMetrics.nameSpYusho + 3.3f) * denseMetrics.textDamp).sp,
+                                        lineHeight = ((denseMetrics.nameSpYusho + 3f) * denseMetrics.textDamp).sp,
                                         fontWeight = if (y.divisionCode == 1) FontWeight.Bold else FontWeight.SemiBold,
                                         color = if (y.rikishiId != null) SumoColors.Link else SumoColors.Heading,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier
                                             .weight(1f)
                                             .let { m -> if (y.rikishiId != null) m.clickable { onOpenRikishi(y.rikishiId) } else m }
                                     )
-                                    // Col 4: Title count (centered fixed column so short counts sit visually balanced)
+                                    // Col 4: Title count (centered fixed column; zero ellipsis)
                                     Text(
                                         text = y.countNote.orEmpty(),
                                         style = SumoTabularTextStyle,
                                         fontSize = (denseMetrics.countSp * denseMetrics.textDamp).sp,
-                                        lineHeight = ((denseMetrics.countSp + 2.7f) * denseMetrics.textDamp).sp,
+                                        lineHeight = ((denseMetrics.countSp + 2.5f) * denseMetrics.textDamp).sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = if (y.divisionCode == 1) SumoColors.AwardGold else SumoColors.MutedText,
                                         textAlign = TextAlign.Center,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.width(denseMetrics.countW)
                                     )
-                                    // Col 5: Heya badge (adaptive fixed width)
+                                    // Col 5: Heya badge (adaptive fixed width; zero ellipsis)
                                     if (!heyaLabel.isNullOrBlank() && !y.heyaName.isNullOrBlank()) {
                                         Box(
                                             modifier = Modifier
@@ -1919,9 +1704,7 @@ fun YushoSanshoScreen(
                                                 lineHeight = ((denseMetrics.heyaSp + 2f) * denseMetrics.textDamp).sp,
                                                 fontWeight = FontWeight.Medium,
                                                 color = SumoColors.Link,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                softWrap = false
+                                                textAlign = TextAlign.Center
                                             )
                                         }
                                     } else {
@@ -2012,11 +1795,12 @@ fun YushoSanshoScreen(
                                 modifier = Modifier.weight(1f),
                                 verticalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
-                                // Line 1: Clean typography Basho link · Rank (no boxed basho pill)
-                                Row(
+                                // Line 1: Clean typography Basho link · Rank (wraps naturally with zero ellipsis)
+                                FlowRow(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    itemVerticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
                                         text = y.bashoLabel,
@@ -2025,34 +1809,28 @@ fun YushoSanshoScreen(
                                         lineHeight = (13.5f * textDamp).sp,
                                         fontWeight = FontWeight.Bold,
                                         color = SumoColors.Indigo,
-                                        maxLines = 1,
-                                        softWrap = false,
                                         modifier = Modifier.clickable { onOpenBanzuke(y.bashoId) }
                                     )
                                     if (!y.rankJp.isNullOrBlank()) {
                                         Text("·", style = SumoTightTextStyle, fontSize = 11.sp, color = SumoColors.BorderStrong)
-                                        val sRankSp = if (y.rankJp.length >= 5) 10f else 11f
                                         Text(
                                             text = y.rankJp,
                                             style = SumoTightTextStyle,
-                                            fontSize = (sRankSp * textDamp).sp,
-                                            lineHeight = ((sRankSp + 2.5f) * textDamp).sp,
+                                            fontSize = (11f * textDamp).sp,
+                                            lineHeight = (13.5f * textDamp).sp,
                                             fontWeight = FontWeight.Medium,
-                                            color = SumoColors.MutedText,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
+                                            color = SumoColors.MutedText
                                         )
                                     }
                                 }
-                                // Line 2: Shikona + right count note
-                                Row(
+                                // Line 2: Shikona + count note (wraps naturally with zero ellipsis)
+                                FlowRow(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .let { m -> if (y.rikishiId != null) m.clickable { onOpenRikishi(y.rikishiId) } else m },
                                     horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    itemVerticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
                                         text = y.shikona,
@@ -2060,11 +1838,7 @@ fun YushoSanshoScreen(
                                         fontSize = (15f * textDamp).sp,
                                         lineHeight = (18f * textDamp).sp,
                                         fontWeight = FontWeight.Bold,
-                                        color = if (y.rikishiId != null) SumoColors.Link else SumoColors.Heading,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false)
+                                        color = if (y.rikishiId != null) SumoColors.Link else SumoColors.Heading
                                     )
                                     if (!y.countNote.isNullOrBlank()) {
                                         Text(
@@ -2073,9 +1847,7 @@ fun YushoSanshoScreen(
                                             fontSize = (11f * textDamp).sp,
                                             lineHeight = (13.5f * textDamp).sp,
                                             fontWeight = FontWeight.SemiBold,
-                                            color = SumoColors.AwardGold,
-                                            maxLines = 1,
-                                            softWrap = false
+                                            color = SumoColors.AwardGold
                                         )
                                     }
                                 }
@@ -2111,7 +1883,7 @@ fun YushoSanshoScreen(
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .width((44f * divBadgeScale).dp)
+                                        .widthIn(min = (44f * divBadgeScale).dp)
                                         .clip(SumoShapes.Xs)
                                         .background(if (isDo) SumoColors.CrimsonSoft else SumoColors.IndigoSoft)
                                         .padding(horizontal = 4.dp, vertical = 2.dp),
@@ -2219,8 +1991,6 @@ fun YushoSanshoScreen(
                                     lineHeight = 16.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = SumoColors.Indigo,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
                                 )
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -2308,8 +2078,7 @@ private fun computeDenseTableMetrics(
         else -> 1.16f
     }
     val scale = rawFontScale.coerceIn(1f, maxScale)
-    val dampFloor = if (rawFontScale > 1.6f) 0.55f else 0.68f
-    val damp = if (rawFontScale > maxScale) (maxScale / rawFontScale).coerceIn(dampFloor, 1f) else 1f
+    val damp = denseFontDamp(rawFontScale, targetMaxScale = maxScale, minFloor = 0.52f)
     // Use font-adjusted effective card width so large system font sizes automatically reclaim gap width for shikona
     val effectiveW = cardWidthDp.value / scale
     val t = ((effectiveW - 336f) / (420f - 336f)).coerceIn(0f, 1f)
@@ -2329,7 +2098,7 @@ private fun computeDenseTableMetrics(
         nameSpSansho = lerpFloat(12.5f, 13.5f, t),
         countW = (lerpFloat(34f, 40f, t) * scale).dp,
         countSp = lerpFloat(9.8f, 10.6f, t),
-        heyaW = (lerpFloat(45f, 56f, t) * scale).dp,
+        heyaW = (lerpFloat(48f, 58f, t) * scale).dp,
         heyaSp = lerpFloat(9.6f, 10.6f, t),
         playoffW = (lerpFloat(15f, 18f, t) * scale).dp,
         playoffGap = lerpFloat(2.5f, 3.5f, t).dp,
@@ -2498,43 +2267,37 @@ private fun EncyclopediaClickableMeta(
     val lineH = (14.5f * damp).sp
     val heyaColW = ((if (withHeyaSuffix) 72f else 50f) * (fontScale * damp).coerceIn(1f, 1.15f)).dp
 
-    // Uniform single-line aligned columns (fixed Heya column -> ruler-straight Birthplace column; extra on dedicated line)
+    // Aligned Heya | Birthplace via FlowRow + widthIn(min = heyaColW): aligns normal rows & never ellipsizes long names
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         if (hasHeya || hasBp) {
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+                itemVerticalAlignment = Alignment.CenterVertically
             ) {
                 if (hasHeya) {
-                    val heyaSp = (if (heyaDisplay!!.length >= 5) 10f else 11f) * damp
                     Text(
-                        text = heyaDisplay,
+                        text = heyaDisplay!!,
                         style = SumoTightTextStyle,
-                        fontSize = heyaSp.sp,
+                        fontSize = (11f * damp).sp,
                         lineHeight = lineH,
                         fontWeight = FontWeight.SemiBold,
                         color = SumoColors.Link,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = (if (hasBp) Modifier.width(heyaColW) else Modifier.weight(1f))
+                        modifier = (if (hasBp) Modifier.widthIn(min = heyaColW) else Modifier)
                             .padding(vertical = 0.5.dp)
                             .clickable { nav.openHeyaByName(heyaName!!) }
                     )
                 }
                 if (hasBp) {
-                    val bpSp = (if (bpDisplay!!.length >= 12) 10f else 11f) * damp
                     Text(
-                        text = bpDisplay,
+                        text = bpDisplay!!,
                         style = SumoTightTextStyle,
-                        fontSize = bpSp.sp,
+                        fontSize = (11f * damp).sp,
                         lineHeight = lineH,
                         fontWeight = FontWeight.Normal,
                         color = if (bpKey != null) SumoColors.Link else SumoColors.MutedText,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
-                            .weight(1f)
                             .padding(vertical = 0.5.dp)
                             .let { m -> if (bpKey != null) m.clickable { nav.openSearchFiltered(null, bpKey, null, null) } else m }
                     )
@@ -2547,9 +2310,7 @@ private fun EncyclopediaClickableMeta(
                 style = SumoTightTextStyle,
                 fontSize = (10.5f * damp).sp,
                 lineHeight = lineH,
-                color = SumoColors.MutedText,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                color = SumoColors.MutedText
             )
         }
     }
@@ -2681,20 +2442,17 @@ private fun SanshoGroupRow(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(metrics.colGap)
                 ) {
-                    // Col 1: Rank (adaptive fixed width, scaled sp for 5-char ranks like 東張出関脇)
+                    // Col 1: Rank (adaptive fixed width, wraps cleanly if ultra-long; zero ellipsis)
                     Text(
                         text = rankText,
                         style = SumoTightTextStyle,
                         fontSize = (rankBaseSp * metrics.textDamp).sp,
-                        lineHeight = ((rankBaseSp + 3f) * metrics.textDamp).sp,
+                        lineHeight = ((rankBaseSp + 2.6f) * metrics.textDamp).sp,
                         fontWeight = FontWeight.Medium,
                         color = SumoColors.MutedText,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.width(metrics.rankW)
                     )
-                    // Col 2: Shikona (flexible primary column)
+                    // Col 2: Shikona (flexible primary column; wraps cleanly if ultra-long; zero ellipsis)
                     Text(
                         text = s.shikona,
                         style = SumoTightTextStyle,
@@ -2702,28 +2460,22 @@ private fun SanshoGroupRow(
                         lineHeight = ((metrics.nameSpSansho + 3f) * metrics.textDamp).sp,
                         fontWeight = FontWeight.Bold,
                         color = if (s.rikishiId != null) SumoColors.Link else SumoColors.Heading,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
                             .weight(1f)
                             .let { m -> if (s.rikishiId != null) m.clickable { onOpenRikishi(s.rikishiId) } else m }
                     )
-                    // Col 3: Award count (centered fixed column)
+                    // Col 3: Award count (centered fixed column; zero ellipsis)
                     Text(
                         text = s.countNote.orEmpty(),
                         style = SumoTabularTextStyle,
                         fontSize = (metrics.countSp * metrics.textDamp).sp,
-                        lineHeight = ((metrics.countSp + 2.7f) * metrics.textDamp).sp,
+                        lineHeight = ((metrics.countSp + 2.5f) * metrics.textDamp).sp,
                         fontWeight = FontWeight.SemiBold,
                         color = SumoColors.MutedText,
                         textAlign = TextAlign.Center,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.width(metrics.countW)
                     )
-                    // Col 4: Heya badge (adaptive fixed width)
+                    // Col 4: Heya badge (adaptive fixed width; zero ellipsis)
                     if (!heyaLabel.isNullOrBlank() && !s.heyaName.isNullOrBlank()) {
                         Box(
                             modifier = Modifier
@@ -2741,9 +2493,7 @@ private fun SanshoGroupRow(
                                 lineHeight = ((metrics.heyaSp + 2f) * metrics.textDamp).sp,
                                 fontWeight = FontWeight.Medium,
                                 color = SumoColors.Link,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                softWrap = false
+                                textAlign = TextAlign.Center
                             )
                         }
                     } else {
@@ -3260,9 +3010,15 @@ private fun RecordsLeaderboardRow(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                val effMetaScale = (fontScale * metricDamp).coerceIn(1f, 1.15f)
+                val col1W = ((if (compact && !stackMetricBelow) 94f else 108f) * effMetaScale).dp
+
+                // Line 1: Shikona | Active tag aligned on the same col1W vertical grid as Heya
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
                         text = cleanName,
@@ -3271,9 +3027,7 @@ private fun RecordsLeaderboardRow(
                         lineHeight = (18f * denseFontDamp(fontScale, 1.25f, 0.65f)).sp,
                         fontWeight = FontWeight.Bold,
                         color = SumoColors.Heading,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
+                        modifier = if (isActive) Modifier.widthIn(min = col1W) else Modifier
                     )
                     if (isActive) {
                         Box(
@@ -3296,34 +3050,26 @@ private fun RecordsLeaderboardRow(
                         }
                     }
                 }
-                // Uniform single-line aligned columns: fixed-width Rank | Heya (0dp drift across all 12 record modes)
+                // Aligned Rank | Heya via FlowRow + widthIn(min = col1W): aligns normal rows & never ellipsizes long ranks
                 if (!rankLabel.isNullOrBlank() || hasHeya) {
-                    val effMetaScale = (fontScale * metricDamp).coerceIn(1f, 1.15f)
-                    val rankColW = ((if (compact && !stackMetricBelow) 72f else 84f) * effMetaScale).dp
-                    Row(
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        itemVerticalAlignment = Alignment.CenterVertically
                     ) {
                         if (!rankLabel.isNullOrBlank()) {
-                            val rSp = when {
-                                rankLabel.length >= 9 -> (baseMetaSp - 1.1f)
-                                rankLabel.length >= 7 -> (baseMetaSp - 0.6f)
-                                else -> baseMetaSp
-                            } * metricDamp
                             Text(
                                 text = rankLabel,
                                 style = SumoTightTextStyle,
-                                fontSize = rSp.sp,
+                                fontSize = (baseMetaSp * metricDamp).sp,
                                 lineHeight = metaLineH,
                                 fontWeight = FontWeight.SemiBold,
                                 color = if (isActive) SumoColors.Indigo else SumoColors.TextSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = if (hasHeya) Modifier.width(rankColW) else Modifier.weight(1f)
+                                modifier = if (hasHeya) Modifier.widthIn(min = col1W) else Modifier
                             )
                         } else {
-                            Spacer(Modifier.width(rankColW))
+                            Spacer(Modifier.width(col1W))
                         }
                         if (hasHeya) {
                             Text(
@@ -3333,16 +3079,11 @@ private fun RecordsLeaderboardRow(
                                 lineHeight = metaLineH,
                                 fontWeight = FontWeight.Medium,
                                 color = SumoColors.Link,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clickable { nav.openHeyaByName(r.heyaName!!) }
+                                modifier = Modifier.clickable { nav.openHeyaByName(r.heyaName!!) }
                             )
                         }
                     }
                 }
-                // Dedicated single-line Birthplace (uniform row height, never wraps unevenly)
                 if (!bpDisplay.isNullOrBlank()) {
                     Text(
                         text = bpDisplay,
@@ -3350,8 +3091,6 @@ private fun RecordsLeaderboardRow(
                         fontSize = ((baseMetaSp - 0.3f) * metricDamp).sp,
                         lineHeight = metaLineH,
                         color = SumoColors.MutedText,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
                         modifier = if (bpKey != null) {
                             Modifier.clickable { nav.openSearchFiltered(null, bpKey, null, null) }
                         } else Modifier
@@ -3368,9 +3107,7 @@ private fun RecordsLeaderboardRow(
                         fontSize = (12.5f * metricDamp).sp,
                         lineHeight = (15f * metricDamp).sp,
                         fontWeight = FontWeight.ExtraBold,
-                        color = metricAccent,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
+                        color = metricAccent
                     )
                 }
             }

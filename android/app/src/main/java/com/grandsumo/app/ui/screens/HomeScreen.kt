@@ -61,7 +61,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import kotlinx.coroutines.launch
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grandsumo.app.GrandSumoApp
@@ -241,10 +241,8 @@ fun HomeScreen(
                             style = SumoTabularTextStyle,
                             color = Color.White.copy(alpha = 0.80f),
                             fontSize = (10.5f * digestDamp).sp,
-                            lineHeight = (12.5f * digestDamp).sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                            lineHeight = (13f * digestDamp).sp,
+                            textAlign = TextAlign.End,
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -266,8 +264,6 @@ fun HomeScreen(
                         fontSize = (baseNameSp * digestDamp).sp,
                         lineHeight = ((baseNameSp + 3f) * digestDamp).sp,
                         fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
                     if (!narrowDigest && !lb.venueJp.isNullOrBlank()) {
@@ -277,9 +273,7 @@ fun HomeScreen(
                             color = Color.White.copy(alpha = 0.78f),
                             fontSize = (10.5f * digestDamp).sp,
                             lineHeight = (13f * digestDamp).sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.widthIn(max = 160.dp)
+                            textAlign = TextAlign.End
                         )
                     }
                     Row(
@@ -335,9 +329,7 @@ fun HomeScreen(
                                 fontSize = (10f * digestDamp).sp,
                                 lineHeight = (12.5f * digestDamp).sp,
                                 color = SumoColors.GoldSubtleText,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                fontWeight = FontWeight.Bold
                             )
                             Text(
                                 "${ch.rankJp ?: ""} ${ch.shikona}".trim(),
@@ -345,9 +337,7 @@ fun HomeScreen(
                                 fontSize = (15.5f * digestDamp).sp,
                                 lineHeight = (18.5f * digestDamp).sp,
                                 fontWeight = FontWeight.Bold,
-                                color = Color.White,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                color = Color.White
                             )
                         }
                         if (!cleanChampRec.isNullOrBlank()) {
@@ -433,18 +423,14 @@ fun HomeScreen(
                                     fontSize = (12f * digestDamp).sp,
                                     lineHeight = (15f * digestDamp).sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = Color.White,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    color = Color.White
                                 )
                                 Text(
                                     text = if (isLiveBasho) "${d.latestTorikumiDay}日目まで取組収録済" else "初日前の最新番付を公開中",
                                     style = SumoTightTextStyle,
                                     fontSize = (10.5f * digestDamp).sp,
                                     lineHeight = (13f * digestDamp).sp,
-                                    color = Color.White.copy(alpha = 0.78f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    color = Color.White.copy(alpha = 0.78f)
                                 )
                             } else {
                                 Text(
@@ -453,9 +439,7 @@ fun HomeScreen(
                                     fontSize = (12f * digestDamp).sp,
                                     lineHeight = (15f * digestDamp).sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = Color.White,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    color = Color.White
                                 )
                             }
                         }
@@ -509,11 +493,9 @@ fun HomeScreen(
                                     s.shikona,
                                     style = SumoTightTextStyle,
                                     fontSize = (11f * digestDamp).sp,
-                                    lineHeight = (12.5f * digestDamp).sp,
+                                    lineHeight = (13f * digestDamp).sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = Color.White,
-                                    maxLines = 1,
-                                    softWrap = false
+                                    color = Color.White
                                 )
                             }
                         }
@@ -598,9 +580,7 @@ fun HomeScreen(
                                 lineHeight = (rankFont.value + 2f).sp,
                                 color = rankStyle.rankLabelColor,
                                 fontWeight = FontWeight.ExtraBold,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
+                                textAlign = TextAlign.Center
                             )
                         }
                         val shortSanyaku = remember(r.shikona) { r.shikona.substringBefore(" ") }
@@ -618,21 +598,19 @@ fun HomeScreen(
                                 lineHeight = (sanyakuFont.value + 2.5f).sp,
                                 fontWeight = FontWeight.Bold,
                                 color = SumoColors.Heading,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
+                                textAlign = TextAlign.Center
                             )
                         }
                         if (anySanyakuRecord) {
                             val cleanRec = remember(r.recordRaw) { cleanRecordRaw(r.recordRaw) }
-                            val recFont = (10.5f * sanyakuTextDamp).sp
+                            val recFont = ((if ((cleanRec?.length ?: 0) >= 6) 9.5f else 10.5f) * sanyakuTextDamp).sp
                             if (!cleanRec.isNullOrBlank()) {
                                 Box(
                                     modifier = Modifier
                                         .heightIn(min = 18.dp)
                                         .clip(SumoShapes.Xs)
                                         .clickable { onOpenRikishiBasho(r.rikishiId, bashoId) }
-                                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                                        .padding(horizontal = 2.dp, vertical = 2.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
@@ -642,9 +620,7 @@ fun HomeScreen(
                                         lineHeight = (recFont.value + 2f).sp,
                                         color = SumoColors.Link,
                                         fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis
+                                        textAlign = TextAlign.Center
                                     )
                                 }
                             } else {
@@ -909,15 +885,19 @@ fun HomeScreen(
                         fontWeight = FontWeight.Bold,
                         letterSpacing = if (compactTitle || hdrFontScale > 1.2f) 0.4.sp else 1.2.sp,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
+                        softWrap = false
                     )
-                    HomeSyncControls(
-                        app = app,
-                        onOpenLatestTorikumi = onOpenLatestTorikumiTab,
-                        onOpenLatestBanzuke = onOpenLatestBanzukeTab,
-                        onOpenDataSync = onOpenDataSync
-                    )
+                    Box(
+                        modifier = Modifier.weight(1f),
+                        contentAlignment = Alignment.CenterEnd
+                    ) {
+                        HomeSyncControls(
+                            app = app,
+                            onOpenLatestTorikumi = onOpenLatestTorikumiTab,
+                            onOpenLatestBanzuke = onOpenLatestBanzukeTab,
+                            onOpenDataSync = onOpenDataSync
+                        )
+                    }
                 }
                 if (!useTwoPaneDashboard || isCapturing) {
                     bashoDigestCard(false)
@@ -1103,12 +1083,9 @@ private fun HomeSyncControls(
                         style = SumoTightTextStyle,
                         color = Color.White,
                         fontSize = (11f * syncDamp).sp,
-                        lineHeight = (12.5f * syncDamp).sp,
+                        lineHeight = (13.5f * syncDamp).sp,
                         fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        softWrap = false,
-                        modifier = Modifier.widthIn(max = if (compactTime) 114.dp else 188.dp)
+                        modifier = Modifier.weight(1f, fill = false)
                     )
                     if (frac != null) {
                         Text(
@@ -1188,12 +1165,9 @@ private fun HomeSyncControls(
                             style = SumoTightTextStyle,
                             color = Color.White,
                             fontSize = (11f * syncDamp).sp,
-                            lineHeight = (12.5f * syncDamp).sp,
+                            lineHeight = (13.5f * syncDamp).sp,
                             fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            softWrap = false,
-                            modifier = Modifier.widthIn(max = if (compactTime) 152.dp else 210.dp)
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                     }
                 }
@@ -1233,14 +1207,10 @@ private fun HomeSyncControls(
                             fontSize = (10f * syncDamp).sp,
                             lineHeight = (12f * syncDamp).sp,
                             fontWeight = if (lastFailed) FontWeight.Bold else FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            softWrap = false,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(6.dp))
                                 .clickable(onClick = onOpenDataSync)
                                 .padding(horizontal = 3.dp, vertical = 4.dp)
-                                .widthIn(max = if (compactTime) 106.dp else 138.dp)
                         )
                     }
                     val btnBg = when (syncState.lastOutcomeKind) {
@@ -1308,7 +1278,7 @@ private fun ModernMenuCard(
         targetMaxScale = if (wide) 1.35f else 1.10f,
         minFloor = if (wide) 0.70f else 0.58f
     )
-    val titleSp = ((if (compact) 14f else if (wide) 15.5f else 14.5f) * cardTextDamp).sp
+    val titleSp = ((if (compact) 13.5f else if (wide) 15.5f else 14.5f) * cardTextDamp).sp
     val subSp = ((if (compact) 10.5f else 11f) * cardTextDamp).sp
     Row(
         modifier = modifier
@@ -1336,18 +1306,14 @@ private fun ModernMenuCard(
                 fontSize = titleSp,
                 lineHeight = (titleSp.value + 3f).sp,
                 fontWeight = FontWeight.Bold,
-                color = SumoColors.Heading,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                color = SumoColors.Heading
             )
             Text(
                 subtitle,
                 style = SumoTightTextStyle,
                 fontSize = subSp,
                 lineHeight = (subSp.value + 2.5f).sp,
-                color = SumoColors.MutedText,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
+                color = SumoColors.MutedText
             )
         }
         if (showChevron) {

@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -36,6 +37,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
@@ -86,9 +88,9 @@ import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -112,6 +114,7 @@ import com.grandsumo.app.ui.components.LocalSumoNavigator
 import com.grandsumo.app.ui.components.LocalTabReselectTick
 import com.grandsumo.app.ui.components.SumoNavigator
 import com.grandsumo.app.ui.components.SumoTightTextStyle
+import com.grandsumo.app.ui.components.denseFontDamp
 import com.grandsumo.app.ui.components.sumoOpaqueCrossfade
 import com.grandsumo.app.ui.screens.BanzukeScreen
 import com.grandsumo.app.ui.screens.DataSyncScreen
@@ -1135,8 +1138,6 @@ private fun SyncFeedbackOverlay(
                         fontSize = 12.sp,
                         lineHeight = 16.sp,
                         fontWeight = FontWeight.SemiBold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
                     if (!t.isError && (t.jumpTarget != null || t.jumpBanzukeBashoId != null)) {
@@ -1213,9 +1214,6 @@ private fun CaptureFreezeOverlay(
                 fontSize = 12.sp,
                 lineHeight = 15.sp,
                 fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false)
             )
             if (progress.canStopEarly && progress.currentStep >= 2) {
@@ -1296,12 +1294,13 @@ private fun CaptureResultOverlay(
                         contentAlignment = Alignment.Center
                     ) {
                         if (t.isError) {
+                            val exDamp = denseFontDamp(LocalDensity.current.fontScale, targetMaxScale = 1.05f, minFloor = 0.50f)
                             Text(
                                 "!",
                                 style = SumoTightTextStyle,
                                 color = Color.White,
-                                fontSize = 11.sp,
-                                lineHeight = 11.sp,
+                                fontSize = (11f * exDamp).sp,
+                                lineHeight = (11f * exDamp).sp,
                                 fontWeight = FontWeight.ExtraBold
                             )
                         } else {
@@ -1314,8 +1313,6 @@ private fun CaptureResultOverlay(
                         fontSize = 12.sp,
                         lineHeight = 16.sp,
                         fontWeight = FontWeight.SemiBold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
                     if (!t.isError && t.savedUri != null) {
@@ -1435,9 +1432,11 @@ private fun CaptureRangeDialog(
                     }
                 }
                 val totalPillCount = numericPresets.size + if (canCaptureAll) 1 else 0
+                val dlgPillDamp = denseFontDamp(LocalDensity.current.fontScale, targetMaxScale = 1.15f, minFloor = 0.56f)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .height(IntrinsicSize.Max)
                         .clip(RoundedCornerShape(10.dp))
                         .background(SumoColors.TrayBg)
                         .padding(3.dp),
@@ -1449,7 +1448,8 @@ private fun CaptureRangeDialog(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(40.dp)
+                                .fillMaxHeight()
+                                .heightIn(min = 40.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(if (isSel) SumoColors.Indigo else SumoColors.CardBg)
                                 .border(
@@ -1460,19 +1460,19 @@ private fun CaptureRangeDialog(
                                 .clickable {
                                     countText = preset.toString()
                                     rejectedOutOfRange = false
-                                },
+                                }
+                                .padding(horizontal = 2.dp, vertical = 4.dp),
                             contentAlignment = Alignment.Center
                         ) {
+                            val pillFontSp = (if (totalPillCount >= 5 && label.length >= 4) 10f else 11f) * dlgPillDamp
                             Text(
                                 text = label,
                                 style = SumoTightTextStyle,
-                                fontSize = if (totalPillCount >= 5 && label.length >= 4) 10.5.sp else 11.5.sp,
-                                lineHeight = 13.sp,
+                                fontSize = pillFontSp.sp,
+                                lineHeight = (pillFontSp + 2f).sp,
                                 fontWeight = if (isSel) FontWeight.ExtraBold else FontWeight.SemiBold,
                                 color = if (isSel) Color.White else SumoColors.Heading,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
+                                textAlign = TextAlign.Center
                             )
                         }
                     }
@@ -1481,7 +1481,8 @@ private fun CaptureRangeDialog(
                         Column(
                             modifier = Modifier
                                 .weight(1.1f)
-                                .height(40.dp)
+                                .fillMaxHeight()
+                                .heightIn(min = 40.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(if (isAllSel) SumoColors.Indigo else SumoColors.CardBg)
                                 .border(
@@ -1493,29 +1494,28 @@ private fun CaptureRangeDialog(
                                     startFromCurrent = false
                                     countText = prompt.totalCount.toString()
                                     rejectedOutOfRange = false
-                                },
+                                }
+                                .padding(horizontal = 2.dp, vertical = 4.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)
                         ) {
                             Text(
                                 text = "全件",
                                 style = SumoTightTextStyle,
-                                fontSize = 11.sp,
-                                lineHeight = 12.sp,
+                                fontSize = (11f * dlgPillDamp).sp,
+                                lineHeight = (13f * dlgPillDamp).sp,
                                 fontWeight = if (isAllSel) FontWeight.ExtraBold else FontWeight.SemiBold,
                                 color = if (isAllSel) SumoColors.Gold else SumoColors.Heading,
-                                maxLines = 1,
-                                softWrap = false
+                                textAlign = TextAlign.Center
                             )
                             Text(
                                 text = "(${prompt.totalCount})",
                                 style = SumoTightTextStyle,
-                                fontSize = 9.sp,
-                                lineHeight = 10.sp,
+                                fontSize = (9f * dlgPillDamp).sp,
+                                lineHeight = (11f * dlgPillDamp).sp,
                                 fontWeight = FontWeight.Medium,
                                 color = if (isAllSel) Color.White.copy(alpha = 0.9f) else SumoColors.MutedText,
-                                maxLines = 1,
-                                softWrap = false
+                                textAlign = TextAlign.Center
                             )
                         }
                     }
@@ -1598,7 +1598,7 @@ private fun CaptureRangeDialog(
                             Column(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(40.dp)
+                                    .heightIn(min = 40.dp)
                                     .clip(RoundedCornerShape(7.dp))
                                     .background(if (isSel) SumoColors.GoldSoft else SumoColors.CardBg)
                                     .border(
@@ -1615,7 +1615,7 @@ private fun CaptureRangeDialog(
                                             countText = nextMax.toString()
                                         }
                                     }
-                                    .padding(horizontal = 4.dp),
+                                    .padding(horizontal = 4.dp, vertical = 4.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)
                             ) {
@@ -1623,22 +1623,19 @@ private fun CaptureRangeDialog(
                                     text = titleLbl,
                                     style = SumoTightTextStyle,
                                     fontSize = 11.sp,
-                                    lineHeight = 12.sp,
+                                    lineHeight = 13.sp,
                                     fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
                                     color = if (isSel) SumoColors.AwardGold else SumoColors.Heading,
-                                    maxLines = 1,
-                                    softWrap = false
+                                    textAlign = TextAlign.Center
                                 )
                                 Text(
                                     text = rangeLbl,
                                     style = SumoTightTextStyle,
                                     fontSize = 9.5.sp,
-                                    lineHeight = 10.5.sp,
+                                    lineHeight = 11.5.sp,
                                     fontWeight = FontWeight.Medium,
                                     color = if (isSel) SumoColors.AwardGold.copy(alpha = 0.9f) else SumoColors.MutedText,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis
+                                    textAlign = TextAlign.Center
                                 )
                             }
                         }
@@ -1678,8 +1675,6 @@ private fun CaptureRangeDialog(
                         fontWeight = FontWeight.Bold,
                         color = if (inValidRange) SumoColors.Indigo else SumoColors.MutedText,
                         textAlign = TextAlign.End,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -1693,28 +1688,28 @@ private fun CaptureRangeDialog(
                     Box(
                         modifier = Modifier
                             .weight(0.9f)
-                            .height(40.dp)
+                            .heightIn(min = 40.dp)
                             .clip(RoundedCornerShape(10.dp))
                             .background(SumoColors.CardBg)
                             .border(0.8.dp, SumoColors.TableBorder, RoundedCornerShape(10.dp))
-                            .clickable { onConfirm(CaptureMode.CURRENT_SCREEN_ONLY, null) },
+                            .clickable { onConfirm(CaptureMode.CURRENT_SCREEN_ONLY, null) }
+                            .padding(horizontal = 6.dp, vertical = 6.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = "この画面のみ",
                             style = SumoTightTextStyle,
                             fontSize = 12.sp,
-                            lineHeight = 14.sp,
+                            lineHeight = 15.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = SumoColors.Heading,
-                            maxLines = 1,
-                            softWrap = false
+                            textAlign = TextAlign.Center
                         )
                     }
                     Box(
                         modifier = Modifier
                             .weight(1.25f)
-                            .height(40.dp)
+                            .heightIn(min = 40.dp)
                             .clip(RoundedCornerShape(10.dp))
                             .background(if (canSubmit) SumoColors.Indigo else SumoColors.TrayBg)
                             .border(
@@ -1730,7 +1725,8 @@ private fun CaptureRangeDialog(
                                     else -> CaptureMode.COUNT_FROM_TOP
                                 }
                                 onConfirm(mode, if (mode == CaptureMode.FULL_FROM_TOP) null else targetCnt)
-                            },
+                            }
+                            .padding(horizontal = 6.dp, vertical = 6.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
@@ -1741,11 +1737,10 @@ private fun CaptureRangeDialog(
                             },
                             style = SumoTightTextStyle,
                             fontSize = 12.5.sp,
-                            lineHeight = 14.sp,
+                            lineHeight = 15.sp,
                             fontWeight = FontWeight.Bold,
                             color = if (canSubmit) SumoColors.Gold else SumoColors.MutedText,
-                            maxLines = 1,
-                            softWrap = false
+                            textAlign = TextAlign.Center
                         )
                     }
                 }

@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -83,7 +84,6 @@ import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -751,7 +751,6 @@ fun SumoTopBar(
     title: String,
     subtitle: String? = null,
     onBack: (() -> Unit)? = null,
-    allowTwoLineTitle: Boolean = false,
     flatIndigo: Boolean = false,
     actions: @Composable RowScope.() -> Unit = {}
 ) {
@@ -848,10 +847,7 @@ fun SumoTopBar(
                     color = Color.White,
                     fontSize = titleFontSp,
                     lineHeight = (titleFontSp.value + 3f).sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = if (allowTwoLineTitle) 2 else 1,
-                    softWrap = allowTwoLineTitle,
-                    overflow = TextOverflow.Ellipsis
+                    fontWeight = FontWeight.Bold
                 )
             }
             Row(
@@ -868,8 +864,6 @@ fun SumoTopBar(
                 color = SumoColors.GoldSubtleText,
                 fontSize = (11.5f * subDamp).sp,
                 lineHeight = (15f * subDamp).sp,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 4.dp)
@@ -994,9 +988,7 @@ fun SectionBanner(
                     color = SumoColors.Heading,
                     fontSize = (14f * textDamp).sp,
                     lineHeight = (17f * textDamp).sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = if (centerContent == null) 2 else 1,
-                    overflow = TextOverflow.Ellipsis
+                    fontWeight = FontWeight.Bold
                 )
             }
             if (centerContent != null) {
@@ -1029,8 +1021,6 @@ fun SectionBanner(
                 color = SumoColors.MutedText,
                 fontSize = (11f * subDamp).sp,
                 lineHeight = (14.5f * subDamp).sp,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(start = 10.5.dp)
             )
         }
@@ -1083,14 +1073,13 @@ fun SumoSearchField(
                     contentAlignment = Alignment.CenterStart
                 ) {
                     if (value.isEmpty()) {
+                        val phDamp = denseFontDamp(LocalDensity.current.fontScale, targetMaxScale = 1.25f, minFloor = 0.65f)
                         Text(
                             text = placeholder,
                             style = SumoTightTextStyle,
-                            fontSize = 13.sp,
-                            lineHeight = 18.sp,
-                            color = SumoColors.MutedText,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            fontSize = (13f * phDamp).sp,
+                            lineHeight = (17.5f * phDamp).sp,
+                            color = SumoColors.MutedText
                         )
                     }
                     innerTextField()
@@ -1146,7 +1135,9 @@ fun <T> SegmentedTabGrid(
     ) {
         rows.forEach { rowItems ->
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Max),
                 horizontalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 rowItems.forEach { (key, label) ->
@@ -1181,6 +1172,7 @@ fun <T> SegmentedTabGrid(
                     Box(
                         modifier = Modifier
                             .weight(1f)
+                            .fillMaxHeight()
                             .heightIn(min = 32.dp)
                             .clip(SumoShapes.Sm)
                             .background(bg)
@@ -1196,9 +1188,7 @@ fun <T> SegmentedTabGrid(
                             lineHeight = (fontSp.value + 1.5f).sp,
                             fontWeight = if (isSel) FontWeight.ExtraBold else FontWeight.SemiBold,
                             color = fg,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
+                            textAlign = TextAlign.Center
                         )
                     }
                 }
@@ -1379,11 +1369,12 @@ fun LeaderboardRankBadge(
             }
             Box(
                 modifier = modifier
-                    .width(width)
+                    .widthIn(min = width)
                     .heightIn(min = 28.dp)
                     .clip(SumoShapes.Sm)
                     .background(bg)
-                    .border(SumoBorders.Thin, border, SumoShapes.Sm),
+                    .border(SumoBorders.Thin, border, SumoShapes.Sm)
+                    .padding(horizontal = 3.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
@@ -1400,7 +1391,7 @@ fun LeaderboardRankBadge(
         }
         else -> {
             Box(
-                modifier = modifier.width(width),
+                modifier = modifier.widthIn(min = width),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
@@ -1632,21 +1623,9 @@ fun InfoKeyValueRow(
     onClick: (() -> Unit)? = null,
     outerHorizontalPadding: Dp = LocalSumoWindowLayout.current.horizontalPadding,
     keyWidth: Dp = 86.dp,
-    collapsibleMaxLines: Int? = null,
-    expandCountLabel: String? = null,
     position: GroupedRowPosition = GroupedRowPosition.Single
 ) {
     if (value.isNullOrBlank()) return
-    val isCapturing = LocalIsCapturing.current
-    var expanded by remember(value, collapsibleMaxLines) { mutableStateOf(false) }
-    var hasOverflow by remember(value, collapsibleMaxLines) { mutableStateOf(false) }
-    val effectiveExpanded = collapsibleMaxLines == null || expanded || isCapturing
-    val showToggle = collapsibleMaxLines != null && !isCapturing && hasOverflow
-    val rowClick: (() -> Unit)? = when {
-        onClick != null -> onClick
-        showToggle -> { { expanded = !expanded } }
-        else -> null
-    }
     val fontScale = LocalDensity.current.fontScale
     val keyDamp = denseFontDamp(fontScale, targetMaxScale = 1.25f, minFloor = 0.68f)
     val scaledKeyWidth = (keyWidth.value * fontScale.coerceIn(1f, 1.18f)).dp
@@ -1656,7 +1635,7 @@ fun InfoKeyValueRow(
         position = position,
         horizontalOuterPadding = outerHorizontalPadding,
         modifier = Modifier.padding(vertical = outerVertPad),
-        onClick = rowClick
+        onClick = onClick
     ) {
         Row(
             modifier = Modifier
@@ -1676,65 +1655,15 @@ fun InfoKeyValueRow(
                     .width(scaledKeyWidth)
                     .padding(top = 1.dp)
             )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = value,
-                    style = SumoTightTextStyle,
-                    color = if (onClick != null) SumoColors.Link else SumoColors.Heading,
-                    fontSize = 13.sp,
-                    lineHeight = 18.5.sp,
-                    fontWeight = if (onClick != null) FontWeight.SemiBold else FontWeight.Normal,
-                    maxLines = if (effectiveExpanded) Int.MAX_VALUE else collapsibleMaxLines!!,
-                    overflow = if (effectiveExpanded) TextOverflow.Clip else TextOverflow.Ellipsis,
-                    onTextLayout = { res ->
-                        if (collapsibleMaxLines != null) {
-                            val overflows = if (effectiveExpanded) {
-                                res.lineCount > collapsibleMaxLines
-                            } else {
-                                res.hasVisualOverflow
-                            }
-                            hasOverflow = overflows
-                            if (!overflows && expanded && !isCapturing) {
-                                expanded = false
-                            }
-                        }
-                    }
-                )
-                if (showToggle) {
-                    val toggleDamp = denseFontDamp(LocalDensity.current.fontScale, targetMaxScale = 1.20f, minFloor = 0.60f)
-                    Row(
-                        modifier = Modifier
-                            .padding(top = 5.dp)
-                            .clip(SumoShapes.Xs)
-                            .background(SumoColors.IndigoSoft)
-                            .clickable { expanded = !expanded }
-                            .padding(horizontal = 7.dp, vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        val toggleLabel = if (expanded) {
-                            "折りたたむ"
-                        } else if (!expandCountLabel.isNullOrBlank()) {
-                            "すべて表示（$expandCountLabel）"
-                        } else {
-                            "すべて表示"
-                        }
-                        Text(
-                            text = toggleLabel,
-                            style = SumoTightTextStyle,
-                            fontSize = (10.5f * toggleDamp).sp,
-                            lineHeight = (12.5f * toggleDamp).sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = SumoColors.Link,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        DropdownArrowGlyph(expanded = expanded, color = SumoColors.Link, size = 8.dp)
-                    }
-                }
-            }
+            Text(
+                text = value,
+                style = SumoTightTextStyle,
+                color = if (onClick != null) SumoColors.Link else SumoColors.Heading,
+                fontSize = 13.sp,
+                lineHeight = 18.5.sp,
+                fontWeight = if (onClick != null) FontWeight.SemiBold else FontWeight.Normal,
+                modifier = Modifier.weight(1f)
+            )
             if (onClick != null) {
                 Box(
                     modifier = Modifier.height(18.5.dp),
@@ -1901,8 +1830,7 @@ fun GrandSumoBottomBar(
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                         color = if (selected) SumoColors.Indigo else SumoColors.MutedText,
                         maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
+                        softWrap = false
                     )
                 }
             }
@@ -1947,8 +1875,7 @@ fun GrandSumoBottomBar(
                     fontWeight = FontWeight.SemiBold,
                     color = SumoColors.Indigo,
                     maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis
+                    softWrap = false
                 )
             }
         }
@@ -2049,8 +1976,7 @@ fun GrandSumoNavigationRail(
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                         color = if (selected) SumoColors.Indigo else SumoColors.MutedText,
                         maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
+                        softWrap = false
                     )
                 }
             }
@@ -2096,8 +2022,7 @@ fun GrandSumoNavigationRail(
                     fontWeight = FontWeight.SemiBold,
                     color = SumoColors.Indigo,
                     maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis
+                    softWrap = false
                 )
             }
         }
@@ -2493,7 +2418,10 @@ fun formatHeyaName(raw: String?, withSuffix: Boolean = true, compact: Boolean = 
     val s = raw?.trim()?.ifBlank { null } ?: return null
     if (DASH_PLACEHOLDER_REGEX.matches(s)) return null
     if (s.contains("→")) {
-        if (!compact) return s
+        if (!compact) {
+            return if (withSuffix) s
+            else s.split("→").joinToString(" → ") { it.trim().removeSuffix("部屋") }
+        }
         val latest = s.substringAfterLast("→").trim().removeSuffix("部屋").ifBlank { null } ?: return s
         return if (withSuffix) "${latest}部屋" else latest
     }
@@ -2634,8 +2562,6 @@ fun FullscreenLocalImageDialog(
                     fontSize = 15.sp,
                     lineHeight = 18.sp,
                     fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
                 Box(
