@@ -1695,68 +1695,120 @@ val SumoTabularTextStyle = SumoTightTextStyle.copy(
     fontFeatureSettings = "tnum"
 )
 
+private val BadgeNewHighestBg = Color(0xFF6B3F91)
+private val BadgeRetiredBg = Color(0xFF64748B)
+private val DeltaBadgeShape = RoundedCornerShape(4.5.dp)
+
 @Composable
 fun RankDeltaBadge(
     movement: String?,
     isDivisionDebut: Boolean = false,
-    isRePromotion: Boolean = false
+    isNewHighestRank: Boolean = false,
+    isRePromotion: Boolean = false,
+    isRetiredAtBasho: Boolean = false
 ) {
-    // Crisp proportional 17dp badge: dampened text prevents glyph clipping inside fixed 17dp box at 1.5x-2.0x
+    val hasPrimary = isDivisionDebut || isNewHighestRank || isRePromotion ||
+        movement == "up" || movement == "down"
+    if (!hasPrimary && !isRetiredAtBasho) return
+    // Crisp proportional 17dp badges: dampened text prevents glyph clipping inside fixed 17dp box at 1.5x-2.0x
     val badgeDamp = denseFontDamp(LocalDensity.current.fontScale, targetMaxScale = 1.05f, minFloor = 0.50f)
-    when {
-        isDivisionDebut -> Box(
-            modifier = Modifier
-                .size(17.dp)
-                .clip(RoundedCornerShape(4.5.dp))
-                .background(SumoColors.Crimson),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                "新",
-                style = SumoTightTextStyle,
-                color = Color.White,
-                fontSize = (10f * badgeDamp).sp,
-                lineHeight = (10f * badgeDamp).sp,
-                fontWeight = FontWeight.ExtraBold,
-                maxLines = 1,
-                softWrap = false
-            )
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        when {
+            isDivisionDebut -> Box(
+                modifier = Modifier
+                    .size(17.dp)
+                    .clip(DeltaBadgeShape)
+                    .background(SumoColors.Crimson),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    "新",
+                    style = SumoTightTextStyle,
+                    color = Color.White,
+                    fontSize = (10f * badgeDamp).sp,
+                    lineHeight = (10f * badgeDamp).sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+            isNewHighestRank -> Box(
+                modifier = Modifier
+                    .size(17.dp)
+                    .clip(DeltaBadgeShape)
+                    .background(BadgeNewHighestBg),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    "高",
+                    style = SumoTightTextStyle,
+                    color = Color.White,
+                    fontSize = (10f * badgeDamp).sp,
+                    lineHeight = (10f * badgeDamp).sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+            isRePromotion -> Box(
+                modifier = Modifier
+                    .size(17.dp)
+                    .clip(DeltaBadgeShape)
+                    .background(SumoColors.IndigoMid),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    "再",
+                    style = SumoTightTextStyle,
+                    color = Color.White,
+                    fontSize = (10f * badgeDamp).sp,
+                    lineHeight = (10f * badgeDamp).sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+            movement == "up" -> Box(
+                modifier = Modifier
+                    .size(17.dp)
+                    .clip(DeltaBadgeShape)
+                    .background(SumoColors.RankUpSoft),
+                contentAlignment = Alignment.Center
+            ) {
+                ArrowIconGlyph(up = true, color = SumoColors.RankUp, size = 11.5.dp)
+            }
+            movement == "down" -> Box(
+                modifier = Modifier
+                    .size(17.dp)
+                    .clip(DeltaBadgeShape)
+                    .background(SumoColors.CrimsonSoft),
+                contentAlignment = Alignment.Center
+            ) {
+                ArrowIconGlyph(up = false, color = SumoColors.RankDown, size = 11.5.dp)
+            }
         }
-        isRePromotion -> Box(
-            modifier = Modifier
-                .size(17.dp)
-                .clip(RoundedCornerShape(4.5.dp))
-                .background(SumoColors.IndigoMid),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                "再",
-                style = SumoTightTextStyle,
-                color = Color.White,
-                fontSize = (10f * badgeDamp).sp,
-                lineHeight = (10f * badgeDamp).sp,
-                fontWeight = FontWeight.ExtraBold,
-                maxLines = 1,
-                softWrap = false
-            )
-        }
-        movement == "up" -> Box(
-            modifier = Modifier
-                .size(17.dp)
-                .clip(RoundedCornerShape(4.5.dp))
-                .background(SumoColors.RankUpSoft),
-            contentAlignment = Alignment.Center
-        ) {
-            ArrowIconGlyph(up = true, color = SumoColors.RankUp, size = 11.5.dp)
-        }
-        movement == "down" -> Box(
-            modifier = Modifier
-                .size(17.dp)
-                .clip(RoundedCornerShape(4.5.dp))
-                .background(SumoColors.CrimsonSoft),
-            contentAlignment = Alignment.Center
-        ) {
-            ArrowIconGlyph(up = false, color = SumoColors.RankDown, size = 11.5.dp)
+        if (isRetiredAtBasho) {
+            Box(
+                modifier = Modifier
+                    .size(17.dp)
+                    .clip(DeltaBadgeShape)
+                    .background(BadgeRetiredBg),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    "退",
+                    style = SumoTightTextStyle,
+                    color = Color.White,
+                    fontSize = (10f * badgeDamp).sp,
+                    lineHeight = (10f * badgeDamp).sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
         }
     }
 }
@@ -2063,13 +2115,17 @@ fun formatBashoIdEraJp(bashoId: String): String {
 }
 
 private val RECORD_EMBEDDED_AWARD_REGEX = Regex("\\s*[優同準技殊敢]+\\s*")
+private val RECORD_RETIRED_PREFIX_REGEX = Regex("\\s*(?:【引退】|\\[引退])\\s*")
 
 /**
- * Strips matching outer parentheses (e.g. "(2勝1敗)" -> "2勝1敗") and removes legacy embedded
- * award marks (e.g. "14勝1敗 優技殊敢" -> "14勝1敗") that appear in pre-2013 banzuke rows.
+ * Strips matching outer parentheses (e.g. "(2勝1敗)" -> "2勝1敗"), removes redundant
+ * retirement prefix tags (e.g. "【引退】 3勝4敗" -> "3勝4敗", already indicated by gray card bg),
+ * and removes legacy embedded award marks (e.g. "14勝1敗 優技殊敢" -> "14勝1敗").
  */
 fun cleanRecordRaw(raw: String?): String? {
     var s = raw?.trim()?.ifBlank { null } ?: return null
+    s = s.replace(RECORD_RETIRED_PREFIX_REGEX, " ").trim()
+    if (s.isEmpty()) return null
     while (s.length >= 2) {
         val open = s.first()
         val close = s.last()
@@ -2638,19 +2694,19 @@ data class AwardChipColors(
  *  - 三賞・金星: 4 fully distinct hues — 殊勲 (Crimson), 敢闘 (Ruri Blue), 技能 (Shobu Purple), 金星 (Kinpaku Gold)
  */
 object AwardPalette {
-    val YUSHO_MAKUUCHI = AwardChipColors(bg = Color(0xFFFDF3D7), fg = Color(0xFF7A4B08), border = Color(0xFFDFBA62))
-    val YUSHO_JURYO = AwardChipColors(bg = Color(0xFFE6F4EC), fg = Color(0xFF1B5E42), border = Color(0xFF96C9B0))
-    val YUSHO_MAKUSHITA = AwardChipColors(bg = Color(0xFFFAF0E1), fg = Color(0xFF7A4B16), border = Color(0xFFD9B480))
-    val YUSHO_SANDANME = AwardChipColors(bg = Color(0xFFE6F3F7), fg = Color(0xFF1C5569), border = Color(0xFF93C2D1))
-    val YUSHO_JONIDAN = AwardChipColors(bg = Color(0xFFF0ECF8), fg = Color(0xFF4E3E78), border = Color(0xFFBEB2D9))
-    val YUSHO_JONOKUCHI = AwardChipColors(bg = Color(0xFFEEF6E5), fg = Color(0xFF3F6224), border = Color(0xFFACC98C))
+    val YUSHO_MAKUUCHI = AwardChipColors(bg = Color(0xFFFFF4CC), fg = Color(0xFF8A5800), border = Color(0xFFE0B43C))
+    val YUSHO_JURYO = AwardChipColors(bg = Color(0xFFF6E7DC), fg = Color(0xFF7E3A18), border = Color(0xFFD2936B))
+    val YUSHO_MAKUSHITA = AwardChipColors(bg = Color(0xFFE6F3F8), fg = Color(0xFF1C5368), border = Color(0xFF8EC0D2))
+    val YUSHO_SANDANME = AwardChipColors(bg = Color(0xFFF0ECF8), fg = Color(0xFF4D3E76), border = Color(0xFFBCB0D8))
+    val YUSHO_JONIDAN = AwardChipColors(bg = Color(0xFFEEF6E4), fg = Color(0xFF3E6123), border = Color(0xFFA9C888))
+    val YUSHO_JONOKUCHI = AwardChipColors(bg = Color(0xFFF4EFE8), fg = Color(0xFF5D4F3F), border = Color(0xFFC5B8A8))
 
     val JUN_MAKUUCHI = AwardChipColors(bg = Color(0xFFEFF3F8), fg = Color(0xFF364B6B), border = Color(0xFFA8B8CE))
-    val JUN_JURYO = AwardChipColors(bg = Color(0xFFFFFFFF), fg = Color(0xFF1B5E42), border = Color(0xFF8CC2A8))
-    val JUN_MAKUSHITA = AwardChipColors(bg = Color(0xFFFFFFFF), fg = Color(0xFF7A4B16), border = Color(0xFFD4AA72))
-    val JUN_SANDANME = AwardChipColors(bg = Color(0xFFFFFFFF), fg = Color(0xFF1C5569), border = Color(0xFF86BAC9))
-    val JUN_JONIDAN = AwardChipColors(bg = Color(0xFFFFFFFF), fg = Color(0xFF4E3E78), border = Color(0xFFB2A4CF))
-    val JUN_JONOKUCHI = AwardChipColors(bg = Color(0xFFFFFFFF), fg = Color(0xFF3F6224), border = Color(0xFFA2C280))
+    val JUN_JURYO = AwardChipColors(bg = Color(0xFFFFFFFF), fg = Color(0xFF7E3A18), border = Color(0xFFCC8C64))
+    val JUN_MAKUSHITA = AwardChipColors(bg = Color(0xFFFFFFFF), fg = Color(0xFF1C5368), border = Color(0xFF82B7CA))
+    val JUN_SANDANME = AwardChipColors(bg = Color(0xFFFFFFFF), fg = Color(0xFF4D3E76), border = Color(0xFFB0A2CE))
+    val JUN_JONIDAN = AwardChipColors(bg = Color(0xFFFFFFFF), fg = Color(0xFF3E6123), border = Color(0xFF9EC07C))
+    val JUN_JONOKUCHI = AwardChipColors(bg = Color(0xFFFFFFFF), fg = Color(0xFF5D4F3F), border = Color(0xFFBBAEA0))
 
     val SHUKUN = AwardChipColors(bg = Color(0xFFFCECEC), fg = Color(0xFFB82E2E), border = Color(0xFFF0BDBD))
     val KANTO = AwardChipColors(bg = Color(0xFFE9F0FC), fg = Color(0xFF1E408A), border = Color(0xFFB6CBF2))

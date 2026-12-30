@@ -52,6 +52,7 @@ import com.grandsumo.app.ui.components.GroupedRowPosition
 import com.grandsumo.app.ui.components.GroupedRowSurface
 import com.grandsumo.app.ui.components.InfoKeyValueRow
 import com.grandsumo.app.ui.components.LocalSumoNavigator
+import com.grandsumo.app.ui.components.AwardPalette
 import com.grandsumo.app.ui.components.ScrollToTopFab
 import com.grandsumo.app.ui.components.SectionBanner
 import com.grandsumo.app.ui.components.SegmentedTabGrid
@@ -983,10 +984,19 @@ private data class DivisionPillColors(
     val accent: Color
 )
 
-private fun styleForDivisionPill(division: String): DivisionPillColors = when {
-    division.contains("幕内") -> DivisionPillColors(SumoColors.GoldSoft, SumoColors.AwardGold, SumoColors.Gold)
-    division.contains("十両") -> DivisionPillColors(SumoColors.IndigoSoft, SumoColors.IndigoMid, SumoColors.IndigoMid)
-    division.contains("幕下") -> DivisionPillColors(SumoColors.JadeSoft, SumoColors.JadeText, SumoColors.RefreshGreen)
-    division.contains("三段") -> DivisionPillColors(SumoColors.SilverSoft, SumoColors.Silver, SumoColors.Silver)
-    else -> DivisionPillColors(SumoColors.ChipBg, SumoColors.TextSecondary, SumoColors.BorderStrong)
+private fun styleForDivisionPill(division: String): DivisionPillColors {
+    val divCode = when {
+        division.contains("幕内") -> 1
+        division.contains("十両") -> 2
+        division.contains("幕下") -> 3
+        division.contains("三段") -> 4
+        division.contains("序二") -> 5
+        division.contains("序ノ") || division.contains("序の") || division.contains("序口") -> 6
+        else -> 0
+    }
+    if (divCode in 1..6) {
+        val p = AwardPalette.divisionYusho(divCode)
+        return DivisionPillColors(p.bg, p.fg, p.border ?: p.fg)
+    }
+    return DivisionPillColors(SumoColors.ChipBg, SumoColors.TextSecondary, SumoColors.BorderStrong)
 }

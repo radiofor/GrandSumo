@@ -88,8 +88,6 @@ object SumoColors {
     val MutedText = Color(0xFF64748B)
 
     // Legacy / domain aliases
-    val Debut = Color(0xFFDFF4E7)
-    val Retired = Color(0xFFE3E6EC)
     val RankUp = Color(0xFF1E7E57)
     val RankUpSoft = SuccessSoft
     val RankDown = Color(0xFFC93838)

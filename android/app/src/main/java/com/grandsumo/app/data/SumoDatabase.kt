@@ -2336,6 +2336,7 @@ class SumoDatabase(private val context: Context) {
                 while (c.moveToNext()) {
                     val pref = if (c.isNull(11)) null else c.getString(11)
                     val shusshin = (if (c.isNull(12)) null else c.getString(12)) ?: pref
+                    val recRaw = if (c.isNull(16)) null else c.getString(16)
                     out.add(
                         BanzukeRow(
                             bashoId = if (c.isNull(0)) "" else c.getString(0) ?: "",
@@ -2354,14 +2355,14 @@ class SumoDatabase(private val context: Context) {
                             heyaNameAtBasho = if (c.isNull(13)) null else c.getString(13),
                             heightCm = if (c.isNull(14)) null else c.getDouble(14),
                             weightKg = if (c.isNull(15)) null else c.getDouble(15),
-                            recordRaw = if (c.isNull(16)) null else c.getString(16),
+                            recordRaw = recRaw,
                             wins = if (c.isNull(17)) null else c.getInt(17),
                             losses = if (c.isNull(18)) null else c.getInt(18),
                             absences = if (c.isNull(19)) null else c.getInt(19),
                             hoshiStr = if (c.isNull(20)) null else c.getString(20),
                             isNewHighestRank = !c.isNull(21) && c.getInt(21) == 1,
                             isDivisionDebut = !c.isNull(22) && c.getInt(22) == 1,
-                            isRetiredAtBasho = !c.isNull(23) && c.getInt(23) == 1,
+                            isRetiredAtBasho = (!c.isNull(23) && c.getInt(23) == 1) || (recRaw?.contains("引退") == true),
                             awardMarks = if (c.isNull(24)) null else c.getString(24),
                             prevRankJp = if (c.isNull(25)) null else cleanSanyakuRankJp(c.getString(25)),
                             prevRecordRaw = if (c.isNull(26)) null else c.getString(26),
@@ -3688,6 +3689,7 @@ class SumoDatabase(private val context: Context) {
             ).use { c ->
                 while (c.moveToNext()) {
                     val pref = if (c.isNull(11)) null else c.getString(11)
+                    val recRaw = if (c.isNull(15)) null else c.getString(15)
                     out.add(
                         BanzukeRow(
                             bashoId = if (c.isNull(0)) "" else c.getString(0) ?: "",
@@ -3706,14 +3708,14 @@ class SumoDatabase(private val context: Context) {
                             heyaNameAtBasho = if (c.isNull(12)) null else c.getString(12),
                             heightCm = if (c.isNull(13)) null else c.getDouble(13),
                             weightKg = if (c.isNull(14)) null else c.getDouble(14),
-                            recordRaw = if (c.isNull(15)) null else c.getString(15),
+                            recordRaw = recRaw,
                             wins = if (c.isNull(16)) null else c.getInt(16),
                             losses = if (c.isNull(17)) null else c.getInt(17),
                             absences = if (c.isNull(18)) null else c.getInt(18),
                             hoshiStr = if (c.isNull(19)) null else c.getString(19),
                             isNewHighestRank = !c.isNull(20) && c.getInt(20) == 1,
                             isDivisionDebut = !c.isNull(21) && c.getInt(21) == 1,
-                            isRetiredAtBasho = !c.isNull(22) && c.getInt(22) == 1,
+                            isRetiredAtBasho = (!c.isNull(22) && c.getInt(22) == 1) || (recRaw?.contains("引退") == true),
                             awardMarks = if (c.isNull(23)) null else c.getString(23),
                             prevRankJp = if (c.isNull(24)) null else cleanSanyakuRankJp(c.getString(24)),
                             prevRecordRaw = if (c.isNull(25)) null else c.getString(25),

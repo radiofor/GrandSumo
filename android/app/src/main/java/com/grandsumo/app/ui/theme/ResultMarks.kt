@@ -1,6 +1,7 @@
 package com.grandsumo.app.ui.theme
 
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -165,7 +166,9 @@ fun HoshiStrip(
     hoshiStr: String?,
     glyphSize: Dp = 9.dp,
     gap: Dp = 2.dp,
-    color: Color = SumoColors.Indigo
+    color: Color = SumoColors.Indigo,
+    fillWidth: Boolean = false,
+    minSlots: Int = 0
 ) {
     val marks = remember(hoshiStr) {
         if (hoshiStr.isNullOrBlank()) ""
@@ -177,15 +180,22 @@ fun HoshiStrip(
     val cellSize = glyphSize * 1.15f
     val totalWidth = cellSize * marks.length + gap * (marks.length - 1).coerceAtLeast(0)
     Spacer(
-        modifier = Modifier
-            .width(totalWidth)
+        modifier = (if (fillWidth) Modifier.fillMaxWidth() else Modifier.width(totalWidth))
             .height(cellSize)
             .drawWithCache {
-                val cellPx = cellSize.toPx()
-                val glyphPx = glyphSize.toPx()
-                val gapPx = gap.toPx()
+                val desiredCellPx = cellSize.toPx()
+                val desiredGlyphPx = glyphSize.toPx()
+                val slotCount = if (fillWidth) maxOf(marks.length, minSlots).coerceAtLeast(1) else marks.length
+                val (cellPx, glyphPx, step) = if (fillWidth && slotCount > 1) {
+                    val maxCell = (size.width / slotCount).coerceAtLeast(1f)
+                    val actualCell = minOf(desiredCellPx, maxCell)
+                    val actualGlyph = desiredGlyphPx * (actualCell / desiredCellPx).coerceIn(0.4f, 1f)
+                    val actualStep = ((size.width - actualCell) / (slotCount - 1)).coerceAtLeast(actualCell)
+                    Triple(actualCell, actualGlyph, actualStep)
+                } else {
+                    Triple(desiredCellPx, desiredGlyphPx, desiredCellPx + gap.toPx())
+                }
                 val cy = size.height / 2f
-                val step = cellPx + gapPx
                 val halfCell = cellPx / 2f
                 val geom = buildGlyphGeom(
                     dim = glyphPx,

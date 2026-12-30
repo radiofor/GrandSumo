@@ -395,7 +395,9 @@ fun RikishiBashoScreen(
                                 RankDeltaBadge(
                                     movement = pageBanzuke?.rankMovement,
                                     isDivisionDebut = pageBanzuke?.isDivisionDebut == true,
-                                    isRePromotion = pageBanzuke?.isRePromotion == true
+                                    isNewHighestRank = pageBanzuke?.isNewHighestRank == true,
+                                    isRePromotion = pageBanzuke?.isRePromotion == true,
+                                    isRetiredAtBasho = pageBanzuke?.isRetiredAtBasho == true
                                 )
                             }
                             val headerName = remember(pageBanzuke?.shikona, displayName) {

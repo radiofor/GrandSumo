@@ -536,34 +536,12 @@ fun BanzukeScreen(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Box(
-                            Modifier.size(12.dp).clip(RoundedCornerShape(3.dp))
-                                .background(SumoColors.CardBg).border(1.2.dp, SumoColors.Crimson, RoundedCornerShape(3.dp))
-                        )
-                        Text("新しい最高位（赤枠）", style = SumoTightTextStyle, fontSize = 11.sp, lineHeight = 13.sp, color = SumoColors.MutedText)
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Box(
-                            Modifier.size(12.dp).clip(RoundedCornerShape(3.dp))
-                                .background(SumoColors.Debut).border(SumoBorders.Hairline, SumoColors.TableBorder, RoundedCornerShape(3.dp))
-                        )
-                        Text("新昇段（背景）", style = SumoTightTextStyle, fontSize = 11.sp, lineHeight = 13.sp, color = SumoColors.MutedText)
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Box(
-                            Modifier.size(12.dp).clip(RoundedCornerShape(3.dp))
-                                .background(SumoColors.Retired).border(SumoBorders.Hairline, SumoColors.TableBorder, RoundedCornerShape(3.dp))
-                        )
-                        Text("引退（背景）", style = SumoTightTextStyle, fontSize = 11.sp, lineHeight = 13.sp, color = SumoColors.MutedText)
-                    }
-                }
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         RankDeltaBadge(movement = null, isDivisionDebut = true)
                         Text("新昇段", style = SumoTightTextStyle, fontSize = 11.sp, lineHeight = 13.sp, color = SumoColors.MutedText)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        RankDeltaBadge(movement = null, isNewHighestRank = true)
+                        Text("新最高位", style = SumoTightTextStyle, fontSize = 11.sp, lineHeight = 13.sp, color = SumoColors.MutedText)
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         RankDeltaBadge(movement = null, isRePromotion = true)
@@ -576,6 +554,10 @@ fun BanzukeScreen(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         RankDeltaBadge(movement = "down")
                         Text("降下", style = SumoTightTextStyle, fontSize = 11.sp, lineHeight = 13.sp, color = SumoColors.MutedText)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        RankDeltaBadge(movement = null, isRetiredAtBasho = true)
+                        Text("引退", style = SumoTightTextStyle, fontSize = 11.sp, lineHeight = 13.sp, color = SumoColors.MutedText)
                     }
                 }
                 FlowRow(
@@ -794,14 +776,24 @@ fun BanzukeScreen(
                                 placeholderText = cleanRowName
                             )
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(
-                                    text = cleanRowName,
-                                    style = SumoTightTextStyle,
-                                    fontSize = 15.sp,
-                                    lineHeight = 18.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = SumoColors.Heading
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = cleanRowName,
+                                        style = SumoTightTextStyle,
+                                        fontSize = 15.sp,
+                                        lineHeight = 18.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = SumoColors.Heading,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    RankDeltaBadge(
+                                        movement = null,
+                                        isRetiredAtBasho = r.isRetiredAtBasho
+                                    )
+                                }
                                 ClickableMetaLine(
                                     heyaName = r.heyaNameAtBasho,
                                     shusshin = formatBirthplace(r.shusshin) ?: formatBirthplace(r.prefName),
@@ -1666,12 +1658,6 @@ private fun ModernBanzukeSideSlot(
     val denseScaleFactor = denseFontDamp(fontScale, targetMaxScale = 1.15f, minFloor = 0.56f)
     val portraitW = if (isNarrowPhone) 44.dp else 52.dp
     val portraitH = if (isNarrowPhone) 55.dp else 65.dp
-    val bg = when {
-        r.isRetiredAtBasho -> SumoColors.Retired.copy(alpha = 0.72f)
-        r.isDivisionDebut -> SumoColors.Debut.copy(alpha = 0.72f)
-        else -> Color.Transparent
-    }
-    val borderCol = if (r.isNewHighestRank) SumoColors.Crimson.copy(alpha = 0.75f) else Color.Transparent
     val nav = LocalSumoNavigator.current
     val heyaLabel = remember(r.heyaNameAtBasho) { formatHeyaName(r.heyaNameAtBasho, withSuffix = false) }
     val birthplaceLabel = remember(r.shusshin, r.prefName) {
@@ -1683,8 +1669,6 @@ private fun ModernBanzukeSideSlot(
     Row(
         modifier = modifier
             .clip(BZ_SHAPE_9)
-            .background(bg)
-            .let { if (r.isNewHighestRank) it.border(SumoBorders.Emphasis, borderCol, BZ_SHAPE_9) else it }
             .heightIn(min = mainRowMinHeight + 6.dp)
             .padding(horizontal = 3.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1749,7 +1733,9 @@ private fun ModernBanzukeSideSlot(
                     RankDeltaBadge(
                         movement = r.rankMovement,
                         isDivisionDebut = r.isDivisionDebut,
-                        isRePromotion = r.isRePromotion
+                        isNewHighestRank = r.isNewHighestRank,
+                        isRePromotion = r.isRePromotion,
+                        isRetiredAtBasho = r.isRetiredAtBasho
                     )
                 }
 

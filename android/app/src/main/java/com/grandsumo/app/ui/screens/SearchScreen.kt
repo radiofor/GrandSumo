@@ -498,7 +498,7 @@ fun SearchScreen(
                     val lbl = sortOptions.firstOrNull { it.first == sortMode }?.second ?: sortMode
                     add(Triple("並び: $lbl", true) { sortMode = "default" })
                 }
-                selectedHeya?.let { add(Triple("部屋: ${formatHeyaName(it, withSuffix = true) ?: it}", false) { selectedHeya = null }) }
+                selectedHeya?.let { add(Triple("部屋: ${formatHeyaName(it, withSuffix = false) ?: it}", false) { selectedHeya = null }) }
                 selectedBirthplace?.let { add(Triple("出身: $it", false) { selectedBirthplace = null }) }
                 selectedRankTier?.let { add(Triple("最高位: $it", false) { selectedRankTier = null }) }
                 selectedUni?.let { add(Triple("大学: $it", false) { selectedUni = null }) }

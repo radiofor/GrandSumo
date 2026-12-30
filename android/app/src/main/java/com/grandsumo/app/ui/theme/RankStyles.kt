@@ -106,37 +106,37 @@ fun styleForRankTier(tier: SumoRankTier): RankTierStyle =
     RANK_TIER_STYLE_CACHE[tier] ?: buildStyleForRankTier(tier)
 
 private fun buildStyleForRankTier(tier: SumoRankTier): RankTierStyle = when (tier) {
-    // 横綱: Imperial Kinpaku Gold & Deep Lacquer Ebony (most prestigious)
+    // 横綱: Imperial Kinpaku Gold & Deep Lacquer Ebony (most radiant & prestigious)
     SumoRankTier.YOKOZUNA -> RankTierStyle(
         tier = tier,
-        cardBgTop = Color(0xFFFFFDF5),
-        cardBgBottom = Color(0xFFFFF5D8),
-        cardBorderColor = Color(0xFFC5962E),
-        cardBorderWidth = 1.8.dp,
+        cardBgTop = Color(0xFFFFF8DC),
+        cardBgBottom = Color(0xFFFDE59D),
+        cardBorderColor = Color(0xFFBD8B1E),
+        cardBorderWidth = 1.9.dp,
         spineBgTop = Color(0xFF1F170D),
         spineBgBottom = Color(0xFF3E2C12),
         spineBorderColor = Color(0xFFE0B857),
         spineTextColor = Color(0xFFFFE18A),
         spineAccentColor = Color(0xFFE0B857),
-        portraitBorderColor = Color(0xFFC89B3C),
+        portraitBorderColor = Color(0xFFBD8B1E),
         portraitBorderWidth = 1.8.dp,
-        ornamentColor = Color(0xFFC89B3C),
-        ornamentSecondaryColor = Color(0xFFE6C675),
+        ornamentColor = Color(0xFFC5942B),
+        ornamentSecondaryColor = Color(0xFFE5C46F),
         rankLabelColor = Color(0xFF9C7214)
     )
     // 大関: Imperial Edo Purple & Antique Gold
     SumoRankTier.OZEKI -> RankTierStyle(
         tier = tier,
-        cardBgTop = Color(0xFFFCFAFF),
-        cardBgBottom = Color(0xFFF4ECFC),
-        cardBorderColor = Color(0xFF6B3F91),
-        cardBorderWidth = 1.4.dp,
+        cardBgTop = Color(0xFFF7EEFD),
+        cardBgBottom = Color(0xFFE7D0FA),
+        cardBorderColor = Color(0xFF6B3896),
+        cardBorderWidth = 1.55.dp,
         spineBgTop = Color(0xFF3A1D56),
         spineBgBottom = Color(0xFF5A3180),
         spineBorderColor = Color(0xFFD5B263),
         spineTextColor = Color(0xFFF6DC96),
         spineAccentColor = Color(0xFFD5B263),
-        portraitBorderColor = Color(0xFF6B3F91),
+        portraitBorderColor = Color(0xFF6B3896),
         portraitBorderWidth = 1.4.dp,
         ornamentColor = Color(0xFF7B4DA3),
         ornamentSecondaryColor = Color(0xFFD4AF5A),
@@ -145,164 +145,164 @@ private fun buildStyleForRankTier(tier: SumoRankTier): RankTierStyle = when (tie
     // 関脇: Deep Vermilion / Akane Crimson
     SumoRankTier.SEKIWAKE -> RankTierStyle(
         tier = tier,
-        cardBgTop = Color(0xFFFFFAFA),
-        cardBgBottom = Color(0xFFFDF0F1),
-        cardBorderColor = Color(0xFFA8323B),
-        cardBorderWidth = 1.25.dp,
+        cardBgTop = Color(0xFFFFF0F0),
+        cardBgBottom = Color(0xFFFBD7D9),
+        cardBorderColor = Color(0xFFB02E38),
+        cardBorderWidth = 1.35.dp,
         spineBgTop = Color(0xFF7C1D26),
         spineBgBottom = Color(0xFFA62C37),
         spineBorderColor = Color(0xFFE2B47C),
         spineTextColor = Color(0xFFFFEBD2),
         spineAccentColor = Color(0xFFE2B47C),
-        portraitBorderColor = Color(0xFFA8323B),
+        portraitBorderColor = Color(0xFFB02E38),
         portraitBorderWidth = 1.2.dp,
         ornamentColor = Color(0xFFB53B45),
         ornamentSecondaryColor = Color(0xFFDCA66B),
         rankLabelColor = Color(0xFF9E2530)
     )
-    // 小結: Deep Kachi-iro / Gunjo Ultramarine
+    // 小結: Deep Ruri-kon / Gunjo Ultramarine
     SumoRankTier.KOMUSUBI -> RankTierStyle(
         tier = tier,
-        cardBgTop = Color(0xFFF8FBFF),
-        cardBgBottom = Color(0xFFEDF4FD),
-        cardBorderColor = Color(0xFF285091),
-        cardBorderWidth = 1.2.dp,
+        cardBgTop = Color(0xFFEBF3FF),
+        cardBgBottom = Color(0xFFD2E4FC),
+        cardBorderColor = Color(0xFF24539E),
+        cardBorderWidth = 1.25.dp,
         spineBgTop = Color(0xFF173361),
         spineBgBottom = Color(0xFF275091),
         spineBorderColor = Color(0xFF8BB2E8),
         spineTextColor = Color(0xFFEBF3FF),
         spineAccentColor = Color(0xFF93B8EA),
-        portraitBorderColor = Color(0xFF285091),
+        portraitBorderColor = Color(0xFF24539E),
         portraitBorderWidth = 1.1.dp,
         ornamentColor = Color(0xFF2F5CA3),
         ornamentSecondaryColor = Color(0xFF8CB0E3),
         rankLabelColor = Color(0xFF1F4788)
     )
-    // 前頭: Crisp Makuuchi Slate-Indigo on pure white
+    // 前頭: Noble Hisui Jade Emerald (distinct jewel tone from blue Komusubi, unmistakable Makuuchi prestige)
     SumoRankTier.MAEGASHIRA -> RankTierStyle(
         tier = tier,
-        cardBgTop = Color(0xFFFFFFFF),
-        cardBgBottom = Color(0xFFFAFBFD),
-        cardBorderColor = Color(0xFFBCC9DF),
-        cardBorderWidth = 0.95.dp,
-        spineBgTop = Color(0xFF334B72),
-        spineBgBottom = Color(0xFF476391),
-        spineBorderColor = Color(0xFF6B85B0),
-        spineTextColor = Color(0xFFFFFFFF),
-        spineAccentColor = Color(0xFFA6BCE0),
-        portraitBorderColor = Color(0xFFB5C4DC),
-        portraitBorderWidth = 0.8.dp,
-        ornamentColor = Color(0xFF7D95BA),
-        ornamentSecondaryColor = Color(0xFFB8C8E0),
-        rankLabelColor = Color(0xFF35507A)
+        cardBgTop = Color(0xFFECF9F3),
+        cardBgBottom = Color(0xFFD4EFE1),
+        cardBorderColor = Color(0xFF2E7A5D),
+        cardBorderWidth = 1.1.dp,
+        spineBgTop = Color(0xFF1C523E),
+        spineBgBottom = Color(0xFF2C7359),
+        spineBorderColor = Color(0xFF7BC0A3),
+        spineTextColor = Color(0xFFECF9F2),
+        spineAccentColor = Color(0xFF9FD4BC),
+        portraitBorderColor = Color(0xFF499276),
+        portraitBorderWidth = 0.95.dp,
+        ornamentColor = Color(0xFF3E876A),
+        ornamentSecondaryColor = Color(0xFF8EC5AD),
+        rankLabelColor = Color(0xFF1E5C44)
     )
-    // 十両: Tokiwa Evergreen (Sekitori prestige distinct from Makuuchi)
+    // 十両: Antique Bronze / Kohaku Amber (Sekitori dark spine, warm prestige distinct from Makuuchi)
     SumoRankTier.JURYO -> RankTierStyle(
         tier = tier,
-        cardBgTop = Color(0xFFFAFDFA),
-        cardBgBottom = Color(0xFFF1F8F3),
-        cardBorderColor = Color(0xFF4B846B),
-        cardBorderWidth = 1.05.dp,
-        spineBgTop = Color(0xFF235A43),
-        spineBgBottom = Color(0xFF34765A),
-        spineBorderColor = Color(0xFF7CB69B),
-        spineTextColor = Color(0xFFECF9F2),
-        spineAccentColor = Color(0xFFB8DEC9),
-        portraitBorderColor = Color(0xFF538E73),
-        portraitBorderWidth = 0.95.dp,
-        ornamentColor = Color(0xFF4C876D),
-        ornamentSecondaryColor = Color(0xFF9AC5B0),
-        rankLabelColor = Color(0xFF256147)
+        cardBgTop = Color(0xFFFDF6EA),
+        cardBgBottom = Color(0xFFF6E6CA),
+        cardBorderColor = Color(0xFFA8793A),
+        cardBorderWidth = 1.0.dp,
+        spineBgTop = Color(0xFF684217),
+        spineBgBottom = Color(0xFF8A5B24),
+        spineBorderColor = Color(0xFFD9B47E),
+        spineTextColor = Color(0xFFFFF2DA),
+        spineAccentColor = Color(0xFFE3C28E),
+        portraitBorderColor = Color(0xFFB88B4E),
+        portraitBorderWidth = 0.9.dp,
+        ornamentColor = Color(0xFFA6783C),
+        ornamentSecondaryColor = Color(0xFFD8B884),
+        rankLabelColor = Color(0xFF784E1A)
     )
-    // 幕下: Warm Kohaku Amber / Ochre
+    // 幕下: Soft Asagi Sky-Teal (non-Sekitori light spine, progressively calmer)
     SumoRankTier.MAKUSHITA -> RankTierStyle(
         tier = tier,
-        cardBgTop = Color(0xFFFFFEFB),
-        cardBgBottom = Color(0xFFFBF6EC),
-        cardBorderColor = Color(0xFFC6995C),
+        cardBgTop = Color(0xFFF3F9FC),
+        cardBgBottom = Color(0xFFE6F2F7),
+        cardBorderColor = Color(0xFF6E9EB2),
         cardBorderWidth = 0.9.dp,
-        spineBgTop = Color(0xFFF7EAD4),
-        spineBgBottom = Color(0xFFEFDAB8),
-        spineBorderColor = Color(0xFFC89B5E),
-        spineTextColor = Color(0xFF6A4415),
-        spineAccentColor = Color(0xFFC89B5E),
-        portraitBorderColor = Color(0xFFD0A971),
+        spineBgTop = Color(0xFFE4F1F6),
+        spineBgBottom = Color(0xFFD2E7F0),
+        spineBorderColor = Color(0xFF79ACC0),
+        spineTextColor = Color(0xFF1D5266),
+        spineAccentColor = Color(0xFF79ACC0),
+        portraitBorderColor = Color(0xFF82B2C4),
         portraitBorderWidth = 0.8.dp,
-        ornamentColor = Color(0xFFC49454),
-        ornamentSecondaryColor = Color(0xFFE3C493),
-        rankLabelColor = Color(0xFF7C511B)
+        ornamentColor = Color(0xFF6A9CB0),
+        ornamentSecondaryColor = Color(0xFFA7CDD9),
+        rankLabelColor = Color(0xFF215A6E)
     )
-    // 三段目: Asagi Cool Teal
+    // 三段目: Soft Fuji-nezu Wisteria
     SumoRankTier.SANDANME -> RankTierStyle(
         tier = tier,
-        cardBgTop = Color(0xFFFAFDFF),
-        cardBgBottom = Color(0xFFF1F8FA),
-        cardBorderColor = Color(0xFF6BA0B3),
+        cardBgTop = Color(0xFFF7F5FC),
+        cardBgBottom = Color(0xFFECE8F6),
+        cardBorderColor = Color(0xFF968AB4),
         cardBorderWidth = 0.85.dp,
-        spineBgTop = Color(0xFFE5F2F6),
-        spineBgBottom = Color(0xFFD4E9F0),
-        spineBorderColor = Color(0xFF7BB0C3),
-        spineTextColor = Color(0xFF1E5366),
-        spineAccentColor = Color(0xFF7BB0C3),
-        portraitBorderColor = Color(0xFF83B4C5),
+        spineBgTop = Color(0xFFEFEBF7),
+        spineBgBottom = Color(0xFFE3DCF0),
+        spineBorderColor = Color(0xFFA195C0),
+        spineTextColor = Color(0xFF493D6B),
+        spineAccentColor = Color(0xFFA195C0),
+        portraitBorderColor = Color(0xFFA89CC4),
         portraitBorderWidth = 0.75.dp,
-        ornamentColor = Color(0xFF689FB2),
-        ornamentSecondaryColor = Color(0xFFA7CDD9),
-        rankLabelColor = Color(0xFF225C70)
+        ornamentColor = Color(0xFF9286B0),
+        ornamentSecondaryColor = Color(0xFFC4BBD9),
+        rankLabelColor = Color(0xFF524476)
     )
-    // 序二段: Soft Fuji-nezu Wisteria
+    // 序二段: Soft Wakakusa Young-Leaf Green
     SumoRankTier.JONIDAN -> RankTierStyle(
         tier = tier,
-        cardBgTop = Color(0xFFFCFBFD),
-        cardBgBottom = Color(0xFFF5F3FA),
-        cardBorderColor = Color(0xFF978BB5),
-        cardBorderWidth = 0.85.dp,
-        spineBgTop = Color(0xFFF0EDF7),
-        spineBgBottom = Color(0xFFE4DEF0),
-        spineBorderColor = Color(0xFFA498C2),
-        spineTextColor = Color(0xFF493D6B),
-        spineAccentColor = Color(0xFFA498C2),
-        portraitBorderColor = Color(0xFFA99EC5),
-        portraitBorderWidth = 0.7.dp,
-        ornamentColor = Color(0xFF9488B2),
-        ornamentSecondaryColor = Color(0xFFC4BBD9),
-        rankLabelColor = Color(0xFF534578)
-    )
-    // 序ノ口: Fresh Wakakusa Young Leaf Green
-    SumoRankTier.JONOKUCHI -> RankTierStyle(
-        tier = tier,
-        cardBgTop = Color(0xFFFCFDF9),
-        cardBgBottom = Color(0xFFF3F8EC),
-        cardBorderColor = Color(0xFF87AC66),
-        cardBorderWidth = 0.85.dp,
-        spineBgTop = Color(0xFFECF4E2),
-        spineBgBottom = Color(0xFFDFECCF),
-        spineBorderColor = Color(0xFF93B872),
+        cardBgTop = Color(0xFFF7FBF3),
+        cardBgBottom = Color(0xFFECF4E3),
+        cardBorderColor = Color(0xFF89A96B),
+        cardBorderWidth = 0.8.dp,
+        spineBgTop = Color(0xFFEBF3E1),
+        spineBgBottom = Color(0xFFDDEBCB),
+        spineBorderColor = Color(0xFF91B470),
         spineTextColor = Color(0xFF395820),
-        spineAccentColor = Color(0xFF93B872),
-        portraitBorderColor = Color(0xFF99BC7A),
+        spineAccentColor = Color(0xFF91B470),
+        portraitBorderColor = Color(0xFF97B977),
         portraitBorderWidth = 0.7.dp,
-        ornamentColor = Color(0xFF81A85F),
+        ornamentColor = Color(0xFF80A65E),
         ornamentSecondaryColor = Color(0xFFB5CFA0),
         rankLabelColor = Color(0xFF406324)
     )
-    // 前相撲: Serene Shiracha Warm Linen
+    // 序ノ口: Calm Shiracha Warm Linen (lightest ranked tier)
+    SumoRankTier.JONOKUCHI -> RankTierStyle(
+        tier = tier,
+        cardBgTop = Color(0xFFFBF9F6),
+        cardBgBottom = Color(0xFFF3EFE8),
+        cardBorderColor = Color(0xFFB9AC9C),
+        cardBorderWidth = 0.8.dp,
+        spineBgTop = Color(0xFFF2EEE7),
+        spineBgBottom = Color(0xFFE8E1D6),
+        spineBorderColor = Color(0xFFC2B5A5),
+        spineTextColor = Color(0xFF5C4F3F),
+        spineAccentColor = Color(0xFFC2B5A5),
+        portraitBorderColor = Color(0xFFC4B8A8),
+        portraitBorderWidth = 0.7.dp,
+        ornamentColor = Color(0xFFB2A493),
+        ornamentSecondaryColor = Color(0xFFD5CCC0),
+        rankLabelColor = Color(0xFF635646)
+    )
+    // 前相撲: Serene Soft Off-White Linen
     SumoRankTier.MAEZUMO -> RankTierStyle(
         tier = tier,
         cardBgTop = Color(0xFFFDFCFB),
-        cardBgBottom = Color(0xFFF7F4EF),
-        cardBorderColor = Color(0xFFBDB09F),
-        cardBorderWidth = 0.8.dp,
-        spineBgTop = Color(0xFFF3EFE8),
-        spineBgBottom = Color(0xFFE9E2D7),
-        spineBorderColor = Color(0xFFC5B8A7),
-        spineTextColor = Color(0xFF5D5040),
-        spineAccentColor = Color(0xFFC5B8A7),
-        portraitBorderColor = Color(0xFFC8BCAE),
+        cardBgBottom = Color(0xFFF7F5F2),
+        cardBorderColor = Color(0xFFC8BFB4),
+        cardBorderWidth = 0.75.dp,
+        spineBgTop = Color(0xFFF5F3EF),
+        spineBgBottom = Color(0xFFECE8E2),
+        spineBorderColor = Color(0xFFCCC4B8),
+        spineTextColor = Color(0xFF5D5449),
+        spineAccentColor = Color(0xFFCCC4B8),
+        portraitBorderColor = Color(0xFFCDC5BA),
         portraitBorderWidth = 0.65.dp,
-        ornamentColor = Color(0xFFB5A796),
-        ornamentSecondaryColor = Color(0xFFD7CEC2),
-        rankLabelColor = Color(0xFF635646)
+        ornamentColor = Color(0xFFBBB2A6),
+        ornamentSecondaryColor = Color(0xFFDCD6CD),
+        rankLabelColor = Color(0xFF665C50)
     )
     // 番付外: Calm Gin-nezu Silver Slate
     SumoRankTier.BANZUKEGAI -> RankTierStyle(

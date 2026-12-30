@@ -2747,6 +2747,31 @@ private fun ProfileBanzukeTab(
     val stageByEndBasho = remember(shikonaStages) {
         if (shikonaStages.size >= 2) shikonaStages.associateBy { it.endBashoId } else emptyMap()
     }
+    val rowFontScale = LocalDensity.current.fontScale
+    val rowDamp = denseFontDamp(rowFontScale, targetMaxScale = 1.18f, minFloor = 0.62f)
+    val rowEffScale = rowDamp * rowFontScale
+    val maxBashoUnits = remember(rows) {
+        rows.maxOfOrNull { r ->
+            var u = 0f
+            for (ch in formatBashoIdJp(r.bashoId)) {
+                u += if (ch.isDigit()) 0.62f else 1.0f
+            }
+            u
+        }?.coerceAtLeast(3.8f) ?: 4.8f
+    }
+    val bashoColW = (maxBashoUnits * 11.8f * rowEffScale + 3f).dp
+    val maxStatusBadgeCount = remember(rows) {
+        rows.maxOfOrNull { r ->
+            val hasPrimary = r.isDivisionDebut || r.isNewHighestRank || r.isRePromotion ||
+                r.rankMovement == "up" || r.rankMovement == "down"
+            (if (hasPrimary) 1 else 0) + (if (r.isRetiredAtBasho) 1 else 0)
+        } ?: 0
+    }
+    val badgeColW = when (maxStatusBadgeCount) {
+        2 -> 36.dp
+        1 -> 18.dp
+        else -> 0.dp
+    }
     val captureTarget = rememberLazyCaptureTarget(
         listState = listState,
         title = "力士_場所戦績",
@@ -2985,41 +3010,28 @@ private fun ProfileBanzukeTab(
                             )
                         }
                     }
-                    val rowFontScale = LocalDensity.current.fontScale
-                    val rowDamp = denseFontDamp(rowFontScale, targetMaxScale = 1.18f, minFloor = 0.62f)
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = banzukeHPad)
                             .heightIn(min = 56.dp)
                             .clip(SumoShapes.Md)
-                            .background(
-                                when {
-                                    r.isRetiredAtBasho -> SumoColors.Retired
-                                    r.isDivisionDebut -> SumoColors.Debut
-                                    else -> SumoColors.CardBg
-                                }
-                            )
-                            .border(
-                                if (r.isNewHighestRank) SumoBorders.Standard else SumoBorders.Thin,
-                                if (r.isNewHighestRank) SumoColors.Crimson.copy(alpha = 0.65f) else SumoColors.TableBorder,
-                                SumoShapes.Md
-                            )
+                            .background(SumoColors.CardBg)
+                            .border(SumoBorders.Thin, SumoColors.TableBorder, SumoShapes.Md)
                             .clickable { onOpenBashoBouts(r.bashoId) }
                             .padding(horizontal = 11.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Row(
+                            Box(
                                 modifier = Modifier
-                                    .widthIn(min = 74.dp)
+                                    .width(bashoColW)
                                     .clickable { onOpenBanzuke(r.bashoId) },
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                contentAlignment = Alignment.CenterStart
                             ) {
                                 Text(
                                     formatBashoIdJp(r.bashoId),
@@ -3031,19 +3043,28 @@ private fun ProfileBanzukeTab(
                                     maxLines = 1,
                                     softWrap = false
                                 )
-                                RankDeltaBadge(
-                                    movement = r.rankMovement,
-                                    isDivisionDebut = r.isDivisionDebut,
-                                    isRePromotion = r.isRePromotion
-                                )
+                            }
+                            if (badgeColW > 0.dp) {
+                                Box(
+                                    modifier = Modifier.width(badgeColW),
+                                    contentAlignment = Alignment.CenterStart
+                                ) {
+                                    RankDeltaBadge(
+                                        movement = r.rankMovement,
+                                        isDivisionDebut = r.isDivisionDebut,
+                                        isNewHighestRank = r.isNewHighestRank,
+                                        isRePromotion = r.isRePromotion,
+                                        isRetiredAtBasho = r.isRetiredAtBasho
+                                    )
+                                }
                             }
                             Text(
                                 text = r.fullRankName,
                                 style = SumoTightTextStyle,
                                 fontSize = (13f * rowDamp).sp,
                                 lineHeight = (16f * rowDamp).sp,
-                                fontWeight = if (r.isNewHighestRank) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                color = if (r.isNewHighestRank) SumoColors.Crimson else SumoColors.Heading,
+                                fontWeight = FontWeight.SemiBold,
+                                color = SumoColors.Heading,
                                 modifier = Modifier.weight(1f)
                             )
                             if (!r.awardMarks.isNullOrBlank()) {
@@ -3069,11 +3090,17 @@ private fun ProfileBanzukeTab(
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState())
-                                    .padding(top = 1.dp),
-                                contentAlignment = Alignment.CenterStart
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(SumoColors.SurfaceSubtle)
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                contentAlignment = Alignment.Center
                             ) {
-                                HoshiStrip(r.hoshiStr, glyphSize = 9.dp, gap = 2.dp)
+                                HoshiStrip(
+                                    hoshiStr = r.hoshiStr,
+                                    glyphSize = 11.dp,
+                                    fillWidth = true,
+                                    minSlots = if (r.bashoId >= "194905") 15 else 0
+                                )
                             }
                         }
                     }
