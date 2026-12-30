@@ -1843,7 +1843,7 @@ private fun ProfileBasicTab(
                 }
             }
 
-            item { SectionBanner("生涯成績・各賞", if (hasClickableAward) "各賞タップで詳細" else null, horizontalPadding = basicHPad) }
+            item { SectionBanner("生涯成績", if (hasClickableAward) "タップで詳細" else null, horizontalPadding = basicHPad) }
             item {
                 val careerRec = remember(p.careerRecordRaw) { formatRecordLineNoSplit(p.careerRecordRaw) }
                 val makuRec = remember(p.makuuchiRecordRaw) { formatRecordLineNoSplit(p.makuuchiRecordRaw) }
@@ -2087,7 +2087,7 @@ private fun ProfileBasicTab(
                             )
                             if (bdHasAnyAward) {
                                 Text(
-                                    text = "各賞",
+                                    text = "特記",
                                     style = SumoTightTextStyle,
                                     fontSize = (10.5f * bdDamp).sp,
                                     lineHeight = (13f * bdDamp).sp,
