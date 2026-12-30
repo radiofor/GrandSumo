@@ -154,6 +154,8 @@ data class NavLiveContext(
     val day: Int? = null,
     val div: Int? = null,
     val raceMode: Boolean = false,
+    val hasFilter: Boolean = false,
+    val isDefaultDay: Boolean = true,
     val searchQuery: String? = null,
     val searchRetiredFilter: Int = 0,
     val searchHeya: String? = null,
@@ -414,20 +416,75 @@ class MainActivity : ComponentActivity() {
                             app.navLiveContexts.remove(entry.id)
                         }
 
+                        fun defaultRootRouteOf(tabIdx: Int): AppRoute {
+                            val bid = latestBashoState
+                            val toriBid = latestTorikumiBashoState.ifBlank { bid }
+                            return when (tabIdx) {
+                                0 -> AppRoute.Home
+                                1 -> AppRoute.Banzuke(bid)
+                                2 -> AppRoute.Torikumi(toriBid)
+                                else -> AppRoute.Search()
+                            }
+                        }
+
                         fun ensureTabRoot(tabIdx: Int): SnapshotStateList<NavEntry> {
                             val stack = app.tabBackStacks[tabIdx]
                             if (stack.isEmpty()) {
-                                val bid = latestBashoState
-                                val toriBid = latestTorikumiBashoState.ifBlank { bid }
-                                val rootRoute = when (tabIdx) {
-                                    0 -> AppRoute.Home
-                                    1 -> AppRoute.Banzuke(bid)
-                                    2 -> AppRoute.Torikumi(toriBid)
-                                    else -> AppRoute.Search()
-                                }
-                                stack.add(app.allocateNavEntry(rootRoute))
+                                stack.add(app.allocateNavEntry(defaultRootRouteOf(tabIdx)))
                             }
                             return stack
+                        }
+
+                        fun clearSubPages(tabIdx: Int): Boolean {
+                            val stack = app.tabBackStacks[tabIdx]
+                            if (stack.size <= 1) return false
+                            for (idx in stack.lastIndex downTo 1) {
+                                removeEntryState(tabIdx, stack.removeAt(idx))
+                            }
+                            return true
+                        }
+
+                        fun isRootAtDefaultState(tabIdx: Int, root: NavEntry): Boolean {
+                            val live = app.navLiveContexts[root.id]
+                            return when (tabIdx) {
+                                0 -> root.route is AppRoute.Home
+                                1 -> {
+                                    val r = root.route as? AppRoute.Banzuke ?: return false
+                                    val targetBid = latestBashoState.ifBlank { null }
+                                    val effBid = live?.bashoId?.ifBlank { null } ?: r.bashoId.ifBlank { null }
+                                    val bidOk = targetBid == null || effBid == targetBid
+                                    val divOk = (live?.div ?: 1) == 1
+                                    val filterOk = live?.hasFilter != true
+                                    bidOk && divOk && filterOk
+                                }
+                                2 -> {
+                                    val r = root.route as? AppRoute.Torikumi ?: return false
+                                    val targetBid = latestTorikumiBashoState.ifBlank { latestBashoState }.ifBlank { null }
+                                    val effBid = live?.bashoId?.ifBlank { null } ?: r.bashoId.ifBlank { null }
+                                    val bidOk = targetBid == null || effBid == targetBid
+                                    val divOk = (live?.div ?: r.initialDiv ?: 1) == 1
+                                    val modeOk = live?.raceMode != true
+                                    val dayOk = if (live != null) live.isDefaultDay else (r.initialDay == null)
+                                    bidOk && divOk && modeOk && dayOk
+                                }
+                                else -> {
+                                    val r = root.route as? AppRoute.Search ?: return false
+                                    if (live != null) {
+                                        live.searchQuery.isNullOrBlank() &&
+                                            live.searchRetiredFilter == 0 &&
+                                            live.searchHeya.isNullOrBlank() &&
+                                            live.searchBirthplace.isNullOrBlank() &&
+                                            live.searchRankTier.isNullOrBlank() &&
+                                            live.searchUniversity.isNullOrBlank() &&
+                                            live.searchSortMode == "default"
+                                    } else {
+                                        r.initialHeya.isNullOrBlank() &&
+                                            r.initialBirthplace.isNullOrBlank() &&
+                                            r.initialRankTier.isNullOrBlank() &&
+                                            r.initialUniversity.isNullOrBlank()
+                                    }
+                                }
+                            }
                         }
 
                         val push: (AppRoute) -> Unit = remember(app, stateHolder, captureController) {
@@ -438,19 +495,16 @@ class MainActivity : ComponentActivity() {
                                     pendingNavJob[0] = null
                                     val tab = app.activeNavTab
                                     val stack = ensureTabRoot(tab)
-                                    val top = stack.lastOrNull()
-                                    if (top != null && matchesExistingEntry(top, route, app.navLiveContexts[top.id])) {
+                                    val existingIdx = stack.indexOfLast { entry ->
+                                        matchesExistingEntry(entry, route, app.navLiveContexts[entry.id])
+                                    }
+                                    if (existingIdx == stack.lastIndex) {
                                         // Already displaying this exact destination — no-op
-                                    } else if (stack.size >= 2 &&
-                                        matchesExistingEntry(
-                                            stack[stack.lastIndex - 1],
-                                            route,
-                                            app.navLiveContexts[stack[stack.lastIndex - 1].id]
-                                        )
-                                    ) {
-                                        // Adjacent A -> B -> A ping-pong fold: pop back to existing previous entry
-                                        val removed = stack.removeAt(stack.lastIndex)
-                                        removeEntryState(tab, removed)
+                                    } else if (existingIdx >= 0) {
+                                        // Cycle detected (A -> ... -> A): fold back to existing entry to prevent deep duplicate back stacks
+                                        for (idx in stack.lastIndex downTo existingIdx + 1) {
+                                            removeEntryState(tab, stack.removeAt(idx))
+                                        }
                                         app.lastNavTransition = NavTransitionDir.POP
                                     } else {
                                         app.lastNavTransition = NavTransitionDir.PUSH
@@ -495,6 +549,7 @@ class MainActivity : ComponentActivity() {
                                     }
                                     tab != 0 -> {
                                         ensureTabRoot(0)
+                                        clearSubPages(0)
                                         app.lastNavTransition = NavTransitionDir.TAB_SWITCH
                                         app.activeNavTab = 0
                                         true
@@ -512,15 +567,25 @@ class MainActivity : ComponentActivity() {
                                     val tabIdx = rawIdx.coerceIn(0, GrandSumoApp.TAB_COUNT - 1)
                                     pendingNavJob[0]?.cancel()
                                     pendingNavJob[0] = null
+                                    val prevTab = app.activeNavTab
+                                    if (prevTab != tabIdx) {
+                                        clearSubPages(prevTab)
+                                    }
                                     val stack = ensureTabRoot(tabIdx)
-                                    if (tabIdx != app.activeNavTab) {
+                                    val hadSubPages = clearSubPages(tabIdx)
+                                    val root = stack.first()
+                                    val needResetRoot = hadSubPages || !isRootAtDefaultState(tabIdx, root)
+                                    if (needResetRoot) {
+                                        removeEntryState(tabIdx, stack.removeAt(0))
+                                        stack.add(app.allocateNavEntry(defaultRootRouteOf(tabIdx)))
+                                    }
+                                    if (tabIdx != prevTab) {
                                         app.lastNavTransition = NavTransitionDir.TAB_SWITCH
                                         app.activeNavTab = tabIdx
-                                    } else if (stack.size > 1) {
-                                        for (idx in stack.lastIndex downTo 1) {
-                                            removeEntryState(tabIdx, stack.removeAt(idx))
-                                        }
+                                    } else if (hadSubPages) {
                                         app.lastNavTransition = NavTransitionDir.POP
+                                    } else if (needResetRoot) {
+                                        app.lastNavTransition = NavTransitionDir.TAB_SWITCH
                                     } else {
                                         tabReselectTicks[tabIdx].intValue += 1
                                     }
@@ -534,19 +599,26 @@ class MainActivity : ComponentActivity() {
                                     captureController.dismissPrompt()
                                     pendingNavJob[0]?.cancel()
                                     pendingNavJob[0] = null
+                                    val prevTab = app.activeNavTab
+                                    if (prevTab != 1) {
+                                        clearSubPages(prevTab)
+                                    }
                                     val targetBid = bashoId.ifBlank { latestBashoState }
                                     val stack = app.tabBackStacks[1]
                                     val existingRoot = stack.firstOrNull()
+                                    val existingLive = existingRoot?.let { app.navLiveContexts[it.id] }
                                     val existingBid = existingRoot?.let {
-                                        app.navLiveContexts[it.id]?.bashoId?.ifBlank { null }
+                                        existingLive?.bashoId?.ifBlank { null }
                                             ?: (it.route as? AppRoute.Banzuke)?.bashoId?.ifBlank { null }
                                     }
-                                    if (!forceReload && existingRoot != null && existingBid != null && existingBid == targetBid) {
-                                        val hadSubPages = stack.size > 1
-                                        for (idx in stack.lastIndex downTo 1) {
-                                            removeEntryState(1, stack.removeAt(idx))
-                                        }
-                                        if (app.activeNavTab != 1) {
+                                    val existingClean = existingRoot != null &&
+                                        existingBid != null &&
+                                        existingBid == targetBid &&
+                                        (existingLive?.div ?: 1) == 1 &&
+                                        existingLive?.hasFilter != true
+                                    if (!forceReload && existingClean) {
+                                        val hadSubPages = clearSubPages(1)
+                                        if (prevTab != 1) {
                                             app.lastNavTransition = NavTransitionDir.TAB_SWITCH
                                             app.activeNavTab = 1
                                         } else if (hadSubPages) {
@@ -570,6 +642,10 @@ class MainActivity : ComponentActivity() {
                                     captureController.dismissPrompt()
                                     pendingNavJob[0]?.cancel()
                                     pendingNavJob[0] = null
+                                    val prevTab = app.activeNavTab
+                                    if (prevTab != 2) {
+                                        clearSubPages(prevTab)
+                                    }
                                     val targetBid = bashoId.ifBlank { latestTorikumiBashoState.ifBlank { latestBashoState } }
                                     val stack = app.tabBackStacks[2]
                                     for (idx in stack.lastIndex downTo 0) {
@@ -589,27 +665,8 @@ class MainActivity : ComponentActivity() {
                             }
                         }
 
-                        val navigateHome: () -> Unit = remember(app, stateHolder, captureController) {
-                            {
-                                if (!captureController.isCapturing) {
-                                    captureController.dismissPrompt()
-                                    pendingNavJob[0]?.cancel()
-                                    pendingNavJob[0] = null
-                                    val homeStack = ensureTabRoot(0)
-                                    val hadSubPages = homeStack.size > 1
-                                    for (idx in homeStack.lastIndex downTo 1) {
-                                        removeEntryState(0, homeStack.removeAt(idx))
-                                    }
-                                    if (app.activeNavTab != 0) {
-                                        app.lastNavTransition = NavTransitionDir.TAB_SWITCH
-                                        app.activeNavTab = 0
-                                    } else if (hadSubPages) {
-                                        app.lastNavTransition = NavTransitionDir.POP
-                                    } else {
-                                        tabReselectTicks[0].intValue += 1
-                                    }
-                                }
-                            }
+                        val navigateHome: () -> Unit = remember(selectTab) {
+                            { selectTab(0) }
                         }
 
                         val activeTab = app.activeNavTab.coerceIn(0, GrandSumoApp.TAB_COUNT - 1)
@@ -796,7 +853,11 @@ class MainActivity : ComponentActivity() {
                                                         onOpenRikishi = { push(AppRoute.Rikishi(it)) },
                                                         onOpenRikishiBasho = { rid, bid -> push(AppRoute.RikishiBasho(rid, bid)) },
                                                         onOpenTorikumi = { push(AppRoute.Torikumi(it)) },
-                                                        onActiveBashoChanged = { bid -> recordLiveContext(NavLiveContext(bashoId = bid)) }
+                                                        onActiveStateChanged = { bid, div, hasFilter ->
+                                                            recordLiveContext(
+                                                                NavLiveContext(bashoId = bid, div = div, hasFilter = hasFilter)
+                                                            )
+                                                        }
                                                     )
                                                 }
                                                 is AppRoute.Torikumi -> {
@@ -814,9 +875,15 @@ class MainActivity : ComponentActivity() {
                                                         onOpenOpponent = { r1, r2 -> push(AppRoute.RikishiOpponent(r1, r2)) },
                                                         onOpenBanzuke = { push(AppRoute.Banzuke(it)) },
                                                         onRefreshLive = { app.runFastLiveRefresh() },
-                                                        onActiveStateChanged = { bid, day, div, raceMode ->
+                                                        onActiveStateChanged = { bid, day, div, raceMode, isDefaultDay ->
                                                             recordLiveContext(
-                                                                NavLiveContext(bashoId = bid, day = day, div = div, raceMode = raceMode)
+                                                                NavLiveContext(
+                                                                    bashoId = bid,
+                                                                    day = day,
+                                                                    div = div,
+                                                                    raceMode = raceMode,
+                                                                    isDefaultDay = isDefaultDay
+                                                                )
                                                             )
                                                         }
                                                     )

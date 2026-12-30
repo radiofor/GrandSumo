@@ -136,7 +136,7 @@ fun BanzukeScreen(
     onOpenRikishi: (Int) -> Unit,
     onOpenRikishiBasho: (Int, String) -> Unit,
     onOpenTorikumi: (String) -> Unit,
-    onActiveBashoChanged: ((String) -> Unit)? = null
+    onActiveStateChanged: ((bashoId: String, div: Int, hasFilter: Boolean) -> Unit)? = null
 ) {
     val dataRevision = LocalDataRevision.current
     var allBashos by remember { mutableStateOf(db.peekAllBashos()) }
@@ -226,9 +226,10 @@ fun BanzukeScreen(
         }
         activePageKey = keyNow
     }
-    LaunchedEffect(selectedBashoId) {
+    LaunchedEffect(selectedBashoId, selectedDiv, filterHeya, filterPref, showHoshi, showLegend) {
         if (selectedBashoId.isNotBlank()) {
-            onActiveBashoChanged?.invoke(selectedBashoId)
+            val hasExtra = filterHeya != null || filterPref != null || showHoshi || showLegend
+            onActiveStateChanged?.invoke(selectedBashoId, selectedDiv, hasExtra)
         }
     }
     LaunchedEffect(selectedBashoId, dataRevision) {

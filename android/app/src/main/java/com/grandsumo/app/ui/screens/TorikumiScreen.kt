@@ -139,7 +139,7 @@ fun TorikumiScreen(
     onOpenOpponent: (Int, Int) -> Unit,
     onOpenBanzuke: (String) -> Unit,
     onRefreshLive: (suspend () -> Unit)? = null,
-    onActiveStateChanged: ((bashoId: String, day: Int?, div: Int, raceMode: Boolean) -> Unit)? = null
+    onActiveStateChanged: ((bashoId: String, day: Int?, div: Int, raceMode: Boolean, isDefaultDay: Boolean) -> Unit)? = null
 ) {
     val scope = rememberCoroutineScope()
     val dataRevision = LocalDataRevision.current
@@ -270,13 +270,17 @@ fun TorikumiScreen(
     var undecidedCheckedKey by remember { mutableStateOf(if (initialPage != null) initSnap?.key else null) }
     var showPicker by remember { mutableStateOf(false) }
 
-    LaunchedEffect(selectedBashoId, selectedDay, dayResolved, selectedDiv, showRaceMode) {
+    var resolvedDefaultDay by remember(selectedBashoId, selectedDiv) { mutableIntStateOf(resolvedInitDay) }
+
+    LaunchedEffect(selectedBashoId, selectedDay, dayResolved, selectedDiv, showRaceMode, resolvedDefaultDay) {
         if (selectedBashoId.isNotBlank()) {
+            val isDefaultDayNow = !dayResolved || selectedDay == resolvedDefaultDay
             onActiveStateChanged?.invoke(
                 selectedBashoId,
                 if (dayResolved) selectedDay else null,
                 selectedDiv,
-                showRaceMode
+                showRaceMode,
+                isDefaultDayNow
             )
         }
     }
@@ -313,9 +317,11 @@ fun TorikumiScreen(
             emptySet()
         }
 
+        val computedDefaultDay = todayInBasho ?: days.filter { it <= 15 }.maxOrNull() ?: elapsedInBasho.maxOrNull() ?: 1
+        resolvedDefaultDay = computedDefaultDay
         val resolvedDay = if (!dayResolved) {
             // Active match day (todayInBasho): always allow landing on today even before Day N bouts are synced
-            todayInBasho ?: days.filter { it <= 15 }.maxOrNull() ?: elapsedInBasho.maxOrNull() ?: 1
+            computedDefaultDay
         } else if (showRaceMode && selectedDay == 16) {
             days.filter { it <= 15 }.maxOrNull() ?: 15
         } else if (days.isNotEmpty() && selectedDay !in days && selectedDay != todayInBasho && selectedDay !in elapsedInBasho) {
