@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -108,7 +107,6 @@ private val HOME_SYNC_TIME_FMT: DateTimeFormatter =
 private val HOME_SYNC_TIME_SHORT_FMT: DateTimeFormatter =
     DateTimeFormatter.ofPattern("MM/dd HH:mm", Locale.JAPAN)
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HomeScreen(
     app: GrandSumoApp,

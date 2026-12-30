@@ -424,7 +424,7 @@ def main() -> None:
 
     print("[1/5] Fetching official Kimarite index, sekitorikun82, and JS master files...")
     _, show_html = client.fetch_html("/Kimarite/show/", "kimarite/show.html")
-    _, seki_html = client.fetch_html("/IrohaKnowledge/sekitorikun82/", "kimarite/sekitorikun82.html")
+    client.fetch_html("/IrohaKnowledge/sekitorikun82/", "kimarite/sekitorikun82.html")
     _, kima_js = client.fetch_html("/js/kimarite.js", "kimarite/kimarite.js")
     _, common_js = client.fetch_html("/js/sekitorikun/CommonKimariteNew.js", "kimarite/CommonKimariteNew.js")
 
@@ -454,7 +454,6 @@ def main() -> None:
     by_canon_name: Dict[str, Dict] = {canonical_name(e["name"]): e for e in master_entries}
     by_kana: Dict[str, Dict] = {e["kana"]: e for e in master_entries}
 
-    matched_detail_ids = set()
     for did in detail_ids:
         li = list_items[did]
         dd = detail_data[did]
@@ -480,7 +479,6 @@ def main() -> None:
         target["rare_winners"] = dd["rare_winners"]
         target["extra_fields"] = dd["extra_fields"]
         target["extra_links"] = dd["extra_links"]
-        matched_detail_ids.add(did)
 
     # Verify all 0..86 got matched
     for e in master_entries:

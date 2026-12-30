@@ -40,7 +40,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -65,7 +64,6 @@ private val activeImageLoadCount = AtomicInteger(0)
 fun hasPendingLocalImageDecodes(): Boolean =
     activeImageLoadCount.get() > 0 || LocalBitmapCache.hasInFlight()
 
-@OptIn(ExperimentalCoroutinesApi::class)
 private val ImageDecodeDispatcher = Dispatchers.IO.limitedParallelism(4)
 
 /**

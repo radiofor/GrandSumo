@@ -173,8 +173,6 @@ class SumoDatabase(private val context: Context) {
     fun peekAllTimeSansho(): List<AllTimeSanshoRow>? = allTimeSanshoCache
     fun peekAllTimeSanshoGrouped(): List<Map.Entry<String, List<AllTimeSanshoRow>>>? = allTimeSanshoGroupedCache
     fun peekMakuuchiRunnerUpsByBasho(): Map<String, List<MakuuchiRunnerUp>>? = makuuchiRunnerUpsCache?.first
-    fun peekMakuuchiDoJunCounts(): Map<Int, Pair<Int, Int>>? = makuuchiRunnerUpsCache?.second
-    fun peekHasPlayoffs(bashoId: String): Boolean? = hasPlayoffsCache[bashoId]
     fun peekAvailableTorikumiDays(bashoId: String, divisionCode: Int): Set<Int>? =
         availableDaysCache["$bashoId:$divisionCode"]
     fun peekBanzuke(bashoId: String, divisionCode: Int): List<BanzukeRow>? =

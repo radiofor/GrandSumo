@@ -79,7 +79,6 @@ class SyncEngine(
         )
 
         private const val SYNC_PREFS_NAME = "grandsumo_sync_prefs"
-        private const val KEY_LAST_LIVE_CHECK_MS = "last_live_check_epoch_ms"
         private const val KEY_LAST_SYNC_COMPLETED_MS = "last_sync_completed_epoch_ms"
         private const val KEY_LAST_SUCCESSFUL_FULL_SYNC_MS = "last_successful_full_sync_epoch_ms"
         private const val KEY_LAST_CHECK_HAD_CHANGES = "last_check_had_changes"
@@ -119,9 +118,6 @@ class SyncEngine(
         private const val MOBILE_BROWSER_UA =
             "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/124.0 Mobile Safari/537.36"
         private const val GITHUB_COOLDOWN_MS = 15L * 60_000L          // 15 min: skip redundant GitHub hits on rapid live pulls
-        private const val ACTIVE_WINDOW_COOLDOWN_MS = 20L * 60_000L   // 20 min during honbasho / odd-month window
-        private const val BANZUKE_WINDOW_COOLDOWN_MS = 60L * 60_000L  // 1 hour during even-month banzuke announcement window
-        private const val OFF_SEASON_COOLDOWN_MS = 6L * 3_600_000L    // 6 hours during off-season
         private const val MAX_GAP_BACKFILL_DAYS = 2
         private val TOKYO_ZONE: ZoneId = ZoneId.of("Asia/Tokyo")
 
@@ -369,8 +365,7 @@ class SyncEngine(
                                 message = if (isImg) "画像パック情報を確認中..." else "最新のデータ情報を確認中...",
                                 fraction = if (saved > 0L && savedTot > 0L) (saved.toFloat() / savedTot.toFloat()).coerceIn(0f, 0.99f) else null,
                                 downloadedBytes = saved,
-                                totalBytes = savedTot,
-                                resumedFromBytes = saved
+                                totalBytes = savedTot
                             )
                         )
                         val fetched = if (forceAuthoritative) fetchManifestAuthoritative() else fetchManifestResilient()
@@ -444,8 +439,7 @@ class SyncEngine(
                                                 fraction = frac,
                                                 downloadedBytes = done,
                                                 totalBytes = total,
-                                                speedBytesPerSec = speed,
-                                                resumedFromBytes = resumedFrom
+                                                speedBytesPerSec = speed
                                             )
                                         )
                                     },
@@ -586,8 +580,7 @@ class SyncEngine(
                                             fraction = frac,
                                             downloadedBytes = done,
                                             totalBytes = total,
-                                            speedBytesPerSec = speed,
-                                            resumedFromBytes = resumedFrom
+                                            speedBytesPerSec = speed
                                         )
                                     )
                                 },
@@ -1254,20 +1247,9 @@ class SyncEngine(
     // 1. Layer A: Check manifest.json & Apply Lightweight Incremental Patches
     // =========================================================================
 
-    suspend fun checkAndApplyCloudPatches(
-        onProgress: (SyncProgress) -> Unit = {}
-    ): Result<CloudPatchResult> = withContext(Dispatchers.IO) {
-        writeMutex.withLock {
-            suspendCancellableCatching {
-                checkAndApplyCloudPatchesLocked(onProgress)
-            }
-        }
-    }
-
     private suspend fun checkAndApplyCloudPatchesLocked(
         onProgress: (SyncProgress) -> Unit,
         prefetchedManifest: ManifestFetchResult? = null,
-        invalidateOnChange: Boolean = true,
         attemptedImagePathsOut: MutableSet<String>? = null
     ): CloudPatchResult {
         val root = baseUrl
@@ -1399,7 +1381,7 @@ class SyncEngine(
             }
             loopCompleted = true
         } finally {
-            if (appliedCount > 0 && (invalidateOnChange || !loopCompleted)) {
+            if (appliedCount > 0 && !loopCompleted) {
                 database.invalidateCaches(preserveImageInventory = true)
             }
         }
@@ -2401,45 +2383,6 @@ class SyncEngine(
     // 4. Layer B: Live Match-Day Direct Refresh from SumoDB into Local SQLite
     // =========================================================================
 
-    private fun shouldAutoCheckWebsite(d: SQLiteDatabase): Boolean {
-        val lastCheckMs = syncPrefs.getLong(KEY_LAST_LIVE_CHECK_MS, 0L)
-        if (lastCheckMs <= 0L) return true
-
-        val latestBasho = d.rawQuery("SELECT MAX(basho_id) FROM basho", null).use { c ->
-            if (c.moveToFirst()) c.getString(0)?.trim()?.ifBlank { null } else null
-        }
-        val maxDecidedDay = if (!latestBasho.isNullOrBlank()) {
-            d.rawQuery(
-                "SELECT MAX(day) FROM torikumi WHERE basho_id = ? AND is_playoff = 0 " +
-                    "AND winner_side IS NOT NULL AND winner_side != '' AND winner_side != 'none'",
-                arrayOf(latestBasho)
-            ).use { c -> if (c.moveToFirst() && !c.isNull(0)) c.getInt(0) else 0 }
-        } else {
-            0
-        }
-
-        val nowJp = LocalDate.now(TOKYO_ZONE)
-        val currentYm = String.format(Locale.US, "%04d%02d", nowJp.year, nowJp.monthValue)
-        val nextMonthDate = nowJp.plusMonths(1)
-        val nextYm = String.format(Locale.US, "%04d%02d", nextMonthDate.year, nextMonthDate.monthValue)
-        val isOddMonthWindow = (nowJp.monthValue % 2 == 1) &&
-            (latestBasho == null || latestBasho < currentYm || nowJp.dayOfMonth <= 28)
-        val isBanzukeReleaseWindow = (nowJp.monthValue % 2 == 0) &&
-            nowJp.dayOfMonth >= 19 &&
-            (latestBasho == null || latestBasho < nextYm)
-        val isActiveWindow = (maxDecidedDay in 1..14) || isOddMonthWindow
-        val cooldownMs = when {
-            isActiveWindow -> ACTIVE_WINDOW_COOLDOWN_MS
-            isBanzukeReleaseWindow -> BANZUKE_WINDOW_COOLDOWN_MS
-            else -> OFF_SEASON_COOLDOWN_MS
-        }
-        return (System.currentTimeMillis() - lastCheckMs) >= cooldownMs
-    }
-
-    private fun recordLiveCheckNow() {
-        syncPrefs.edit().putLong(KEY_LAST_LIVE_CHECK_MS, System.currentTimeMillis()).apply()
-    }
-
     private fun shouldCheckGitHubNow(): Boolean {
         val lastMs = syncPrefs.getLong(KEY_LAST_GITHUB_CHECK_MS, 0L)
         return (System.currentTimeMillis() - lastMs) >= GITHUB_COOLDOWN_MS
@@ -2884,7 +2827,6 @@ class SyncEngine(
      *  - Invokes onInterimLiveUpdated immediately after writing the latest match day so UI updates right away.
      */
     suspend fun syncAllLatest(
-        forceLiveCheck: Boolean = true,
         allowGitHubCooldown: Boolean = false,
         onProgress: (SyncProgress) -> Unit = {},
         onInterimLiveUpdated: (insertedNewBasho: Boolean) -> Unit = {}
@@ -2896,34 +2838,31 @@ class SyncEngine(
                 suspendCancellableCatching {
                 val shouldCheckGitHub = baseUrl.isNotBlank() &&
                     (!allowGitHubCooldown || shouldCheckGitHubNow())
-                val shouldCheckSite = forceLiveCheck || shouldAutoCheckWebsite(database.open())
 
                 // Run resilient cloud manifest (GitHub + CDN mirrors), SumoDB Results, AND JSA topics IN PARALLEL
                 var prefetchedManifest: Result<ManifestFetchResult>? = null
                 var prefetchedLive: Result<ConditionalHtmlResult>? = null
                 var prefetchedJsaTopics: Result<String>? = null
-                if (shouldCheckSite) {
-                    onProgress(SyncProgress(true, "最新データ確認中..."))
-                    coroutineScope {
-                        val mfJob = if (shouldCheckGitHub) {
-                            async(Dispatchers.IO) {
-                                suspendCancellableCatching { fetchManifestResilient() }
-                            }
-                        } else null
-                        val siteJob = async(Dispatchers.IO) {
-                            suspendCancellableCatching {
-                                fetchResultsHtmlConditional(SUMODB_LATEST_RESULTS_URL, useCache = true)
-                            }
+                onProgress(SyncProgress(true, "最新データ確認中..."))
+                coroutineScope {
+                    val mfJob = if (shouldCheckGitHub) {
+                        async(Dispatchers.IO) {
+                            suspendCancellableCatching { fetchManifestResilient() }
                         }
-                        val jsaJob = async(Dispatchers.IO) {
-                            suspendCancellableCatching {
-                                fetchText(JSA_TOPICS_URL, connectTimeoutMs = 5_000, readTimeoutMs = 8_000)
-                            }
+                    } else null
+                    val siteJob = async(Dispatchers.IO) {
+                        suspendCancellableCatching {
+                            fetchResultsHtmlConditional(SUMODB_LATEST_RESULTS_URL, useCache = true)
                         }
-                        prefetchedManifest = mfJob?.await()
-                        prefetchedLive = siteJob.await()
-                        prefetchedJsaTopics = jsaJob.await()
                     }
+                    val jsaJob = async(Dispatchers.IO) {
+                        suspendCancellableCatching {
+                            fetchText(JSA_TOPICS_URL, connectTimeoutMs = 5_000, readTimeoutMs = 8_000)
+                        }
+                    }
+                    prefetchedManifest = mfJob?.await()
+                    prefetchedLive = siteJob.await()
+                    prefetchedJsaTopics = jsaJob.await()
                 }
 
                 var patchApplied = 0
@@ -2939,7 +2878,6 @@ class SyncEngine(
                             checkAndApplyCloudPatchesLocked(
                                 onProgress = onProgress,
                                 prefetchedManifest = mfRes?.getOrNull(),
-                                invalidateOnChange = false,
                                 attemptedImagePathsOut = attemptedPatchImages
                             )
                         }.onSuccess { res ->
@@ -2966,48 +2904,6 @@ class SyncEngine(
                 val cloudWarn = if (patchFailure != null && patchApplied == 0) {
                     "クラウド通信失敗: ${formatNetworkErrorBrief(patchFailure)}（取組のみ確認済）"
                 } else null
-
-                if (!shouldCheckSite) {
-                    val (localBid, localDay) = getLocalLatestBashoAndDay(database.open())
-                    if (patchApplied == 0 && healedImages == 0 && patchFailure != null) {
-                        throw patchFailure!!
-                    }
-                    if (healedImages > 0) {
-                        recordSyncHistoryEntries(
-                            listOf(
-                                SyncHistoryEntry(
-                                    id = "images:${System.currentTimeMillis()}",
-                                    timestampMs = System.currentTimeMillis(),
-                                    kind = "images",
-                                    title = "収録画像の補完",
-                                    details = listOf("未取得画像 ${formatCountJp(healedImages)}枚をダウンロード")
-                                )
-                            )
-                        )
-                    }
-                    val changedNow = patchApplied > 0 || healedImages > 0
-                    val msg = listOfNotNull(patchNote, healedNote).joinToString(" ／ ").ifBlank { "最新状態です" }
-                    if (changedNow) {
-                        recordSyncCompletedNow(
-                            hadChanges = true,
-                            statusMessage = msg,
-                            outcomeKind = "updated"
-                        )
-                    }
-                    returnedNormally = true
-                    return@suspendCancellableCatching LiveRefreshResult(
-                        bashoId = localBid,
-                        dayParam = localDay,
-                        upsertedCount = 0,
-                        message = msg,
-                        patchAppliedCount = patchApplied,
-                        liveChecked = false,
-                        liveChanged = false,
-                        healedImagesCount = healedImages,
-                        cloudWarning = cloudWarn,
-                        cloudChecked = shouldCheckGitHub
-                    )
-                }
 
                 // Check JSA Official SSR first for any newly announced Banzuke (always published before SumoDB!)
                 var jsaBanzukeUpdatedId: String? = null
@@ -3297,7 +3193,6 @@ class SyncEngine(
                     }
                 }
             }
-            recordLiveCheckNow()
             return LiveRefreshResult(
                 bashoId = localBid,
                 dayParam = localDay,
@@ -3412,7 +3307,6 @@ class SyncEngine(
         if (!hadSubFetchFailure && !hasMoreGapDays) {
             saveResultsHttpCache(httpRes.etag, httpRes.lastModified)
         }
-        recordLiveCheckNow()
 
         val anyChanged = mainOut.changed || playoffOut.changed || backfillDays > 0
         val insertedNewBasho = mainOut.insertedNewBasho || playoffOut.insertedNewBasho
@@ -3780,7 +3674,6 @@ class SyncEngine(
             if (c.moveToFirst()) c.getString(0)?.trim()?.ifBlank { fallbackLabel } ?: fallbackLabel else fallbackLabel
         }
         if (divsToUpdate.isEmpty()) {
-            recordLiveCheckNow()
             return LiveRefreshResult(
                 bashoId = bashoId,
                 dayParam = targetDay,
@@ -3924,7 +3817,6 @@ class SyncEngine(
         val refreshBashos = insertedNewBasho || bashoMetaChanged
         database.invalidateLiveTorikumiCaches(alsoInvalidateBashos = refreshBashos)
         onInterimLiveUpdated(refreshBashos)
-        recordLiveCheckNow()
 
         return LiveRefreshResult(
             bashoId = bashoId,
@@ -5182,7 +5074,6 @@ class SyncEngine(
     }
 
     private data class ParsedAwardEntry(
-        val isSansho: Boolean,
         val awardName: String,
         val divisionCode: Int,
         val nskId: Int?,
@@ -5229,7 +5120,6 @@ class SyncEngine(
                     if (awardName in setOf("殊勲賞", "敢闘賞", "技能賞")) {
                         sanshoList.add(
                             ParsedAwardEntry(
-                                isSansho = true,
                                 awardName = awardName,
                                 divisionCode = 1,
                                 nskId = nskId,
@@ -5245,7 +5135,6 @@ class SyncEngine(
                     val divCode = divNameMap[awardName] ?: continue
                     yushoList.add(
                         ParsedAwardEntry(
-                            isSansho = false,
                             awardName = awardName,
                             divisionCode = divCode,
                             nskId = nskId,
@@ -5298,7 +5187,6 @@ class SyncEngine(
                     val note = COUNT_NOTE_REGEX.find(a.nextSibling()?.toString()?.trim().orEmpty())?.groupValues?.get(1)
                     out.add(
                         ParsedAwardEntry(
-                            isSansho = false,
                             awardName = DivisionNames.nameOf(divIdx + 1) + "優勝",
                             divisionCode = divIdx + 1,
                             nskId = null,
@@ -5345,7 +5233,6 @@ class SyncEngine(
                     val note = COUNT_NOTE_REGEX.find(a.nextSibling()?.toString()?.trim().orEmpty())?.groupValues?.get(1)
                     out.add(
                         ParsedAwardEntry(
-                            isSansho = true,
                             awardName = awardNames[idx],
                             divisionCode = 1,
                             nskId = null,

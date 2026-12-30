@@ -428,7 +428,6 @@ class GrandSumoApp : Application() {
         }
         activeSyncJob = appScope.launch {
             runRefreshLocked(
-                forceLiveCheck = true,
                 allowGitHubCooldown = false,
                 showErrors = true
             )
@@ -467,7 +466,6 @@ class GrandSumoApp : Application() {
             }
             appScope.launch {
                 runRefreshLocked(
-                    forceLiveCheck = true,
                     allowGitHubCooldown = allowCooldown,
                     showErrors = true
                 )
@@ -500,7 +498,6 @@ class GrandSumoApp : Application() {
             }
             activeSyncJob = appScope.launch {
                 runRefreshLocked(
-                    forceLiveCheck = true,
                     allowGitHubCooldown = false,
                     showErrors = true
                 )
@@ -678,7 +675,6 @@ class GrandSumoApp : Application() {
         }
         activeSyncJob = appScope.launch {
             runRefreshLocked(
-                forceLiveCheck = true,
                 allowGitHubCooldown = false,
                 showErrors = false
             )
@@ -864,7 +860,6 @@ class GrandSumoApp : Application() {
     }
 
     private suspend fun runRefreshLocked(
-        forceLiveCheck: Boolean,
         allowGitHubCooldown: Boolean,
         showErrors: Boolean
     ) {
@@ -882,7 +877,6 @@ class GrandSumoApp : Application() {
         var interimNotified = false
         try {
             val res = syncEngine.syncAllLatest(
-                forceLiveCheck = forceLiveCheck,
                 allowGitHubCooldown = allowGitHubCooldown,
                 onProgress = { p ->
                     _syncState.update { it.copy(progress = p) }
@@ -1148,8 +1142,7 @@ class GrandSumoApp : Application() {
                             null
                         },
                         downloadedBytes = initial.first,
-                        totalBytes = initial.second,
-                        resumedFromBytes = initial.first
+                        totalBytes = initial.second
                     ),
                     hasDbReady = initial.third
                 )

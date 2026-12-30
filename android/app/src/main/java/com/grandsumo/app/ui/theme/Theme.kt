@@ -42,7 +42,6 @@ object SumoColors {
     val Gold = Color(0xFFC89B3C)
     val GoldSoft = Color(0xFFFDF6E4)
     val GoldBorder = Color(0xFFDFBA62)
-    val GoldSubtleBorder = Color(0xFFECCF8E)
     val GoldSubtleText = Color(0xFFE9C872)    // WCAG AA legible gold subtitle on Indigo
     val AwardGold = Color(0xFF8E5B12)
     val Silver = Color(0xFF52637A)
@@ -63,7 +62,6 @@ object SumoColors {
     val RefreshGreen = Color(0xFF1E7E57)
     val Success = RefreshGreen
     val SuccessSoft = Color(0xFFE5F6ED)
-    val SuccessBorder = Color(0xFFB2DFCF)
     val JadeSoft = Color(0xFFEBF7F2)          // opponent-record accent (RikishiBasho)
     val JadeBorder = Color(0xFFA9D9C6)
     val JadeText = Color(0xFF145C46)

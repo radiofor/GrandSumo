@@ -1289,11 +1289,16 @@ fun GroupedRowSurface(
                 onDrawWithContent {
                     drawContent()
                     if (accentBarColor != null) {
-                        drawRect(
-                            color = accentBarColor,
-                            topLeft = Offset(0f, 0f),
-                            size = Size(accentW, h)
-                        )
+                        val insetY = minOf(12.dp.toPx(), h * 0.22f)
+                        val barH = (h - insetY * 2f).coerceAtLeast(0f)
+                        if (barH > 0f) {
+                            drawRoundRect(
+                                color = accentBarColor,
+                                topLeft = Offset(3.5.dp.toPx(), insetY),
+                                size = Size(accentW, barH),
+                                cornerRadius = CornerRadius(accentW * 0.5f)
+                            )
+                        }
                     }
                     when (position) {
                         GroupedRowPosition.Single -> {
@@ -1488,71 +1493,6 @@ fun HeroMetricBlock(
                 softWrap = false
             )
         }
-    }
-}
-
-/** Typography-first muted metadata line joined cleanly by middle dots (` · `). */
-@Composable
-fun MetadataTextLine(
-    parts: List<String?>,
-    modifier: Modifier = Modifier,
-    separator: String = " · ",
-    color: Color = SumoColors.TextSecondary,
-    fontSize: TextUnit = 11.5.sp,
-    maxLines: Int = 2
-) {
-    val joined = remember(parts, separator) {
-        parts.filterNotNull().map { it.trim() }.filter { it.isNotEmpty() }.joinToString(separator)
-    }
-    if (joined.isEmpty()) return
-    Text(
-        text = joined,
-        style = SumoTightTextStyle,
-        color = color,
-        fontSize = fontSize,
-        lineHeight = (fontSize.value + 3.5f).sp,
-        maxLines = maxLines,
-        overflow = TextOverflow.Ellipsis,
-        modifier = modifier
-    )
-}
-
-enum class SumoTone { Indigo, Gold, Success, Warning, Crimson, Neutral }
-
-@Composable
-fun SumoTonePill(
-    text: String,
-    tone: SumoTone,
-    modifier: Modifier = Modifier,
-    fontSize: TextUnit = 10.5.sp,
-    bordered: Boolean = false
-) {
-    val (bg, fg, borderCol) = when (tone) {
-        SumoTone.Indigo -> Triple(SumoColors.IndigoSoft, SumoColors.Indigo, SumoColors.InfoBorder)
-        SumoTone.Gold -> Triple(SumoColors.GoldSoft, SumoColors.AwardGold, SumoColors.GoldBorder)
-        SumoTone.Success -> Triple(SumoColors.SuccessSoft, SumoColors.Success, SumoColors.SuccessBorder)
-        SumoTone.Warning -> Triple(SumoColors.WarningSoft, SumoColors.Warning, SumoColors.WarningBorder)
-        SumoTone.Crimson -> Triple(SumoColors.CrimsonSoft, SumoColors.Crimson, SumoColors.CrimsonBorder)
-        SumoTone.Neutral -> Triple(SumoColors.ChipBg, SumoColors.TextSecondary, SumoColors.TableBorder)
-    }
-    Box(
-        modifier = modifier
-            .clip(SumoShapes.Xs)
-            .background(bg)
-            .then(if (bordered) Modifier.border(SumoBorders.Hairline, borderCol, SumoShapes.Xs) else Modifier)
-            .padding(horizontal = 6.dp, vertical = 2.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = text,
-            style = SumoTightTextStyle,
-            color = fg,
-            fontSize = fontSize,
-            lineHeight = (fontSize.value + 1.5f).sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            softWrap = false
-        )
     }
 }
 

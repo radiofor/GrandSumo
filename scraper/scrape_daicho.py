@@ -30,7 +30,7 @@ from jp_utils import (
     split_name_and_kana,
     strip_tags,
 )
-from scrape_heya import DATA_DIR, DB_PATH, IMAGES_DIR, RAW_HTML_DIR, extract_main_content
+from scrape_heya import DB_PATH, IMAGES_DIR, RAW_HTML_DIR, extract_main_content
 
 REFERER_SEARCH = "https://www.sumo.or.jp/ResultRikishiDataDaicho/search/"
 

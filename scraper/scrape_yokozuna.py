@@ -359,7 +359,6 @@ def build_linkers(conn: sqlite3.Connection):
 
     by_photo_code: Dict[str, int] = {}
     by_birth: Dict[str, List[sqlite3.Row]] = {}
-    by_shikona: Dict[str, List[sqlite3.Row]] = {}
     for r in conn.execute(
         "SELECT nsk_id, shikona, shikona_search, real_name, birth_date, debut_basho, photo_url, thumb_url FROM rikishi WHERE nsk_id IS NOT NULL"
     ).fetchall():
@@ -370,11 +369,6 @@ def build_linkers(conn: sqlite3.Connection):
                     by_photo_code[m.group(1)] = r["nsk_id"]
         if r["birth_date"]:
             by_birth.setdefault(r["birth_date"], []).append(r)
-        if r["shikona_search"]:
-            by_shikona.setdefault(r["shikona_search"], []).append(r)
-        short = normalize_search_text(r["shikona"].split()[0]) if r["shikona"] else ""
-        if short:
-            by_shikona.setdefault(short, []).append(r)
 
     def link_heya(heya_name: Optional[str]) -> Optional[int]:
         if not heya_name:

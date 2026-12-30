@@ -6,7 +6,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -90,7 +89,6 @@ import java.util.Locale
 
 private enum class SearchFilterPickerType { HEYA, BIRTHPLACE, RANK, UNI }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SearchScreen(
     db: SumoDatabase,
@@ -1094,7 +1092,6 @@ private fun RikishiStatReadout(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RikishiSummaryRow(
     db: SumoDatabase,
@@ -1111,9 +1108,10 @@ fun RikishiSummaryRow(
     val fontScale = LocalDensity.current.fontScale
     val effectiveCardW = cardWidthDp ?: (layout.contentWidthDp - outerHorizontalPadding * 2)
     val compact = effectiveCardW < 355.dp
-    val stackStatBelow = (fontScale >= 1.15f && effectiveCardW < 310.dp) ||
-        (fontScale >= 1.35f && effectiveCardW < 370.dp) ||
-        (fontScale >= 1.55f && effectiveCardW < 440.dp)
+    val stackStatBelow = effectiveCardW < 315.dp ||
+        (fontScale >= 1.15f && effectiveCardW < 350.dp) ||
+        (fontScale >= 1.30f && effectiveCardW < 395.dp) ||
+        (fontScale >= 1.48f && effectiveCardW < 425.dp)
 
     val isActive = !r.isRetired && !r.currentRank.isNullOrBlank()
     val rankText = remember(isActive, r.currentRank, r.highestRank) {
@@ -1126,9 +1124,9 @@ fun RikishiSummaryRow(
     val uniDisplay = r.university?.trim()?.ifBlank { null }
     val cleanName = remember(r.shikona) { cleanShikonaDisplay(r.shikona) }
     val hasHeya = !heyaDisplay.isNullOrBlank() && !r.heyaName.isNullOrBlank()
-    val metaDamp = denseFontDamp(fontScale, targetMaxScale = 1.32f, minFloor = 0.68f)
-    val metaFontSp = ((if (compact) 11f else 11.5f) * metaDamp).sp
-    val metaLineH = ((if (compact) 14.5f else 15f) * metaDamp).sp
+    val metaDamp = denseFontDamp(fontScale, targetMaxScale = 1.15f, minFloor = 0.56f)
+    val baseMetaSp = if (compact) 10.5f else 11f
+    val metaLineH = ((if (compact) 14f else 14.5f) * metaDamp).sp
 
     GroupedRowSurface(
         position = position,
@@ -1168,7 +1166,7 @@ fun RikishiSummaryRow(
                 ) {
                     Column(
                         modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                        verticalArrangement = Arrangement.spacedBy(3.5.dp)
                     ) {
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1177,11 +1175,11 @@ fun RikishiSummaryRow(
                             Text(
                                 text = cleanName,
                                 style = SumoTightTextStyle,
-                                fontSize = if (compact) 14.5.sp else 15.sp,
-                                lineHeight = 18.5.sp,
+                                fontSize = ((if (compact) 14.5f else 15f) * denseFontDamp(fontScale, 1.25f, 0.65f)).sp,
+                                lineHeight = (18.5f * denseFontDamp(fontScale, 1.25f, 0.65f)).sp,
                                 fontWeight = FontWeight.Bold,
                                 color = SumoColors.Heading,
-                                maxLines = 2,
+                                maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false)
                             )
@@ -1196,8 +1194,8 @@ fun RikishiSummaryRow(
                                     Text(
                                         text = "現役",
                                         style = SumoTightTextStyle,
-                                        fontSize = 9.5.sp,
-                                        lineHeight = 11.sp,
+                                        fontSize = (9.5f * metaDamp).sp,
+                                        lineHeight = (11f * metaDamp).sp,
                                         fontWeight = FontWeight.Bold,
                                         color = SumoColors.Gold,
                                         maxLines = 1,
@@ -1207,74 +1205,116 @@ fun RikishiSummaryRow(
                             }
                         }
 
-                        // Typography-first metadata: Rank · Heya · University (zero boxed pill clutter)
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                            itemVerticalAlignment = Alignment.CenterVertically
-                        ) {
-                            var emittedAny = false
-                            if (!rankText.isNullOrBlank()) {
-                                Text(
-                                    text = rankText,
-                                    style = SumoTightTextStyle,
-                                    fontSize = metaFontSp,
-                                    lineHeight = metaLineH,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (isActive) SumoColors.Indigo else SumoColors.TextSecondary,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                emittedAny = true
-                            }
-                            if (hasHeya) {
-                                if (emittedAny) {
-                                    Text("·", style = SumoTightTextStyle, fontSize = metaFontSp, color = SumoColors.BorderStrong)
+                        // Line 2: Uniform single-line aligned columns — fixed-width Rank | Heya (0dp drift regardless of right stat width)
+                        val effMetaScale = (fontScale * metaDamp).coerceIn(1f, 1.15f)
+                        val col1W = ((if (compact && !stackStatBelow) 94f else 108f) * effMetaScale).dp
+                        if (!rankText.isNullOrBlank() || hasHeya) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (!rankText.isNullOrBlank()) {
+                                    val rankSp = when {
+                                        rankText.length >= 10 -> (baseMetaSp - 1.3f)
+                                        rankText.length >= 9 -> (baseMetaSp - 0.8f)
+                                        else -> baseMetaSp
+                                    } * metaDamp
+                                    Text(
+                                        text = rankText,
+                                        style = SumoTightTextStyle,
+                                        fontSize = rankSp.sp,
+                                        lineHeight = metaLineH,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (isActive) SumoColors.Indigo else SumoColors.TextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = if (hasHeya) Modifier.width(col1W) else Modifier.weight(1f)
+                                    )
+                                } else {
+                                    Spacer(Modifier.width(col1W))
                                 }
-                                Text(
-                                    text = heyaDisplay!!,
-                                    style = SumoTightTextStyle,
-                                    fontSize = metaFontSp,
-                                    lineHeight = metaLineH,
-                                    fontWeight = FontWeight.Medium,
-                                    color = SumoColors.Link,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.clickable { nav.openHeyaByName(r.heyaName!!) }
-                                )
-                                emittedAny = true
-                            }
-                            if (!uniDisplay.isNullOrBlank()) {
-                                if (emittedAny) {
-                                    Text("·", style = SumoTightTextStyle, fontSize = metaFontSp, color = SumoColors.BorderStrong)
+                                if (hasHeya) {
+                                    val heyaSp = (if (heyaDisplay!!.length >= 6) baseMetaSp - 0.8f else baseMetaSp) * metaDamp
+                                    Text(
+                                        text = heyaDisplay,
+                                        style = SumoTightTextStyle,
+                                        fontSize = heyaSp.sp,
+                                        lineHeight = metaLineH,
+                                        fontWeight = FontWeight.Medium,
+                                        color = SumoColors.Link,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clickable { nav.openHeyaByName(r.heyaName!!) }
+                                    )
                                 }
-                                Text(
-                                    text = uniDisplay,
-                                    style = SumoTightTextStyle,
-                                    fontSize = metaFontSp,
-                                    lineHeight = metaLineH,
-                                    fontWeight = FontWeight.Medium,
-                                    color = SumoColors.AwardGold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.clickable { nav.openSearchFiltered(null, null, null, uniDisplay) }
-                                )
                             }
                         }
 
-                        if (!bpDisplay.isNullOrBlank()) {
-                            Text(
-                                text = bpDisplay,
-                                style = SumoTightTextStyle,
-                                fontSize = ((if (compact) 10.5f else 11f) * metaDamp).sp,
-                                lineHeight = (14f * metaDamp).sp,
-                                color = if (bpKey != null) SumoColors.TextSecondary else SumoColors.MutedText,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = if (bpKey != null) {
-                                    Modifier.clickable { nav.openSearchFiltered(null, bpKey, null, null) }
-                                } else Modifier
-                            )
+                        // Line 3: Uniform single-line aligned columns — fixed-width Birthplace | University (aligned directly under Heya)
+                        if (!bpDisplay.isNullOrBlank() || !uniDisplay.isNullOrBlank()) {
+                            if (!uniDisplay.isNullOrBlank()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (!bpDisplay.isNullOrBlank()) {
+                                        val bpSp = when {
+                                            bpDisplay.length >= 12 -> (baseMetaSp - 1.5f)
+                                            bpDisplay.length >= 10 -> (baseMetaSp - 1.0f)
+                                            else -> (baseMetaSp - 0.3f)
+                                        } * metaDamp
+                                        Text(
+                                            text = bpDisplay,
+                                            style = SumoTightTextStyle,
+                                            fontSize = bpSp.sp,
+                                            lineHeight = metaLineH,
+                                            color = if (bpKey != null) SumoColors.TextSecondary else SumoColors.MutedText,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier
+                                                .width(col1W)
+                                                .let { m -> if (bpKey != null) m.clickable { nav.openSearchFiltered(null, bpKey, null, null) } else m }
+                                        )
+                                    } else {
+                                        Spacer(Modifier.width(col1W))
+                                    }
+                                    val uniSp = when {
+                                        uniDisplay.length >= 8 -> (baseMetaSp - 1.2f)
+                                        uniDisplay.length >= 6 -> (baseMetaSp - 0.6f)
+                                        else -> (baseMetaSp - 0.2f)
+                                    } * metaDamp
+                                    Text(
+                                        text = uniDisplay,
+                                        style = SumoTightTextStyle,
+                                        fontSize = uniSp.sp,
+                                        lineHeight = metaLineH,
+                                        fontWeight = FontWeight.Medium,
+                                        color = SumoColors.AwardGold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clickable { nav.openSearchFiltered(null, null, null, uniDisplay) }
+                                    )
+                                }
+                            } else {
+                                Text(
+                                    text = bpDisplay!!,
+                                    style = SumoTightTextStyle,
+                                    fontSize = ((baseMetaSp - 0.2f) * metaDamp).sp,
+                                    lineHeight = metaLineH,
+                                    color = if (bpKey != null) SumoColors.TextSecondary else SumoColors.MutedText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = if (bpKey != null) {
+                                        Modifier.clickable { nav.openSearchFiltered(null, bpKey, null, null) }
+                                    } else Modifier
+                                )
+                            }
                         }
                     }
 
@@ -1282,7 +1322,8 @@ fun RikishiSummaryRow(
                         RikishiStatReadout(
                             stat = stat,
                             compact = compact,
-                            fontScale = fontScale
+                            fontScale = fontScale,
+                            modifier = Modifier.widthIn(min = if (compact) 56.dp else 64.dp)
                         )
                     }
                 }

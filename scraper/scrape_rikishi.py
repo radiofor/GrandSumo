@@ -12,7 +12,6 @@ import argparse
 import concurrent.futures
 import json
 import re
-from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from db import get_connection, now_iso, set_meta
@@ -24,11 +23,9 @@ from jp_utils import (
     parse_float_measure,
     parse_jp_basho,
     parse_jp_date,
-    split_name_and_kana,
     strip_tags,
 )
 from scrape_heya import (
-    DATA_DIR,
     DB_PATH,
     IMAGES_DIR,
     RAW_HTML_DIR,

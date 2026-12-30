@@ -7,7 +7,7 @@ import re
 import sqlite3
 from typing import Dict, Optional, Tuple
 
-from jp_utils import clean_text, kanji_to_int, normalize_search_text, parse_jp_date
+from jp_utils import clean_text, kanji_to_int, parse_jp_date
 
 DIVISION_NAME_TO_CODE = {
     "幕内": 1,

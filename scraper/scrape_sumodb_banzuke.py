@@ -574,7 +574,6 @@ class RikishiResolver:
             return official_rid
         if existing_rid is not None and existing_rid != official_rid:
             ex_info = self.rid_info.get(existing_rid, {})
-            off_info = self.rid_info.get(official_rid, {})
             # Only merge if the existing sumodb_id row does NOT have a different nsk_id!
             if ex_info.get("nsk_id") is None:
                 merge_rikishi_rows(self.conn, keep_id=official_rid, drop_id=existing_rid)

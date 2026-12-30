@@ -2492,7 +2492,6 @@ def enrich_basho_from_sumo_api(conn: sqlite3.Connection, basho_id: str) -> None:
 
 def enrich_active_rikishi_from_sumo_api(
     conn: sqlite3.Connection,
-    target_basho: str,
 ) -> Tuple[Set[int], Set[Tuple[int, str]]]:
     """Single-request Sumo-API active master sync: cross-links sumo_api_id/sumodb_id,
     backfills English metadata, full shikonaJp when missing given name, and missing
@@ -4421,7 +4420,7 @@ def main() -> None:
             touched.update(it_rids)
             extra_intai_bashos.update(it_bids)
             # 5b. Sumo-API active master (cross-links IDs & backfills English + historical measurements)
-            api_rids, api_meas = enrich_active_rikishi_from_sumo_api(conn, target_basho)
+            api_rids, api_meas = enrich_active_rikishi_from_sumo_api(conn)
             touched.update(api_rids)
             extra_meas_keys.update(api_meas)
             # 5c. JSA Official Active Profiles (authoritative height/weight, tokuiwaza, full shikona, promos, QA, related, portrait ETags)

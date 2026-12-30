@@ -11,7 +11,6 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -545,7 +544,6 @@ private fun computeRikishiAgeBadge(
     return null
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RikishiDetailScreen(
     db: SumoDatabase,
@@ -1290,7 +1288,6 @@ private class RikishiAwardBuckets(
     val kinboshi: List<BanzukeRow>
 )
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ProfileBasicTab(
     db: SumoDatabase,
@@ -2221,46 +2218,53 @@ private fun ProfileBasicTab(
                                         )
                                         Column(
                                             modifier = Modifier.weight(1f),
-                                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                                            verticalArrangement = Arrangement.spacedBy(3.5.dp)
                                         ) {
-                                            FlowRow(
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                verticalArrangement = Arrangement.spacedBy(2.dp),
-                                                itemVerticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Text(
-                                                    text = rel.targetShikona,
-                                                    style = SumoTightTextStyle,
-                                                    fontSize = 14.sp,
-                                                    lineHeight = 17.sp,
-                                                    color = if (rel.targetRikishiId != null) SumoColors.Link else SumoColors.Heading,
-                                                    fontWeight = FontWeight.Bold,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                if (!rel.targetRank.isNullOrBlank()) {
-                                                    Text(
-                                                        text = rel.targetRank,
-                                                        style = SumoTightTextStyle,
-                                                        fontSize = 11.sp,
-                                                        lineHeight = 14.sp,
-                                                        fontWeight = FontWeight.Medium,
-                                                        color = SumoColors.IndigoMid,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
+                                            Text(
+                                                text = rel.targetShikona,
+                                                style = SumoTightTextStyle,
+                                                fontSize = (14f * stageDamp).sp,
+                                                lineHeight = (17f * stageDamp).sp,
+                                                color = if (rel.targetRikishiId != null) SumoColors.Link else SumoColors.Heading,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            if (!rel.targetRank.isNullOrBlank() || !relDetail.isNullOrBlank()) {
+                                                val relLineH = (14f * stageDamp).sp
+                                                val rankColW = (92f * (basicFontScale * stageDamp).coerceIn(1f, 1.18f)).dp
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    if (!rel.targetRank.isNullOrBlank()) {
+                                                        val rSp = (if (rel.targetRank.length >= 9) 9.8f else 10.8f) * stageDamp
+                                                        Text(
+                                                            text = rel.targetRank,
+                                                            style = SumoTightTextStyle,
+                                                            fontSize = rSp.sp,
+                                                            lineHeight = relLineH,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = SumoColors.IndigoMid,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = if (!relDetail.isNullOrBlank()) Modifier.width(rankColW) else Modifier.weight(1f)
+                                                        )
+                                                    }
+                                                    if (!relDetail.isNullOrBlank()) {
+                                                        Text(
+                                                            text = relDetail,
+                                                            style = SumoTabularTextStyle,
+                                                            fontSize = (10.8f * stageDamp).sp,
+                                                            lineHeight = relLineH,
+                                                            color = SumoColors.MutedText,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.weight(1f)
+                                                        )
+                                                    }
                                                 }
-                                            }
-                                            if (!relDetail.isNullOrBlank()) {
-                                                Text(
-                                                    text = relDetail,
-                                                    style = SumoTightTextStyle,
-                                                    fontSize = 11.sp,
-                                                    lineHeight = 14.sp,
-                                                    color = SumoColors.MutedText,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
                                             }
                                         }
                                         if (rel.targetRikishiId != null) {
@@ -3208,7 +3212,6 @@ private fun ProfileMeasurementsTab(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ProfileH2HTab(
     db: SumoDatabase,
@@ -3283,7 +3286,7 @@ private fun ProfileH2HTab(
 
     val h2hLayout = LocalSumoWindowLayout.current
     val h2hHPad = h2hLayout.horizontalPadding
-    val h2hCols = if (h2hLayout.contentWidthDp >= 620.dp) 2 else 1
+    val h2hCols = if (h2hLayout.contentWidthDp >= 740.dp) 2 else 1
     val h2hFontScale = LocalDensity.current.fontScale
     val h2hDamp = denseFontDamp(h2hFontScale, targetMaxScale = 1.18f, minFloor = 0.58f)
     val h2hRows = remember(effectiveFiltered, h2hCols) { effectiveFiltered.chunked(h2hCols) }
@@ -3401,42 +3404,49 @@ private fun ProfileH2HTab(
                                         lineHeight = (18f * h2hDamp).sp,
                                         fontWeight = FontWeight.ExtraBold,
                                         color = SumoColors.Heading,
-                                        maxLines = 2,
+                                        maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.clickable { onOpenRikishi(item.opponentId) }
                                     )
-                                    FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                                        itemVerticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        if (hr != null) {
-                                            Text(
-                                                "最高位 $hr",
-                                                style = SumoTightTextStyle,
-                                                fontSize = (11f * h2hDamp).sp,
-                                                lineHeight = (14f * h2hDamp).sp,
-                                                color = SumoColors.TextSecondary,
-                                                fontWeight = FontWeight.Medium,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                        if (heyaLabel != null) {
+                                    if (hr != null || heyaLabel != null) {
+                                        val h2hRankW = (76f * (h2hFontScale * h2hDamp).coerceIn(1f, 1.15f)).dp
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
                                             if (hr != null) {
-                                                Text("·", style = SumoTightTextStyle, fontSize = (11f * h2hDamp).sp, color = SumoColors.BorderStrong)
+                                                val hrText = "最高位 $hr"
+                                                val hrSp = (if (hrText.length >= 8) 9.6f else 10.5f) * h2hDamp
+                                                Text(
+                                                    hrText,
+                                                    style = SumoTightTextStyle,
+                                                    fontSize = hrSp.sp,
+                                                    lineHeight = (14f * h2hDamp).sp,
+                                                    color = SumoColors.TextSecondary,
+                                                    fontWeight = FontWeight.Medium,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = if (heyaLabel != null) Modifier.width(h2hRankW) else Modifier.weight(1f)
+                                                )
+                                            } else {
+                                                Spacer(Modifier.width(h2hRankW))
                                             }
-                                            Text(
-                                                heyaLabel,
-                                                style = SumoTightTextStyle,
-                                                fontSize = (11f * h2hDamp).sp,
-                                                lineHeight = (14f * h2hDamp).sp,
-                                                color = SumoColors.Link,
-                                                fontWeight = FontWeight.Medium,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.clickable { nav.openHeyaByName(item.opponentHeyaName!!) }
-                                            )
+                                            if (heyaLabel != null) {
+                                                Text(
+                                                    heyaLabel,
+                                                    style = SumoTightTextStyle,
+                                                    fontSize = (10.5f * h2hDamp).sp,
+                                                    lineHeight = (14f * h2hDamp).sp,
+                                                    color = SumoColors.Link,
+                                                    fontWeight = FontWeight.Medium,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .clickable { nav.openHeyaByName(item.opponentHeyaName!!) }
+                                                )
+                                            }
                                         }
                                     }
                                     if (item.lastBashoId.isNotBlank()) {
@@ -3446,6 +3456,8 @@ private fun ProfileH2HTab(
                                             fontSize = (10.5f * h2hDamp).sp,
                                             lineHeight = (13.5f * h2hDamp).sp,
                                             color = SumoColors.MutedText,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.clickable { onOpenBanzuke(item.lastBashoId) }
                                         )
                                     }
@@ -3716,7 +3728,6 @@ private fun KimariteStatBarRow(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ProfileActionChipRow(
     label: String,

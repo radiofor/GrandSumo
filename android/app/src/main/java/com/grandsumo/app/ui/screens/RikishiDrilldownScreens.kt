@@ -8,7 +8,6 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -980,7 +979,6 @@ fun RikishiBashoScreen(
  * Dedicated Head-to-Head screen comparing Wrestler A vs Wrestler B with division breakdown,
  * win ratio bar, recent streak strip, and full chronological bout list.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RikishiOpponentScreen(
     db: SumoDatabase,
@@ -1664,7 +1662,6 @@ fun RikishiOpponentScreen(
 /**
  * All bouts won or lost by a specific kimarite for a given wrestler.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RikishiKimariteBoutsScreen(
     db: SumoDatabase,
@@ -1889,33 +1886,29 @@ fun RikishiKimariteBoutsScreen(
                             modifier = Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
-                                itemVerticalAlignment = Alignment.CenterVertically
-                            ) {
-                                if (!b.opponentRank.isNullOrBlank()) {
-                                    Text(
-                                        b.opponentRank,
-                                        style = SumoTightTextStyle,
-                                        fontSize = (10.5f * kimDamp).sp,
-                                        lineHeight = (13f * kimDamp).sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = SumoColors.IndigoMid,
-                                        maxLines = 2
-                                    )
+                            Text(
+                                text = oppName,
+                                style = SumoTightTextStyle,
+                                fontSize = ((if (oppName.length >= 6) 13.5f else 15f) * kimDamp).sp,
+                                lineHeight = (17.5f * kimDamp).sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = SumoColors.Heading,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.clickable(enabled = b.opponentId > 0) {
+                                    onOpenRikishi(b.opponentId)
                                 }
+                            )
+                            if (!b.opponentRank.isNullOrBlank()) {
                                 Text(
-                                    text = oppName,
+                                    b.opponentRank,
                                     style = SumoTightTextStyle,
-                                    fontSize = ((if (oppName.length >= 6) 13.5f else 15f) * kimDamp).sp,
-                                    lineHeight = (17.5f * kimDamp).sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = SumoColors.Heading,
-                                    maxLines = 2,
-                                    modifier = Modifier.clickable(enabled = b.opponentId > 0) {
-                                        onOpenRikishi(b.opponentId)
-                                    }
+                                    fontSize = (10.8f * kimDamp).sp,
+                                    lineHeight = (13.5f * kimDamp).sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = SumoColors.IndigoMid,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                             val myShort = cleanShikonaDisplay(b.myShikona).substringBefore(" ").substringBefore("\u3000")
@@ -1937,7 +1930,8 @@ fun RikishiKimariteBoutsScreen(
                                 fontSize = (11f * kimDamp).sp,
                                 lineHeight = (14f * kimDamp).sp,
                                 color = SumoColors.Link,
-                                maxLines = 2,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.clickable { nav.openRikishiBasho(rikishiId, b.bashoId) }
                             )
                         }

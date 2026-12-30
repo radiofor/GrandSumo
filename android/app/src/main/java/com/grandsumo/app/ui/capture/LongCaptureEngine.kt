@@ -183,9 +183,7 @@ class CaptureTarget(
 @Immutable
 data class CapturePromptState(
     val target: CaptureTarget,
-    val pageTitle: String,
     val totalCount: Int,
-    val loadedCount: Int,
     val maxAllowedCount: Int,
     val unit: String,
     val presets: List<Int>,
@@ -291,7 +289,6 @@ class LongCaptureController(
         }
         val alwaysFull = target.alwaysFullProvider()
         val totalCount = target.itemCountProvider()
-        val loadedCount = target.loadedCountProvider().coerceAtMost(totalCount.coerceAtLeast(0))
         val threshold = target.largeListThresholdProvider()
         if (!alwaysFull && totalCount > threshold) {
             val maxSelectable = target.maxSelectableCountProvider().coerceAtLeast(1)
@@ -313,9 +310,7 @@ class LongCaptureController(
 
             pendingPrompt = CapturePromptState(
                 target = target,
-                pageTitle = target.titleProvider(),
                 totalCount = totalCount,
-                loadedCount = loadedCount,
                 maxAllowedCount = maxAllowed,
                 unit = target.countUnitProvider(),
                 presets = validPresets,

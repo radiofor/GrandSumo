@@ -691,7 +691,6 @@ data class BootstrapProgress(
     val downloadedBytes: Long = 0L,
     val totalBytes: Long = 0L,
     val speedBytesPerSec: Long = 0L,
-    val resumedFromBytes: Long = 0L,
     val detailCount: Int = 0,
     val detailTotal: Int = 0
 )

@@ -15,7 +15,6 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -129,7 +128,6 @@ private data class BanzukeViewSnapshot(
     val events: BashoEvents?
 )
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun BanzukeScreen(
     db: SumoDatabase,
@@ -1131,7 +1129,6 @@ private fun EmptyBanzukeNotice(message: String) {
     SumoEmptyState(message = message)
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ClickableMetaLine(
     heyaName: String?,
@@ -1139,44 +1136,71 @@ private fun ClickableMetaLine(
     extraParts: List<String>
 ) {
     val nav = LocalSumoNavigator.current
+    val fontScale = LocalDensity.current.fontScale
+    val damp = denseFontDamp(fontScale, targetMaxScale = 1.15f, minFloor = 0.56f)
     val heyaDisplay = formatHeyaName(heyaName, withSuffix = false, compact = true)
     val bpDisplay = formatBirthplace(shusshin, compact = true)
     val bpKey = extractBirthplaceFilterKey(bpDisplay)
-    val entries = buildList<Pair<String, (() -> Unit)?>> {
-        if (!heyaDisplay.isNullOrBlank() && !heyaName.isNullOrBlank()) {
-            add(heyaDisplay to { nav.openHeyaByName(heyaName) })
-        }
-        if (!bpDisplay.isNullOrBlank()) {
-            add(bpDisplay to bpKey?.let { key -> { nav.openSearchFiltered(null, key, null, null) } })
-        }
-        extraParts.forEach { if (it.isNotBlank()) add(it to null) }
-    }
-    if (entries.isEmpty()) return
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-        itemVerticalAlignment = Alignment.CenterVertically
-    ) {
-        entries.forEachIndexed { idx, (txt, onClick) ->
-            if (idx > 0) {
-                Text("·", style = SumoTightTextStyle, fontSize = 11.sp, color = SumoColors.BorderStrong)
+    val hasHeya = !heyaDisplay.isNullOrBlank() && !heyaName.isNullOrBlank()
+    val hasBp = !bpDisplay.isNullOrBlank()
+    val cleanExtras = extraParts.filter { it.isNotBlank() }
+    if (!hasHeya && !hasBp && cleanExtras.isEmpty()) return
+
+    val lineH = (14.5f * damp).sp
+    val heyaColW = (58f * (fontScale * damp).coerceIn(1f, 1.15f)).dp
+
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        if (hasHeya || hasBp) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (hasHeya) {
+                    Text(
+                        text = heyaDisplay!!,
+                        style = SumoTightTextStyle,
+                        fontSize = ((if (heyaDisplay.length >= 6) 10.2f else 11.2f) * damp).sp,
+                        lineHeight = lineH,
+                        color = SumoColors.Link,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = (if (hasBp) Modifier.width(heyaColW) else Modifier.weight(1f))
+                            .clickable { nav.openHeyaByName(heyaName!!) }
+                    )
+                }
+                if (hasBp) {
+                    Text(
+                        text = bpDisplay!!,
+                        style = SumoTightTextStyle,
+                        fontSize = ((if (bpDisplay.length >= 12) 10.2f else 11.2f) * damp).sp,
+                        lineHeight = lineH,
+                        color = if (bpKey != null) SumoColors.Link else SumoColors.TextSecondary,
+                        fontWeight = if (bpKey != null) FontWeight.Medium else FontWeight.Normal,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f)
+                            .let { m -> if (bpKey != null) m.clickable { nav.openSearchFiltered(null, bpKey, null, null) } else m }
+                    )
+                }
             }
+        }
+        if (cleanExtras.isNotEmpty()) {
             Text(
-                text = txt,
-                style = SumoTightTextStyle,
-                fontSize = 11.5.sp,
-                lineHeight = 14.5.sp,
-                color = if (onClick != null) SumoColors.Link else SumoColors.TextSecondary,
-                fontWeight = if (onClick != null) FontWeight.Medium else FontWeight.Normal,
+                text = cleanExtras.joinToString(" · "),
+                style = SumoTabularTextStyle,
+                fontSize = (10.8f * damp).sp,
+                lineHeight = lineH,
+                color = SumoColors.MutedText,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun EventCardRow(
     db: SumoDatabase,

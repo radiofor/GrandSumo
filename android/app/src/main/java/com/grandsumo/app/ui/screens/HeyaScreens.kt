@@ -368,9 +368,10 @@ fun HeyaDetailScreen(
             detailContainerW - detailHPad * 2
         }
         val detailCompact = detailCardW < 355.dp
-        val detailStackRightBelow = detailCardW < 305.dp ||
-            (detailFontScale >= 1.15f && detailCardW < 330.dp) ||
-            (detailFontScale >= 1.38f && detailCardW < 385.dp) ||
+        val detailNameDamp = denseFontDamp(detailFontScale, targetMaxScale = 1.25f, minFloor = 0.65f)
+        val detailStackRightBelow = detailCardW < 315.dp ||
+            (detailFontScale >= 1.15f && detailCardW < 350.dp) ||
+            (detailFontScale >= 1.38f && detailCardW < 395.dp) ||
             (detailFontScale >= 1.60f && detailCardW < 440.dp)
         val staffRows = remember(staff, detailCols) { staff.chunked(detailCols) }
         val rosterRows = remember(roster, detailCols) { roster.chunked(detailCols) }
@@ -493,6 +494,7 @@ fun HeyaDetailScreen(
                                             ) {
                                                 Box(
                                                     modifier = Modifier
+                                                        .widthIn(min = (34f * (detailFontScale * detailDamp).coerceIn(1f, 1.18f)).dp)
                                                         .clip(SumoShapes.Xs)
                                                         .background(roleColors.pillBg)
                                                         .padding(horizontal = 5.dp, vertical = 2.dp),
@@ -512,11 +514,11 @@ fun HeyaDetailScreen(
                                                 Text(
                                                     text = s.name,
                                                     style = SumoTightTextStyle,
-                                                    fontSize = if (detailCompact) 14.sp else 14.5.sp,
-                                                    lineHeight = 17.5.sp,
+                                                    fontSize = ((if (detailCompact) 14f else 14.5f) * detailNameDamp).sp,
+                                                    lineHeight = (17.5f * detailNameDamp).sp,
                                                     fontWeight = FontWeight.Bold,
                                                     color = SumoColors.Heading,
-                                                    maxLines = 2,
+                                                    maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,
                                                     modifier = Modifier.weight(1f, fill = false)
                                                 )
@@ -525,10 +527,10 @@ fun HeyaDetailScreen(
                                                 Text(
                                                     text = metaLine,
                                                     style = SumoTightTextStyle,
-                                                    fontSize = 11.sp,
-                                                    lineHeight = 14.5.sp,
+                                                    fontSize = (11f * detailDamp).sp,
+                                                    lineHeight = (14.5f * detailDamp).sp,
                                                     color = SumoColors.MutedText,
-                                                    maxLines = 2,
+                                                    maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis
                                                 )
                                             }
@@ -634,10 +636,6 @@ fun HeyaDetailScreen(
                                     }
                                 }
 
-                                val metaLine = remember(uniDisplay, bpDisplay) {
-                                    listOfNotNull(uniDisplay, bpDisplay).joinToString(" · ")
-                                }
-
                                 GroupedRowSurface(
                                     position = pos,
                                     horizontalOuterPadding = outerPad,
@@ -671,11 +669,11 @@ fun HeyaDetailScreen(
                                             Text(
                                                 text = cleanName,
                                                 style = SumoTightTextStyle,
-                                                fontSize = if (detailCompact) 14.sp else 15.sp,
-                                                lineHeight = 18.sp,
+                                                fontSize = ((if (detailCompact) 14f else 15f) * detailNameDamp).sp,
+                                                lineHeight = (18f * detailNameDamp).sp,
                                                 fontWeight = FontWeight.ExtraBold,
                                                 color = SumoColors.Heading,
-                                                maxLines = 2,
+                                                maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                             Row(
@@ -701,16 +699,54 @@ fun HeyaDetailScreen(
                                                     )
                                                 }
                                             }
-                                            if (metaLine.isNotBlank()) {
-                                                Text(
-                                                    text = metaLine,
-                                                    style = SumoTightTextStyle,
-                                                    fontSize = 11.sp,
-                                                    lineHeight = 14.5.sp,
-                                                    color = SumoColors.MutedText,
-                                                    maxLines = 2,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
+                                            if (!bpDisplay.isNullOrBlank() || !uniDisplay.isNullOrBlank()) {
+                                                if (!uniDisplay.isNullOrBlank()) {
+                                                    val effMetaScale = (detailFontScale * detailDamp).coerceIn(1f, 1.15f)
+                                                    val bpColW = ((if (detailCompact && !detailStackRightBelow) 90f else 102f) * effMetaScale).dp
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        if (!bpDisplay.isNullOrBlank()) {
+                                                            val bpSp = (if (bpDisplay.length >= 11) 9.8f else 10.6f) * detailDamp
+                                                            Text(
+                                                                text = bpDisplay,
+                                                                style = SumoTightTextStyle,
+                                                                fontSize = bpSp.sp,
+                                                                lineHeight = (14f * detailDamp).sp,
+                                                                color = SumoColors.MutedText,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                                modifier = Modifier.width(bpColW)
+                                                            )
+                                                        } else {
+                                                            Spacer(Modifier.width(bpColW))
+                                                        }
+                                                        val uniSp = (if (uniDisplay.length >= 6) 9.8f else 10.6f) * detailDamp
+                                                        Text(
+                                                            text = uniDisplay,
+                                                            style = SumoTightTextStyle,
+                                                            fontSize = uniSp.sp,
+                                                            lineHeight = (14f * detailDamp).sp,
+                                                            fontWeight = FontWeight.Medium,
+                                                            color = SumoColors.AwardGold,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.weight(1f)
+                                                        )
+                                                    }
+                                                } else {
+                                                    Text(
+                                                        text = bpDisplay!!,
+                                                        style = SumoTightTextStyle,
+                                                        fontSize = (10.8f * detailDamp).sp,
+                                                        lineHeight = (14f * detailDamp).sp,
+                                                        color = SumoColors.MutedText,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
                                             }
                                             if (detailStackRightBelow) {
                                                 Text(

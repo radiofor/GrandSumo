@@ -7,7 +7,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
@@ -139,7 +138,6 @@ private val JP_COLLATOR: Collator by lazy {
     Collator.getInstance(Locale.JAPANESE).apply { strength = Collator.SECONDARY }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun KimariteListScreen(
     db: SumoDatabase,
@@ -402,7 +400,6 @@ fun KimariteListScreen(
 }
 
 /** Dedicated full-page Kimarite Detail Screen (SumoDB KimariteDetailScreen parity + recent offline bouts!). */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun KimariteDetailScreen(
     db: SumoDatabase,
@@ -1154,7 +1151,7 @@ fun RekidaiScreen(
                                     horizontalOuterPadding = outerPad,
                                     dividerStartPadding = 68.dp,
                                     dividerEndPadding = 12.dp,
-                                    accentBarColor = style.spineBgTop,
+                                    accentBarColor = style.portraitBorderColor,
                                     modifier = itemMod,
                                     onClick = { selected = item }
                                 ) {
@@ -2480,7 +2477,6 @@ private fun YushoRecordBadge(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun EncyclopediaClickableMeta(
     heyaName: String?,
@@ -2489,38 +2485,71 @@ private fun EncyclopediaClickableMeta(
     withHeyaSuffix: Boolean
 ) {
     val nav = LocalSumoNavigator.current
+    val fontScale = LocalDensity.current.fontScale
+    val damp = denseFontDamp(fontScale, targetMaxScale = 1.15f, minFloor = 0.56f)
     val heyaDisplay = formatHeyaName(heyaName, withSuffix = withHeyaSuffix, compact = true)
     val bpDisplay = formatBirthplace(shusshin, compact = true)
     val bpKey = extractBirthplaceFilterKey(bpDisplay)
-    val parts = buildList<Pair<String, (() -> Unit)?>> {
-        if (!heyaDisplay.isNullOrBlank() && !heyaName.isNullOrBlank()) {
-            add(heyaDisplay to { nav.openHeyaByName(heyaName) })
-        }
-        if (!bpDisplay.isNullOrBlank()) {
-            add(bpDisplay to bpKey?.let { key -> { nav.openSearchFiltered(null, key, null, null) } })
-        }
-        if (!extra.isNullOrBlank()) add(extra to null)
-    }
-    if (parts.isEmpty()) return
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-        itemVerticalAlignment = Alignment.CenterVertically
-    ) {
-        parts.forEachIndexed { idx, (txt, action) ->
-            if (idx > 0) {
-                Text("·", style = SumoTightTextStyle, fontSize = 11.sp, color = SumoColors.BorderStrong)
+    val hasHeya = !heyaDisplay.isNullOrBlank() && !heyaName.isNullOrBlank()
+    val hasBp = !bpDisplay.isNullOrBlank()
+    val hasExtra = !extra.isNullOrBlank()
+    if (!hasHeya && !hasBp && !hasExtra) return
+
+    val lineH = (14.5f * damp).sp
+    val heyaColW = ((if (withHeyaSuffix) 72f else 50f) * (fontScale * damp).coerceIn(1f, 1.15f)).dp
+
+    // Uniform single-line aligned columns (fixed Heya column -> ruler-straight Birthplace column; extra on dedicated line)
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        if (hasHeya || hasBp) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (hasHeya) {
+                    val heyaSp = (if (heyaDisplay!!.length >= 5) 10f else 11f) * damp
+                    Text(
+                        text = heyaDisplay,
+                        style = SumoTightTextStyle,
+                        fontSize = heyaSp.sp,
+                        lineHeight = lineH,
+                        fontWeight = FontWeight.SemiBold,
+                        color = SumoColors.Link,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = (if (hasBp) Modifier.width(heyaColW) else Modifier.weight(1f))
+                            .padding(vertical = 0.5.dp)
+                            .clickable { nav.openHeyaByName(heyaName!!) }
+                    )
+                }
+                if (hasBp) {
+                    val bpSp = (if (bpDisplay!!.length >= 12) 10f else 11f) * damp
+                    Text(
+                        text = bpDisplay,
+                        style = SumoTightTextStyle,
+                        fontSize = bpSp.sp,
+                        lineHeight = lineH,
+                        fontWeight = FontWeight.Normal,
+                        color = if (bpKey != null) SumoColors.Link else SumoColors.MutedText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(vertical = 0.5.dp)
+                            .let { m -> if (bpKey != null) m.clickable { nav.openSearchFiltered(null, bpKey, null, null) } else m }
+                    )
+                }
             }
+        }
+        if (hasExtra) {
             Text(
-                text = txt,
+                text = extra!!,
                 style = SumoTightTextStyle,
-                fontSize = 11.sp,
-                lineHeight = 14.5.sp,
-                fontWeight = if (idx == 0 && !heyaDisplay.isNullOrBlank()) FontWeight.SemiBold else FontWeight.Normal,
-                color = if (action != null) SumoColors.Link else SumoColors.MutedText,
-                modifier = Modifier
-                    .padding(vertical = 0.5.dp)
-                    .let { m -> if (action != null) m.clickable(onClick = action) else m }
+                fontSize = (10.5f * damp).sp,
+                lineHeight = lineH,
+                color = SumoColors.MutedText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
@@ -3146,8 +3175,8 @@ fun RecordsScreen(
 
 /**
  * Dedicated editorial leaderboard row for RecordsScreen:
- * Left Rank Spine (`LeaderboardRankBadge`) · Compact 4:5 Portrait · Clean Shikona & `·`-separated
- * metadata · Borderless Right Tabular Hero Metric (`HeroMetricBlock`).
+ * Left Rank Spine (`LeaderboardRankBadge`) · Compact 4:5 Portrait · Clean Shikona & aligned
+ * Rank | Heya / Birthplace metadata · Borderless Right Tabular Hero Metric (`HeroMetricBlock`).
  */
 @Composable
 private fun RecordsLeaderboardRow(
@@ -3163,11 +3192,13 @@ private fun RecordsLeaderboardRow(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
+    val nav = LocalSumoNavigator.current
     val fontScale = LocalDensity.current.fontScale
     val compact = cardWidthDp < 355.dp
-    val metricDamp = denseFontDamp(fontScale, targetMaxScale = 1.18f, minFloor = 0.60f)
+    val metricDamp = denseFontDamp(fontScale, targetMaxScale = 1.15f, minFloor = 0.56f)
     val stackMetricBelow = cardWidthDp < 315.dp ||
-        (fontScale >= 1.25f && cardWidthDp < 350.dp) ||
+        (fontScale >= 1.15f && cardWidthDp < 350.dp) ||
+        (fontScale >= 1.35f && cardWidthDp < 395.dp) ||
         (fontScale >= 1.48f && cardWidthDp < 420.dp)
     val isActive = !r.isRetired && !r.currentRank.isNullOrBlank()
     val cleanName = remember(r.shikona) { cleanShikonaDisplay(r.shikona) }
@@ -3176,10 +3207,11 @@ private fun RecordsLeaderboardRow(
         else normalizeCompactRankName(r.highestRank)
     }
     val heyaDisplay = remember(r.heyaName) { formatHeyaName(r.heyaName, withSuffix = false, compact = true) }
+    val hasHeya = !heyaDisplay.isNullOrBlank() && !r.heyaName.isNullOrBlank()
     val bpDisplay = remember(r.shusshin) { formatBirthplace(r.shusshin, compact = true) }
-    val metaLine = remember(rankLabel, heyaDisplay, bpDisplay) {
-        listOfNotNull(rankLabel, heyaDisplay, bpDisplay).joinToString(" · ")
-    }
+    val bpKey = remember(bpDisplay) { extractBirthplaceFilterKey(bpDisplay) }
+    val baseMetaSp = if (compact) 10.5f else 11f
+    val metaLineH = (14f * metricDamp).sp
     val metricAccent = when (rank) {
         1 -> SumoColors.AwardGold
         2 -> SumoColors.Silver
@@ -3206,7 +3238,7 @@ private fun RecordsLeaderboardRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .defaultMinSize(minHeight = 68.dp)
-                .padding(start = 10.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
+                .padding(start = 11.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(9.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -3235,11 +3267,11 @@ private fun RecordsLeaderboardRow(
                     Text(
                         text = cleanName,
                         style = SumoTightTextStyle,
-                        fontSize = if (compact) 14.sp else 15.sp,
-                        lineHeight = 18.sp,
+                        fontSize = ((if (compact) 14f else 15f) * denseFontDamp(fontScale, 1.25f, 0.65f)).sp,
+                        lineHeight = (18f * denseFontDamp(fontScale, 1.25f, 0.65f)).sp,
                         fontWeight = FontWeight.Bold,
                         color = SumoColors.Heading,
-                        maxLines = 2,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
@@ -3264,15 +3296,65 @@ private fun RecordsLeaderboardRow(
                         }
                     }
                 }
-                if (metaLine.isNotBlank()) {
+                // Uniform single-line aligned columns: fixed-width Rank | Heya (0dp drift across all 12 record modes)
+                if (!rankLabel.isNullOrBlank() || hasHeya) {
+                    val effMetaScale = (fontScale * metricDamp).coerceIn(1f, 1.15f)
+                    val rankColW = ((if (compact && !stackMetricBelow) 72f else 84f) * effMetaScale).dp
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (!rankLabel.isNullOrBlank()) {
+                            val rSp = when {
+                                rankLabel.length >= 9 -> (baseMetaSp - 1.1f)
+                                rankLabel.length >= 7 -> (baseMetaSp - 0.6f)
+                                else -> baseMetaSp
+                            } * metricDamp
+                            Text(
+                                text = rankLabel,
+                                style = SumoTightTextStyle,
+                                fontSize = rSp.sp,
+                                lineHeight = metaLineH,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isActive) SumoColors.Indigo else SumoColors.TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = if (hasHeya) Modifier.width(rankColW) else Modifier.weight(1f)
+                            )
+                        } else {
+                            Spacer(Modifier.width(rankColW))
+                        }
+                        if (hasHeya) {
+                            Text(
+                                text = heyaDisplay!!,
+                                style = SumoTightTextStyle,
+                                fontSize = (baseMetaSp * metricDamp).sp,
+                                lineHeight = metaLineH,
+                                fontWeight = FontWeight.Medium,
+                                color = SumoColors.Link,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { nav.openHeyaByName(r.heyaName!!) }
+                            )
+                        }
+                    }
+                }
+                // Dedicated single-line Birthplace (uniform row height, never wraps unevenly)
+                if (!bpDisplay.isNullOrBlank()) {
                     Text(
-                        text = metaLine,
+                        text = bpDisplay,
                         style = SumoTightTextStyle,
-                        fontSize = if (compact) 10.5.sp else 11.sp,
-                        lineHeight = 14.5.sp,
+                        fontSize = ((baseMetaSp - 0.3f) * metricDamp).sp,
+                        lineHeight = metaLineH,
                         color = SumoColors.MutedText,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = if (bpKey != null) {
+                            Modifier.clickable { nav.openSearchFiltered(null, bpKey, null, null) }
+                        } else Modifier
                     )
                 }
                 if (stackMetricBelow) {
@@ -3302,7 +3384,8 @@ private fun RecordsLeaderboardRow(
                         metricValue.length >= 6 -> 15.5f
                         compact -> 16.5f
                         else -> 18f
-                    }
+                    },
+                    modifier = Modifier.widthIn(min = if (compact) 58.dp else 66.dp)
                 )
             }
         }
