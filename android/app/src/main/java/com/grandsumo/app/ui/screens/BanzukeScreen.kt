@@ -370,13 +370,13 @@ fun BanzukeScreen(
             ) {
         // Division & Event Grid (1 row of 11 on wide landscape tablets >= 880dp at normal scale; 2 rows otherwise)
         val row1Divs = remember { DivisionNames.ALL.take(6) }
-        val row2Tabs = remember(events) {
+        val row2Tabs = remember {
             listOf(
                 7 to "前相撲",
                 8 to "番付外",
-                101 to "改名${events?.kaimei?.size?.let { if (it > 0) "($it)" else "" } ?: ""}",
-                102 to "新弟子${events?.shindeshi?.size?.let { if (it > 0) "($it)" else "" } ?: ""}",
-                103 to "引退${events?.intai?.size?.let { if (it > 0) "($it)" else "" } ?: ""}"
+                101 to "改名",
+                102 to "新弟子",
+                103 to "引退"
             )
         }
         val singleRowDivs = layout.contentWidthDp >= 880.dp && bzFontScale <= 1.25f
@@ -537,15 +537,15 @@ fun BanzukeScreen(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         RankDeltaBadge(movement = null, isDivisionDebut = true)
-                        Text("新昇段", style = SumoTightTextStyle, fontSize = 11.sp, lineHeight = 13.sp, color = SumoColors.MutedText)
+                        Text("新昇進", style = SumoTightTextStyle, fontSize = 11.sp, lineHeight = 13.sp, color = SumoColors.MutedText)
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         RankDeltaBadge(movement = null, isNewHighestRank = true)
-                        Text("新最高位", style = SumoTightTextStyle, fontSize = 11.sp, lineHeight = 13.sp, color = SumoColors.MutedText)
+                        Text("最高位更新", style = SumoTightTextStyle, fontSize = 11.sp, lineHeight = 13.sp, color = SumoColors.MutedText)
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         RankDeltaBadge(movement = null, isRePromotion = true)
-                        Text("再昇段", style = SumoTightTextStyle, fontSize = 11.sp, lineHeight = 13.sp, color = SumoColors.MutedText)
+                        Text("再昇進", style = SumoTightTextStyle, fontSize = 11.sp, lineHeight = 13.sp, color = SumoColors.MutedText)
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         RankDeltaBadge(movement = "up")
@@ -553,7 +553,7 @@ fun BanzukeScreen(
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         RankDeltaBadge(movement = "down")
-                        Text("降下", style = SumoTightTextStyle, fontSize = 11.sp, lineHeight = 13.sp, color = SumoColors.MutedText)
+                        Text("下降", style = SumoTightTextStyle, fontSize = 11.sp, lineHeight = 13.sp, color = SumoColors.MutedText)
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         RankDeltaBadge(movement = null, isRetiredAtBasho = true)
@@ -712,7 +712,7 @@ fun BanzukeScreen(
                 if (snapPairedRows.isEmpty()) {
                     item(key = "bz_empty", contentType = "empty") {
                         SumoEmptyState(
-                            message = if (filterHeya != null || filterPref != null) "絞り込み条件に該当する力士はいません" else "この段位の番付データはありません",
+                            message = if (filterHeya != null || filterPref != null) "絞り込み条件に該当する力士はいません" else "この階級の番付データはありません",
                             actionLabel = if (filterHeya != null || filterPref != null) "絞り込みを解除" else null,
                             onAction = if (filterHeya != null || filterPref != null) {
                                 { filterHeya = null; filterPref = null }
@@ -737,7 +737,7 @@ fun BanzukeScreen(
             } else if (snapDiv in 7..8) {
                 item(key = "div78_hdr", contentType = "section_banner") { SectionBanner(DivisionNames.nameOf(snapDiv), "${snapFilteredRows.size}名", horizontalPadding = screenHPad) }
                 if (snapFilteredRows.isEmpty()) {
-                    item(key = "div78_empty", contentType = "empty") { EmptyBanzukeNotice("この段位の該当力士はありません") }
+                    item(key = "div78_empty", contentType = "empty") { EmptyBanzukeNotice("この階級の該当力士はありません") }
                 }
                 items(
                     items = simpleRows,
@@ -823,6 +823,15 @@ fun BanzukeScreen(
                 }
             } else if (snapDiv == 101) {
                 val list = snapEvents?.kaimei.orEmpty()
+                val kaimeiOldNameColW = run {
+                    val maxUnits = list.maxOfOrNull { k ->
+                        val s = cleanShikonaDisplay(k.oldShikona ?: "").ifBlank { k.oldShikona ?: "" }
+                        s.sumOf { ch -> if (ch.code < 128) 6 else 10 }
+                    } ?: 30
+                    val effScale = (bzFontScale * denseFontDamp(bzFontScale, targetMaxScale = 1.18f, minFloor = 0.60f)).coerceAtLeast(1f)
+                    val maxDp = if (simpleCols > 1) 82f else 98f
+                    ((maxUnits * 1.38f + 4f).coerceIn(48f, maxDp) * effScale).dp
+                }
                 item(key = "km_hdr", contentType = "section_banner") { SectionBanner("改名力士一覧", "${list.size}名", horizontalPadding = screenHPad) }
                 if (list.isEmpty()) {
                     item(key = "km_empty", contentType = "empty") { EmptyBanzukeNotice("この場所の改名力士データはありません") }
@@ -838,20 +847,23 @@ fun BanzukeScreen(
                         horizontalSpacing = 8.dp,
                         modifier = Modifier.padding(horizontal = screenHPad)
                     ) { k, itemMod ->
-                        val extra = remember(k.highestRank, k.rankJp) {
+                        val highestLabel = remember(k.highestRank, k.rankJp) {
                             val hr = normalizeCompactRankName(k.highestRank)
                             val cur = k.rankJp?.removePrefix("東")?.removePrefix("西")?.trim()
-                            if (hr != null && hr != cur) listOf("最高位 $hr") else emptyList()
+                            if (hr != null && hr != cur) "最高位 $hr" else null
                         }
                         EventCardRow(
                             db = db,
                             thumbPath = k.thumbLocalPath,
-                            badge = k.rankJp,
+                            rankLabel = k.rankJp,
+                            hasRankColumn = true,
                             primary = k.newShikona,
                             oldShikona = k.oldShikona,
+                            oldNameColWidth = kaimeiOldNameColW,
                             heyaName = k.heyaName,
                             shusshin = k.shusshin,
-                            extraParts = extra,
+                            secondaryMeta = highestLabel,
+                            compactCard = simpleCols > 1,
                             modifier = itemMod,
                             useOuterHorizontalPadding = false,
                             onClick = k.rikishiId?.let { rid -> { onOpenRikishi(rid) } }
@@ -875,19 +887,22 @@ fun BanzukeScreen(
                         horizontalSpacing = 8.dp,
                         modifier = Modifier.padding(horizontal = screenHPad)
                     ) { s, itemMod ->
-                        val extra = remember(s.birthDateRaw, s.highestRank) {
-                            val notableRank = normalizeCompactRankName(s.highestRank)
+                        val birthLabel = remember(s.birthDateRaw) { formatBirthDateJp(s.birthDateRaw, null) }
+                        val highestLabel = remember(s.highestRank) {
+                            normalizeCompactRankName(s.highestRank)
                                 ?.takeIf { !it.contains("前相撲") && !it.contains("番付外") }
-                            listOfNotNull(formatBirthDateJp(s.birthDateRaw, null), notableRank?.let { "最高位 $it" })
+                                ?.let { "最高位 $it" }
                         }
                         EventCardRow(
                             db = db,
                             thumbPath = s.thumbLocalPath,
-                            badge = null,
+                            rankLabel = null,
                             primary = s.shikona,
                             heyaName = s.heyaName,
                             shusshin = s.shusshin,
-                            extraParts = extra,
+                            primaryMetaRight = birthLabel,
+                            secondaryMeta = highestLabel,
+                            compactCard = simpleCols > 1,
                             modifier = itemMod,
                             useOuterHorizontalPadding = false,
                             onClick = s.rikishiId?.let { rid -> { onOpenRikishi(rid) } }
@@ -911,10 +926,10 @@ fun BanzukeScreen(
                         horizontalSpacing = 8.dp,
                         modifier = Modifier.padding(horizontal = screenHPad)
                     ) { itRow, itemMod ->
-                        val extra = remember(itRow.highestRank, itRow.rankJp) {
+                        val highestLabel = remember(itRow.highestRank, itRow.rankJp) {
                             val hr = normalizeCompactRankName(itRow.highestRank)
                             val cur = itRow.rankJp?.removePrefix("東")?.removePrefix("西")?.trim()
-                            if (hr != null && hr != cur) listOf("最高位 $hr") else emptyList()
+                            if (hr != null && hr != cur) "最高位 $hr" else null
                         }
                         val careerStat = remember(itRow.careerWins, itRow.careerLosses) {
                             if (itRow.careerWins != null && itRow.careerLosses != null) {
@@ -924,12 +939,14 @@ fun BanzukeScreen(
                         EventCardRow(
                             db = db,
                             thumbPath = itRow.thumbLocalPath,
-                            badge = itRow.rankJp,
+                            rankLabel = itRow.rankJp,
+                            hasRankColumn = true,
                             primary = itRow.shikona,
                             heyaName = itRow.heyaName,
                             shusshin = itRow.shusshin,
-                            extraParts = extra,
+                            secondaryMeta = highestLabel,
                             trailingStat = careerStat,
+                            compactCard = simpleCols > 1,
                             modifier = itemMod,
                             useOuterHorizontalPadding = false,
                             onClick = itRow.rikishiId?.let { rid -> { onOpenRikishi(rid) } }
@@ -965,13 +982,7 @@ private fun BanzukeDivisionTab(
     onClick: () -> Unit
 ) {
     val fontScale = LocalDensity.current.fontScale
-    val baseFontSp = when {
-        label.length >= 7 -> 9f
-        label.length >= 6 -> 9.5f
-        label.length == 5 -> 10.5f
-        else -> 11.5f
-    }
-    val fontSp = (baseFontSp * denseFontDamp(fontScale, targetMaxScale = 1.12f, minFloor = 0.56f)).sp
+    val fontSp = (11.5f * denseFontDamp(fontScale, targetMaxScale = 1.12f, minFloor = 0.56f)).sp
     Box(
         modifier = modifier
             .heightIn(min = 32.dp)
@@ -1151,6 +1162,8 @@ private fun ClickableMetaLine(
                         modifier = (if (hasBp) Modifier.width(heyaColW) else Modifier.weight(1f))
                             .clickable { nav.openHeyaByName(heyaName!!) }
                     )
+                } else if (hasBp) {
+                    Spacer(Modifier.width(heyaColW))
                 }
                 if (hasBp) {
                     Text(
@@ -1183,21 +1196,44 @@ private fun ClickableMetaLine(
 private fun EventCardRow(
     db: SumoDatabase,
     thumbPath: String?,
-    badge: String?,
+    rankLabel: String?,
+    hasRankColumn: Boolean = false,
     primary: String,
     oldShikona: String? = null,
+    oldNameColWidth: Dp = 76.dp,
     heyaName: String?,
     shusshin: String?,
-    extraParts: List<String>,
+    primaryMetaRight: String? = null,
+    secondaryMeta: String? = null,
     trailingStat: String? = null,
+    compactCard: Boolean = false,
     modifier: Modifier = Modifier,
     useOuterHorizontalPadding: Boolean = true,
     onClick: (() -> Unit)?
 ) {
-    val cleanPrimary = cleanShikonaDisplay(primary).ifBlank { primary }
-    val cleanOld = oldShikona?.let(::cleanShikonaDisplay)?.ifBlank { null }
+    val nav = LocalSumoNavigator.current
+    val cleanPrimary = remember(primary) { cleanShikonaDisplay(primary).ifBlank { primary } }
+    val cleanOld = remember(oldShikona) { oldShikona?.let(::cleanShikonaDisplay)?.ifBlank { null } }
+    val heyaDisplay = remember(heyaName) { formatHeyaName(heyaName, withSuffix = false, compact = true) }
+    val bpDisplay = remember(shusshin) { formatBirthplace(shusshin, compact = true) }
+    val bpKey = remember(bpDisplay) { extractBirthplaceFilterKey(bpDisplay) }
+    val hasRank = !rankLabel.isNullOrBlank()
+    val hasHeya = !heyaDisplay.isNullOrBlank() && !heyaName.isNullOrBlank()
+    val hasBp = !bpDisplay.isNullOrBlank()
+    val hasPrimaryMetaRight = !primaryMetaRight.isNullOrBlank()
+    val hasSecondaryMeta = !secondaryMeta.isNullOrBlank()
+
     val evHPad = LocalSumoWindowLayout.current.horizontalPadding
-    val evStatDamp = denseFontDamp(LocalDensity.current.fontScale, targetMaxScale = 1.18f, minFloor = 0.60f)
+    val fontScale = LocalDensity.current.fontScale
+    val evDamp = denseFontDamp(fontScale, targetMaxScale = 1.15f, minFloor = 0.56f)
+    val evNameDamp = denseFontDamp(fontScale, targetMaxScale = 1.18f, minFloor = 0.60f)
+    val effScale = (fontScale * evDamp).coerceIn(1f, 1.15f)
+    // Unified 2-column rail matching SearchScreen / HeyaDetailScreen:
+    //   With rank (改名 / 引退): Line 2 = [Rank (col1W)] | [Heya], Line 3 = [Birthplace (col1W)] | [HighestRank]
+    //   Without rank (新弟子):    Line 2 = [Heya (col1W)] | [BirthDate], Line 3 = [Birthplace (col1W)] | [HighestRank]
+    val col1W = ((if (compactCard) 104f else 112f) * effScale).dp
+    val metaLineH = (14.5f * evDamp).sp
+
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -1224,67 +1260,56 @@ private fun EventCardRow(
             alignment = Alignment.TopCenter,
             placeholderText = cleanPrimary
         )
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.5.dp)) {
+            // Line 1: Strictly aligned Name (or OldShikona -> NewShikona) + right-aligned career stat
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                FlowRow(
-                    modifier = Modifier.weight(1f),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                    itemVerticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (!badge.isNullOrBlank()) {
-                        Box(
-                            modifier = Modifier
-                                .clip(BZ_SHAPE_4)
-                                .background(SumoColors.IndigoSoft)
-                                .padding(horizontal = 5.dp, vertical = 2.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                badge,
-                                style = SumoTightTextStyle,
-                                fontSize = 10.sp,
-                                lineHeight = 12.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = SumoColors.Indigo
-                            )
-                        }
+                if (cleanOld != null) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Text(
+                            text = cleanOld,
+                            style = SumoTightTextStyle,
+                            fontSize = (13.5f * evNameDamp).sp,
+                            lineHeight = (16.5f * evNameDamp).sp,
+                            fontWeight = FontWeight.Medium,
+                            color = SumoColors.MutedText,
+                            modifier = Modifier.width(oldNameColWidth)
+                        )
+                        HorizontalArrowGlyph(color = SumoColors.MutedText, size = 11.5.dp)
+                        Text(
+                            text = cleanPrimary,
+                            style = SumoTightTextStyle,
+                            fontSize = (14.5f * evNameDamp).sp,
+                            lineHeight = (17.5f * evNameDamp).sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (onClick != null) SumoColors.Link else SumoColors.Heading,
+                            modifier = Modifier.weight(1f)
+                        )
                     }
-                    if (cleanOld != null) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Text(
-                                cleanOld,
-                                style = SumoTightTextStyle,
-                                fontSize = 13.5.sp,
-                                lineHeight = 16.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = SumoColors.MutedText
-                            )
-                            HorizontalArrowGlyph(color = SumoColors.MutedText, size = 12.dp)
-                        }
-                    }
+                } else {
                     Text(
-                        cleanPrimary,
+                        text = cleanPrimary,
                         style = SumoTightTextStyle,
-                        fontSize = 14.5.sp,
-                        lineHeight = 17.sp,
+                        fontSize = (14.5f * evNameDamp).sp,
+                        lineHeight = (17.5f * evNameDamp).sp,
                         fontWeight = FontWeight.Bold,
-                        color = if (onClick != null) SumoColors.Link else SumoColors.Heading
+                        color = if (onClick != null) SumoColors.Link else SumoColors.Heading,
+                        modifier = Modifier.weight(1f)
                     )
                 }
                 if (!trailingStat.isNullOrBlank()) {
                     Text(
                         text = trailingStat,
                         style = SumoTabularTextStyle,
-                        fontSize = (11.5f * evStatDamp).sp,
-                        lineHeight = (14f * evStatDamp).sp,
+                        fontSize = (11.5f * evNameDamp).sp,
+                        lineHeight = (14f * evNameDamp).sp,
                         fontWeight = FontWeight.Bold,
                         color = SumoColors.Indigo,
                         maxLines = 1,
@@ -1292,10 +1317,127 @@ private fun EventCardRow(
                     )
                 }
             }
-            ClickableMetaLine(heyaName = heyaName, shusshin = shusshin, extraParts = extraParts)
+
+            // Line 2: Strictly aligned [Rank | Heya] (改名/引退) or [Heya | BirthDate] (新弟子)
+            val useRankRow = hasRankColumn || hasRank
+            val showLine2 = if (useRankRow) (hasRank || hasHeya) else (hasHeya || hasPrimaryMetaRight)
+            if (showLine2) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (useRankRow) {
+                        if (hasRank) {
+                            Box(
+                                modifier = if (hasHeya) Modifier.width(col1W) else Modifier.weight(1f),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                val rankStyle = remember(rankLabel) {
+                                    styleForRankTier(resolveSumoRankTier(null, rankLabel!!))
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(BZ_SHAPE_4)
+                                        .background(rankStyle.cardBgTop)
+                                        .border(0.6.dp, rankStyle.cardBorderColor.copy(alpha = 0.45f), BZ_SHAPE_4)
+                                        .padding(horizontal = 5.dp, vertical = 1.5.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = rankLabel!!,
+                                        style = SumoTightTextStyle,
+                                        fontSize = (10.2f * evDamp).sp,
+                                        lineHeight = (12.8f * evDamp).sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = rankStyle.rankLabelColor
+                                    )
+                                }
+                            }
+                        } else {
+                            Spacer(Modifier.width(col1W))
+                        }
+                        if (hasHeya) {
+                            Text(
+                                text = heyaDisplay!!,
+                                style = SumoTightTextStyle,
+                                fontSize = (11.2f * evDamp).sp,
+                                lineHeight = metaLineH,
+                                color = SumoColors.Link,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { nav.openHeyaByName(heyaName!!) }
+                            )
+                        }
+                    } else {
+                        if (hasHeya) {
+                            Text(
+                                text = heyaDisplay!!,
+                                style = SumoTightTextStyle,
+                                fontSize = (11.2f * evDamp).sp,
+                                lineHeight = metaLineH,
+                                color = SumoColors.Link,
+                                fontWeight = FontWeight.Medium,
+                                modifier = (if (hasPrimaryMetaRight) Modifier.width(col1W) else Modifier.weight(1f))
+                                    .clickable { nav.openHeyaByName(heyaName!!) }
+                            )
+                        } else if (hasPrimaryMetaRight) {
+                            Spacer(Modifier.width(col1W))
+                        }
+                        if (hasPrimaryMetaRight) {
+                            Text(
+                                text = primaryMetaRight!!,
+                                style = SumoTabularTextStyle,
+                                fontSize = (11f * evDamp).sp,
+                                lineHeight = metaLineH,
+                                color = SumoColors.MutedText,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Line 3: Strictly aligned [Birthplace | HighestRank]
+            if (hasBp || hasSecondaryMeta) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (hasBp) {
+                        Text(
+                            text = bpDisplay!!,
+                            style = SumoTightTextStyle,
+                            fontSize = (11f * evDamp).sp,
+                            lineHeight = metaLineH,
+                            color = if (bpKey != null) SumoColors.Link else SumoColors.MutedText,
+                            fontWeight = if (bpKey != null) FontWeight.Medium else FontWeight.Normal,
+                            modifier = (if (hasSecondaryMeta) Modifier.width(col1W) else Modifier.weight(1f))
+                                .let { m -> if (bpKey != null) m.clickable { nav.openSearchFiltered(null, bpKey, null, null) } else m }
+                        )
+                    } else {
+                        Spacer(Modifier.width(col1W))
+                    }
+                    if (hasSecondaryMeta) {
+                        Text(
+                            text = secondaryMeta!!,
+                            style = SumoTightTextStyle,
+                            fontSize = (11f * evDamp).sp,
+                            lineHeight = metaLineH,
+                            color = SumoColors.TextSecondary,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
         }
         if (onClick != null) {
             ChevronGlyph(isLeft = false, color = SumoColors.MutedText, size = 11.dp)
+        } else {
+            Spacer(Modifier.width(11.dp))
         }
     }
 }

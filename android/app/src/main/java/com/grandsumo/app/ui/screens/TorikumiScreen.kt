@@ -765,7 +765,33 @@ fun TorikumiScreen(
                     tkContainerW - screenHPad * 2
                 }
                 val raceDamp = denseFontDamp(tkFontScale, targetMaxScale = 1.15f, minFloor = 0.56f)
+                val effRaceScale = (tkFontScale * raceDamp).coerceIn(1f, 1.15f)
                 val compactRaceCard = raceCardW < 420.dp
+                val raceRankW = remember(snapRace, compactRaceCard, effRaceScale) {
+                    val maxRender = snapRace.maxOfOrNull { item ->
+                        val sp = when {
+                            item.rankShortJp.length >= 6 -> 8.5f
+                            item.rankShortJp.length == 5 -> 9.5f
+                            item.rankShortJp.length == 4 -> 10f
+                            else -> 11f
+                        }
+                        item.rankShortJp.sumOf { ch -> if (ch.code < 128) (sp * 0.62f).toDouble() else sp.toDouble() }.toFloat()
+                    } ?: 42f
+                    ((maxRender + 4f).coerceIn(if (compactRaceCard) 42f else 50f, if (compactRaceCard) 58f else 66f) * effRaceScale).dp
+                }
+                val raceNameW = remember(snapRace, compactRaceCard, effRaceScale) {
+                    val maxRender = snapRace.maxOfOrNull { item ->
+                        val sn = item.shikona.substringBefore(" ")
+                        val sp = when {
+                            sn.length >= 6 -> 10.5f
+                            sn.length == 5 -> 11.5f
+                            else -> 12.5f
+                        }
+                        sn.sumOf { ch -> if (ch.code < 128) (sp * 0.62f).toDouble() else (sp * 1.04f).toDouble() }.toFloat()
+                    } ?: 64f
+                    ((maxRender + 4f).coerceIn(if (compactRaceCard) 66f else 78f, if (compactRaceCard) 84f else 98f) * effRaceScale).dp
+                }
+                val raceWlW = ((if (compactRaceCard) 38f else 42f) * effRaceScale).dp
                 val grouped = remember(snapRace, snapDiv) {
                     if (snapDiv <= 2) {
                         snapRace.groupBy { "${it.wins}勝" }
@@ -791,7 +817,7 @@ fun TorikumiScreen(
                         }
                         if (snapRace.isEmpty()) {
                             item(key = "race_empty", contentType = "empty") {
-                                SumoEmptyState(message = "この段位の優勝争いデータはありません")
+                                SumoEmptyState(message = "この階級の優勝争いデータはありません")
                             }
                         }
                         grouped.forEach { (groupLabel, list) ->
@@ -845,7 +871,7 @@ fun TorikumiScreen(
                                             fontSize = raceRankSp,
                                             lineHeight = (raceRankSp.value + 2f).sp,
                                             color = SumoColors.MutedText,
-                                            modifier = Modifier.widthIn(min = if (compactRaceCard) 44.dp else 54.dp)
+                                            modifier = Modifier.width(raceRankW)
                                         )
                                         val raceNameBase = when {
                                             shortName.length >= 6 -> 10.5f
@@ -860,7 +886,7 @@ fun TorikumiScreen(
                                             lineHeight = (raceNameSp.value + 2f).sp,
                                             fontWeight = FontWeight.Bold,
                                             color = SumoColors.Heading,
-                                            modifier = Modifier.widthIn(min = if (compactRaceCard) 72.dp else 88.dp)
+                                            modifier = Modifier.width(raceNameW)
                                         )
                                         if (snapDiv <= 2) {
                                             val wlSp = (11f * raceDamp).sp
@@ -875,7 +901,7 @@ fun TorikumiScreen(
                                                 maxLines = 1,
                                                 softWrap = false,
                                                 modifier = Modifier
-                                                    .widthIn(min = if (compactRaceCard) 36.dp else 40.dp)
+                                                    .width(raceWlW)
                                                     .clickable { onOpenRikishiBasho(item.rikishiId, snapBashoId) }
                                             )
                                         }

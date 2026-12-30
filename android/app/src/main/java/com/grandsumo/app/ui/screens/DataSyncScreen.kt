@@ -262,7 +262,7 @@ fun DataSyncScreen(
                         val bashoSub = formatBashoRangeText(st.earliestBashoId, st.latestBashoId).ifBlank { "江戸〜令和" }
                         val retiredCount = (st.totalRikishi - st.activeRikishiCount).coerceAtLeast(0)
                         val rikishiSub = "現役 ${String.format(Locale.US, "%,d", st.activeRikishiCount)}名・引退 ${String.format(Locale.US, "%,d", retiredCount)}名"
-                        val banzukeSub = "幕内〜番付外 全段位"
+                        val banzukeSub = "幕内〜番付外 全階級"
                         val toriSub = formatBashoRangeText(st.earliestTorikumiBashoId, st.latestTorikumiBashoId).ifBlank { "昭和33年〜現在" }
 
                         if (layout.contentWidthDp >= 780.dp && syncFontScale < 1.35f) {
@@ -762,6 +762,7 @@ private fun UpdateHistoryRow(
     onClick: (() -> Unit)?
 ) {
     val badge = styleForUpdateKind(entry.kind, entry.title)
+    val syncRowDamp = denseFontDamp(LocalDensity.current.fontScale, targetMaxScale = 1.18f, minFloor = 0.60f)
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -769,11 +770,10 @@ private fun UpdateHistoryRow(
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        FlowRow(
+        Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(3.dp),
-            itemVerticalAlignment = Alignment.CenterVertically
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
@@ -784,8 +784,8 @@ private fun UpdateHistoryRow(
                 Text(
                     text = badge.label,
                     style = SumoTightTextStyle,
-                    fontSize = 10.sp,
-                    lineHeight = 12.5.sp,
+                    fontSize = (10f * syncRowDamp).sp,
+                    lineHeight = (12.5f * syncRowDamp).sp,
                     fontWeight = FontWeight.Bold,
                     color = badge.fg,
                     maxLines = 1,
@@ -796,8 +796,8 @@ private fun UpdateHistoryRow(
                 Text(
                     text = formatEpochLocal(entry.timestampMs),
                     style = SumoTabularTextStyle,
-                    fontSize = 11.sp,
-                    lineHeight = 13.5.sp,
+                    fontSize = (11f * syncRowDamp).sp,
+                    lineHeight = (13.5f * syncRowDamp).sp,
                     color = SumoColors.MutedText,
                     maxLines = 1,
                     softWrap = false

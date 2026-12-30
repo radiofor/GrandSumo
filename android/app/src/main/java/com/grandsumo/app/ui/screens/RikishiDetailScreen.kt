@@ -7,7 +7,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -1902,6 +1901,13 @@ private fun ProfileBasicTab(
             }
 
             if (shikonaStages.size >= 2) {
+                val stageNameColW = run {
+                    val maxUnits = shikonaStages.maxOfOrNull { st ->
+                        st.shikona.sumOf { ch -> if (ch.code < 128) 6 else 10 }
+                    } ?: 36
+                    val effScale = (basicFontScale * stageDamp).coerceIn(1f, 1.18f)
+                    ((maxUnits * 1.42f + 4f).coerceIn(54f, 96f) * effScale).dp
+                }
                 item(key = "sec_shikona_stages") {
                     SectionBanner("四股名別戦績", "全${shikonaStages.size}期・番付へ", horizontalPadding = basicHPad)
                 }
@@ -1952,10 +1958,10 @@ private fun ProfileBasicTab(
                                 modifier = Modifier.weight(1f),
                                 verticalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
-                                FlowRow(
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(1.dp),
-                                    itemVerticalAlignment = Alignment.CenterVertically
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
                                         text = st.shikona,
@@ -1963,7 +1969,8 @@ private fun ProfileBasicTab(
                                         fontSize = (13.5f * stageDamp).sp,
                                         lineHeight = (16.5f * stageDamp).sp,
                                         fontWeight = FontWeight.ExtraBold,
-                                        color = SumoColors.Heading
+                                        color = SumoColors.Heading,
+                                        modifier = if (st.highestRankLabel.isNotBlank()) Modifier.width(stageNameColW) else Modifier.weight(1f)
                                     )
                                     if (st.highestRankLabel.isNotBlank()) {
                                         Text(
@@ -1972,7 +1979,8 @@ private fun ProfileBasicTab(
                                             fontSize = (10.5f * stageDamp).sp,
                                             lineHeight = (13f * stageDamp).sp,
                                             fontWeight = FontWeight.Medium,
-                                            color = SumoColors.IndigoMid
+                                            color = SumoColors.IndigoMid,
+                                            modifier = Modifier.weight(1f)
                                         )
                                     }
                                 }
@@ -2534,6 +2542,13 @@ private fun AwardBashoDetailDialog(
     val dlgDamp = denseFontDamp(dlgFontScale, targetMaxScale = 1.25f, minFloor = 0.64f)
     val maxListH = (layout.heightDp * 0.50f).coerceIn(140.dp, 380.dp)
     val allPre1958 = remember(state.rows) { state.rows.isNotEmpty() && state.rows.all { it.bashoId < "195801" } }
+    val dlgBashoColW = remember(state.rows, dlgFontScale, dlgDamp) {
+        val maxUnits = state.rows.maxOfOrNull { row ->
+            formatBashoIdJp(row.bashoId).sumOf { ch -> if (ch.code < 128) 6 else 10 }
+        } ?: 56
+        val effScale = (dlgFontScale * dlgDamp).coerceAtLeast(1f)
+        ((maxUnits * 1.22f + 4f).coerceIn(62f, 92f) * effScale).dp
+    }
     val recordedTotal = remember(state) {
         if (state.isKinboshi) {
             state.rows.sumOf { row -> row.hoshiStr?.count { it == '★' } ?: 0 }
@@ -2600,7 +2615,9 @@ private fun AwardBashoDetailDialog(
                                     color = SumoColors.Link,
                                     maxLines = 1,
                                     softWrap = false,
-                                    modifier = Modifier.clickable { onOpenBanzuke(row.bashoId) }
+                                    modifier = Modifier
+                                        .width(dlgBashoColW)
+                                        .clickable { onOpenBanzuke(row.bashoId) }
                                 )
                                 Text(
                                     text = row.fullRankName,

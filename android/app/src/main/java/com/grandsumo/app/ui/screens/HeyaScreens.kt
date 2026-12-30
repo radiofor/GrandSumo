@@ -7,7 +7,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
@@ -210,10 +209,10 @@ fun HeyaListScreen(
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
                                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.5.dp)) {
-                                                    FlowRow(
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
                                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                        verticalArrangement = Arrangement.spacedBy(3.dp),
-                                                        itemVerticalAlignment = Alignment.CenterVertically
+                                                        verticalAlignment = Alignment.CenterVertically
                                                     ) {
                                                         Text(
                                                             h.name,
@@ -221,7 +220,8 @@ fun HeyaListScreen(
                                                             fontSize = 15.sp,
                                                             lineHeight = 18.5.sp,
                                                             fontWeight = FontWeight.ExtraBold,
-                                                            color = SumoColors.Heading
+                                                            color = SumoColors.Heading,
+                                                            modifier = Modifier.weight(1f)
                                                         )
                                                         if (h.sekitoriCount > 0) {
                                                             Box(
@@ -418,6 +418,24 @@ fun HeyaDetailScreen(
                 }
 
                 if (staff.isNotEmpty()) {
+                    val staffRoleColW = run {
+                        val maxChars = staff.maxOfOrNull { it.roleJp.length } ?: 2
+                        val effScale = (detailFontScale * detailDamp).coerceIn(1f, 1.18f)
+                        val baseDp = when {
+                            maxChars >= 4 -> 56f
+                            maxChars == 3 -> 48f
+                            else -> 42f
+                        }
+                        (baseDp * effScale).dp
+                    }
+                    val staffAnyMetaGrade = staff.any { !it.formerShikona.isNullOrBlank() && !it.titleGrade.isNullOrBlank() }
+                    val staffGradeColW = run {
+                        val maxChars = staff
+                            .filter { !it.formerShikona.isNullOrBlank() && !it.titleGrade.isNullOrBlank() }
+                            .maxOfOrNull { it.titleGrade!!.trim().length } ?: 4
+                        val effScale = (detailFontScale * detailDamp).coerceIn(1f, 1.18f)
+                        ((maxChars * 11f + 4f).coerceIn(48f, 76f) * effScale).dp
+                    }
                     item { SectionBanner("部屋スタッフ", "${staff.size}名", horizontalPadding = detailHPad) }
                     itemsIndexed(staffRows, key = { _, row -> "st_${row.first().id}" }) { rowIdx, rowItems ->
                         val renderStaff: @Composable (HeyaStaffItem, GroupedRowPosition, androidx.compose.ui.unit.Dp, Modifier) -> Unit =
@@ -447,13 +465,6 @@ fun HeyaDetailScreen(
                                     rightMain = null
                                     rightAccent = SumoColors.Heading
                                     showGradeInMeta = false
-                                }
-
-                                val metaLine = remember(showGradeInMeta, gradeClean, bpDisplay) {
-                                    listOfNotNull(
-                                        if (showGradeInMeta) gradeClean else null,
-                                        bpDisplay
-                                    ).joinToString(" · ")
                                 }
 
                                 GroupedRowSurface(
@@ -486,17 +497,17 @@ fun HeyaDetailScreen(
                                             placeholderText = s.roleJp
                                         )
                                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.5.dp)) {
-                                            FlowRow(
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
                                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                verticalArrangement = Arrangement.spacedBy(3.dp),
-                                                itemVerticalAlignment = Alignment.CenterVertically
+                                                verticalAlignment = Alignment.CenterVertically
                                             ) {
                                                 Box(
                                                     modifier = Modifier
-                                                        .widthIn(min = (42f * (detailFontScale * detailDamp).coerceIn(1f, 1.18f)).dp)
+                                                        .width(staffRoleColW)
                                                         .clip(SumoShapes.Xs)
                                                         .background(roleColors.pillBg)
-                                                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                                                        .padding(horizontal = 4.dp, vertical = 2.dp),
                                                     contentAlignment = Alignment.Center
                                                 ) {
                                                     Text(
@@ -516,17 +527,50 @@ fun HeyaDetailScreen(
                                                     fontSize = ((if (detailCompact) 14f else 14.5f) * detailNameDamp).sp,
                                                     lineHeight = (17.5f * detailNameDamp).sp,
                                                     fontWeight = FontWeight.Bold,
-                                                    color = SumoColors.Heading
+                                                    color = SumoColors.Heading,
+                                                    modifier = Modifier.weight(1f)
                                                 )
                                             }
-                                            if (metaLine.isNotBlank()) {
-                                                Text(
-                                                    text = metaLine,
-                                                    style = SumoTightTextStyle,
-                                                    fontSize = (11f * detailDamp).sp,
-                                                    lineHeight = (14.5f * detailDamp).sp,
-                                                    color = SumoColors.MutedText
-                                                )
+                                            if (showGradeInMeta || !bpDisplay.isNullOrBlank()) {
+                                                if (staffAnyMetaGrade) {
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        if (showGradeInMeta && !gradeClean.isNullOrBlank()) {
+                                                            Text(
+                                                                text = gradeClean,
+                                                                style = SumoTightTextStyle,
+                                                                fontSize = (11f * detailDamp).sp,
+                                                                lineHeight = (14.5f * detailDamp).sp,
+                                                                color = SumoColors.TextSecondary,
+                                                                fontWeight = FontWeight.Medium,
+                                                                modifier = if (!bpDisplay.isNullOrBlank()) Modifier.width(staffGradeColW) else Modifier.weight(1f)
+                                                            )
+                                                        } else {
+                                                            Spacer(Modifier.width(staffGradeColW))
+                                                        }
+                                                        if (!bpDisplay.isNullOrBlank()) {
+                                                            Text(
+                                                                text = bpDisplay,
+                                                                style = SumoTightTextStyle,
+                                                                fontSize = (11f * detailDamp).sp,
+                                                                lineHeight = (14.5f * detailDamp).sp,
+                                                                color = SumoColors.MutedText,
+                                                                modifier = Modifier.weight(1f)
+                                                            )
+                                                        }
+                                                    }
+                                                } else if (!bpDisplay.isNullOrBlank()) {
+                                                    Text(
+                                                        text = bpDisplay,
+                                                        style = SumoTightTextStyle,
+                                                        fontSize = (11f * detailDamp).sp,
+                                                        lineHeight = (14.5f * detailDamp).sp,
+                                                        color = SumoColors.MutedText
+                                                    )
+                                                }
                                             }
                                             if (detailStackRightBelow && rightMain != null) {
                                                 Text(
