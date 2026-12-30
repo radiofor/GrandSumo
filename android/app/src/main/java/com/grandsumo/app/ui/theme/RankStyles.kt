@@ -578,11 +578,9 @@ private fun DrawScope.drawDiamondCrestCached(
 private val SpineBadgeShape = RoundedCornerShape(8.dp)
 private val SpineSubLabelShape = RoundedCornerShape(2.5.dp)
 private val VerticalSealShape = RoundedCornerShape(3.dp)
-private val SpineSealBgDefault = Color(0xFFA8322B)
-private val SpineSealTextDefault = Color(0xFFFCEFD9)
-private val SpineSealBorderGold = Color(0xFFE0B857).copy(alpha = 0.55f)
-private val SpineSealBgOnRed = Color(0xFFE5C484)
-private val SpineSealTextOnRed = Color(0xFF5A1118)
+private val SpineSealBg = Color(0xFFB52E25)
+private val SpineSealText = Color(0xFFFFF4DE)
+private val SpineSealBorderGold = Color(0xFFF2D184).copy(alpha = 0.88f)
 
 /** Petite vertical vermilion seal ("横綱大関") placed beside the center Yokozuna spine on the holding side. */
 @Composable
@@ -594,8 +592,8 @@ fun YokozunaOzekiVerticalSeal(
     Box(
         modifier = modifier
             .clip(VerticalSealShape)
-            .background(SpineSealBgDefault)
-            .border(width = 0.6.dp, color = SpineSealBorderGold, shape = VerticalSealShape)
+            .background(SpineSealBg)
+            .border(width = 0.8.dp, color = SpineSealBorderGold, shape = VerticalSealShape)
             .padding(horizontal = 2.6.dp, vertical = 2.8.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -605,7 +603,7 @@ fun YokozunaOzekiVerticalSeal(
             fontSize = (6.8f * scaleFactor).sp,
             lineHeight = (7.6f * scaleFactor).sp,
             fontWeight = FontWeight.ExtraBold,
-            color = SpineSealTextDefault,
+            color = SpineSealText,
             textAlign = TextAlign.Center,
             maxLines = 4,
             softWrap = false
@@ -757,8 +755,6 @@ fun RankSpineBadge(
                 modifier = Modifier.padding(horizontal = 1.dp)
             )
         } else {
-            val sealBg = if (style.tier == SumoRankTier.SEKIWAKE) SpineSealBgOnRed else SpineSealBgDefault
-            val sealFg = if (style.tier == SumoRankTier.SEKIWAKE) SpineSealTextOnRed else SpineSealTextDefault
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(3.dp),
@@ -778,7 +774,8 @@ fun RankSpineBadge(
                 Box(
                     modifier = Modifier
                         .clip(SpineSubLabelShape)
-                        .background(sealBg)
+                        .background(SpineSealBg)
+                        .border(width = 0.8.dp, color = SpineSealBorderGold, shape = SpineSubLabelShape)
                         .padding(horizontal = 2.8.dp, vertical = 1.dp),
                     contentAlignment = Alignment.Center
                 ) {
@@ -788,7 +785,7 @@ fun RankSpineBadge(
                         fontSize = (6.8f * scaleFactor).sp,
                         lineHeight = (7.6f * scaleFactor).sp,
                         fontWeight = FontWeight.ExtraBold,
-                        color = sealFg,
+                        color = SpineSealText,
                         textAlign = TextAlign.Center,
                         maxLines = 1,
                         softWrap = false
