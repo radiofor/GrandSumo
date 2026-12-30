@@ -420,8 +420,7 @@ class MainActivity : ComponentActivity() {
                                     0 -> AppRoute.Home
                                     1 -> AppRoute.Banzuke(bid)
                                     2 -> AppRoute.Torikumi(toriBid)
-                                    3 -> AppRoute.Search()
-                                    else -> AppRoute.Records
+                                    else -> AppRoute.Search()
                                 }
                                 stack.add(app.allocateNavEntry(rootRoute))
                             }
@@ -780,6 +779,7 @@ class MainActivity : ComponentActivity() {
                                                     onOpenKimariteList = { push(AppRoute.Kimarite) },
                                                     onOpenRekidai = { push(AppRoute.Rekidai) },
                                                     onOpenYushoSansho = { push(AppRoute.YushoSansho(it)) },
+                                                    onOpenRecords = { push(AppRoute.Records) },
                                                     onOpenDataSync = { push(AppRoute.DataSync) }
                                                 )
                                                 is AppRoute.Banzuke -> {
@@ -923,7 +923,7 @@ class MainActivity : ComponentActivity() {
                                                 )
                                                 is AppRoute.Records -> RecordsScreen(
                                                     db = database,
-                                                    onBack = if (isSnapRoot) null else popThisEntry,
+                                                    onBack = popThisEntry,
                                                     onOpenRikishi = { push(AppRoute.Rikishi(it)) }
                                                 )
                                                 is AppRoute.DataSync -> DataSyncScreen(

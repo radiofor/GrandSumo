@@ -27,7 +27,9 @@ enum class SumoWidthClass {
 @Immutable
 data class SumoWindowLayout(
     val widthDp: Dp = 400.dp,
-    val heightDp: Dp = 860.dp
+    val heightDp: Dp = 860.dp,
+    /** Set to true when a child pane creates a pane-scoped layout after the outer rail was already subtracted. */
+    val railConsumed: Boolean = false
 ) {
     val widthClass: SumoWidthClass
         get() = when {
@@ -45,7 +47,7 @@ data class SumoWindowLayout(
      * preserve vertical reading space. Keep bottom bar on portrait phones & portrait 8.8" tablets.
      */
     val useNavigationRail: Boolean
-        get() = widthDp >= 840.dp || (widthDp >= 600.dp && heightDp < 540.dp)
+        get() = !railConsumed && (widthDp >= 840.dp || (widthDp >= 600.dp && heightDp < 540.dp))
 
     /** Available width of the main screen area excluding the left navigation rail if active. */
     val contentWidthDp: Dp
@@ -60,11 +62,7 @@ data class SumoWindowLayout(
 
     /** Multi-column count for medium-density cards (Rikishi summary, Rekidai, Yusho, Torikumi bouts). */
     val listColumns: Int
-        get() = when {
-            contentWidthDp >= 1060.dp -> 2
-            contentWidthDp >= 620.dp -> 2
-            else -> 1
-        }
+        get() = if (contentWidthDp >= 620.dp) 2 else 1
 
     /** Multi-column count for compact cards (Heya list, Kimarite list, compact tiles). */
     val compactGridColumns: Int

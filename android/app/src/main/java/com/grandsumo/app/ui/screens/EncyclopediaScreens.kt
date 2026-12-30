@@ -29,7 +29,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -54,9 +53,11 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grandsumo.app.data.AllTimeSanshoRow
@@ -68,22 +69,29 @@ import com.grandsumo.app.data.KimariteLeaderItem
 import com.grandsumo.app.data.KimariteRareItem
 import com.grandsumo.app.data.MakuuchiRunnerUp
 import com.grandsumo.app.data.RekidaiItem
-import com.grandsumo.app.data.RikishiRankTierEntry
 import com.grandsumo.app.data.SumoDatabase
 import com.grandsumo.app.data.TorikumiBout
-import com.grandsumo.app.ui.components.BindTabReselectScrollToTop
 import com.grandsumo.app.ui.components.ChevronGlyph
 import com.grandsumo.app.ui.components.FullscreenLocalImageDialog
+import com.grandsumo.app.ui.components.GroupedRowPosition
+import com.grandsumo.app.ui.components.GroupedRowSurface
+import com.grandsumo.app.ui.components.HeroMetricBlock
 import com.grandsumo.app.ui.components.InfoKeyValueRow
+import com.grandsumo.app.ui.components.LeaderboardRankBadge
 import com.grandsumo.app.ui.components.LocalSumoNavigator
 import com.grandsumo.app.ui.components.ScrollToTopFab
 import com.grandsumo.app.ui.components.SectionBanner
 import com.grandsumo.app.ui.components.SegmentedTabGrid
+import com.grandsumo.app.ui.components.SumoEmptyState
+import com.grandsumo.app.ui.components.SumoLoadingState
 import com.grandsumo.app.ui.components.SumoSearchField
+import com.grandsumo.app.ui.components.SumoTabularTextStyle
 import com.grandsumo.app.ui.components.SumoTightTextStyle
 import com.grandsumo.app.ui.components.SumoTopBar
+import com.grandsumo.app.ui.components.TopBarActionButton
 import com.grandsumo.app.ui.components.cleanRecordRaw
 import com.grandsumo.app.ui.components.cleanShikonaDisplay
+import com.grandsumo.app.ui.components.denseFontDamp
 import com.grandsumo.app.ui.components.extractBirthplaceFilterKey
 import com.grandsumo.app.ui.components.formatArrowChainNoSplit
 import com.grandsumo.app.ui.components.sumoOpaqueCrossfade
@@ -94,7 +102,9 @@ import com.grandsumo.app.ui.components.formatHeyaName
 import com.grandsumo.app.ui.components.formatJunYushoSubLabel
 import com.grandsumo.app.ui.components.formatRecordLineNoSplit
 import com.grandsumo.app.ui.components.formatSanshoSubLabel
+import com.grandsumo.app.ui.components.groupedRowPosition
 import com.grandsumo.app.ui.components.isKinboshiBout
+import com.grandsumo.app.ui.components.normalizeCompactRankName
 import com.grandsumo.app.ui.components.parseJapaneseBashoId
 import com.grandsumo.app.ui.components.parseKanjiOrArabicInt
 import com.grandsumo.app.ui.theme.AdaptiveGridRow
@@ -105,8 +115,10 @@ import com.grandsumo.app.ui.theme.ResultMarkGlyph
 import com.grandsumo.app.ui.capture.LongCaptureController
 import com.grandsumo.app.ui.capture.captureViewport
 import com.grandsumo.app.ui.capture.rememberLazyCaptureTarget
+import com.grandsumo.app.ui.theme.SumoBorders
 import com.grandsumo.app.ui.theme.SumoColors
 import com.grandsumo.app.ui.theme.SumoRankTier
+import com.grandsumo.app.ui.theme.SumoShapes
 import com.grandsumo.app.ui.theme.resolveSumoRankTier
 import com.grandsumo.app.ui.theme.styleForRankTier
 import java.text.Collator
@@ -115,8 +127,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
-private val REKIDAI_MODE_TABS = listOf(0 to "公式 横綱・大関図鑑", 1 to "最高位別 全歴代力士")
 private val YUSHO_MAIN_TABS = listOf(0 to "歴代優勝", 1 to "歴代三賞")
+private val YUSHO_BADGE_SHAPE = RoundedCornerShape(6.dp)
 private val KIMARITE_SORT_MODES = listOf(
     0 to "図鑑順",
     1 to "頻度順",
@@ -150,6 +162,7 @@ fun KimariteListScreen(
     val categories = remember(all) { all.map { it.categoryCode to it.categoryJp }.distinct().sortedBy { it.first } }
 
     val layout = LocalSumoWindowLayout.current
+    val hPad = layout.horizontalPadding
     val kimCols = layout.compactGridColumns
     Column(
         modifier = Modifier
@@ -164,37 +177,66 @@ fun KimariteListScreen(
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
             Column(modifier = Modifier.widthIn(max = 1160.dp).fillMaxSize()) {
-        SumoSearchField(
-            value = query,
-            onValueChange = { query = it },
-            placeholder = "技名・かなで検索",
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 6.dp)
-        )
-
         val catOptions = remember(categories) {
             listOf(-1 to "すべて") + categories.map { (code, name) ->
                 code to name.replace("（反則）", "")
             }
         }
-        SegmentedTabGrid(
-            items = catOptions,
-            selected = selectedCat,
-            columnsPerRow = if (layout.contentWidthDp >= 780.dp) catOptions.size.coerceAtMost(8) else 4,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 3.dp),
-            onSelect = { selectedCat = it }
-        )
-
-        // Compact 4-way sort bar (図鑑順 / 頻度順 / 希少順 / 五十音順)
-        SegmentedTabGrid(
-            items = KIMARITE_SORT_MODES,
-            selected = sortMode,
-            columnsPerRow = 4,
-            useGoldActive = true,
-            modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 4.dp),
-            onSelect = { sortMode = it }
-        )
+        if (layout.contentWidthDp >= 780.dp || (layout.isShortHeight && layout.contentWidthDp >= 600.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = hPad, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SumoSearchField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = "技名・かなで検索",
+                    modifier = Modifier.weight(0.42f)
+                )
+                SegmentedTabGrid(
+                    items = KIMARITE_SORT_MODES,
+                    selected = sortMode,
+                    columnsPerRow = 4,
+                    useGoldActive = true,
+                    modifier = Modifier.weight(0.58f),
+                    onSelect = { sortMode = it }
+                )
+            }
+            SegmentedTabGrid(
+                items = catOptions,
+                selected = selectedCat,
+                columnsPerRow = catOptions.size.coerceAtMost(8),
+                modifier = Modifier.padding(start = hPad, end = hPad, bottom = 5.dp),
+                onSelect = { selectedCat = it }
+            )
+        } else {
+            SumoSearchField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = "技名・かなで検索",
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = hPad, vertical = 6.dp)
+            )
+            SegmentedTabGrid(
+                items = catOptions,
+                selected = selectedCat,
+                columnsPerRow = 4,
+                modifier = Modifier.padding(horizontal = hPad, vertical = 2.dp),
+                onSelect = { selectedCat = it }
+            )
+            SegmentedTabGrid(
+                items = KIMARITE_SORT_MODES,
+                selected = sortMode,
+                columnsPerRow = 4,
+                useGoldActive = true,
+                modifier = Modifier.padding(start = hPad, end = hPad, top = 2.dp, bottom = 4.dp),
+                onSelect = { sortMode = it }
+            )
+        }
 
         AnimatedContent(
             targetState = selectedCat to sortMode,
@@ -248,127 +290,104 @@ fun KimariteListScreen(
             LazyColumn(
                 state = pageListState,
                 modifier = Modifier.fillMaxSize().padding(top = 4.dp).captureViewport(kimCaptureTarget),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                verticalArrangement = Arrangement.spacedBy(if (kimCols == 1) 0.dp else 8.dp)
             ) {
-                if (hasLoaded && snapFiltered.isEmpty()) {
+                if (!hasLoaded && snapFiltered.isEmpty()) {
                     item {
-                        Box(Modifier.fillMaxWidth().padding(36.dp), contentAlignment = Alignment.Center) {
-                            Text("該当する決まり手が見つかりません", fontSize = 13.sp, color = SumoColors.MutedText)
-                        }
+                        SumoLoadingState(message = "決まり手を読み込み中…")
+                    }
+                } else if (hasLoaded && snapFiltered.isEmpty()) {
+                    item {
+                        SumoEmptyState(message = "該当する決まり手が見つかりません")
                     }
                 }
-                itemsIndexed(kimRows, key = { rowIdx, row -> "krow_${rowIdx}_${row.first().sekitorikunIdx}" }) { _, rowItems ->
-                    AdaptiveGridRow(
-                        rowItems = rowItems,
-                        columns = kimCols,
-                        horizontalSpacing = 8.dp,
-                        modifier = Modifier.padding(horizontal = 12.dp)
-                    ) { k, itemMod ->
-                        Row(
-                            modifier = itemMod
-                                .defaultMinSize(minHeight = 74.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(SumoColors.CardBg)
-                                .border(0.8.dp, SumoColors.TableBorder, RoundedCornerShape(12.dp))
-                                .clickable { onOpenKimariteDetail(k.sekitorikunIdx) }
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            LocalSumoImage(
-                                db = db,
-                                localPath = k.thumbLocalPath ?: k.illustActionLocalPath,
-                                contentDescription = k.name,
-                                modifier = Modifier
-                                    .size(54.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .border(0.5.dp, SumoColors.TableBorder, RoundedCornerShape(8.dp)),
-                                contentScale = ContentScale.Crop,
-                                placeholderText = k.name,
-                                maxDecodePx = 160,
-                                animateGif = false
-                            )
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                itemsIndexed(kimRows, key = { rowIdx, row -> "krow_${rowIdx}_${row.first().sekitorikunIdx}" }) { rowIdx, rowItems ->
+                    val renderKimRow: @Composable (KimariteItem, GroupedRowPosition, Dp, Modifier) -> Unit =
+                        { k, pos, outerPad, itemMod ->
+                            val rateText = when {
+                                (activeSort == 2 || (k.officialRatioPct ?: 1.0) <= 0.0) && k.officialCount != null && k.officialRatioPct != null ->
+                                    "公式 ${String.format(Locale.US, "%,d", k.officialCount)}回（${k.officialRatioPct}%）"
+                                k.officialRatioPct != null -> "出現率 ${k.officialRatioPct}%"
+                                k.officialCount != null -> "公式 ${String.format(Locale.US, "%,d", k.officialCount)}回"
+                                else -> null
+                            }
+                            val catLabel = if (activeCat == -1) k.categoryJp.replace("（反則）", "") else null
+                            val metaLine = remember(catLabel, rateText) {
+                                listOfNotNull(catLabel, rateText).joinToString(" · ")
+                            }
+                            GroupedRowSurface(
+                                position = pos,
+                                horizontalOuterPadding = outerPad,
+                                dividerStartPadding = 74.dp,
+                                dividerEndPadding = 12.dp,
+                                modifier = itemMod,
+                                onClick = { onOpenKimariteDetail(k.sekitorikunIdx) }
+                            ) {
                                 Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = 68.dp)
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    FlowRow(
-                                        modifier = Modifier.weight(1f).padding(end = 6.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalArrangement = Arrangement.spacedBy(1.dp),
-                                        itemVerticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(k.name, style = SumoTightTextStyle, fontSize = 15.sp, lineHeight = 17.sp, fontWeight = FontWeight.ExtraBold, color = SumoColors.Heading)
-                                        Text(k.kana, style = SumoTightTextStyle, fontSize = 10.5.sp, lineHeight = 13.sp, color = SumoColors.MutedText)
-                                    }
-                                    k.rankPosition?.let { pos ->
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(5.dp))
-                                                .background(if (pos <= 10) SumoColors.GoldSoft else SumoColors.IndigoSoft)
-                                                .padding(horizontal = 6.dp, vertical = 2.5.dp),
-                                            contentAlignment = Alignment.Center
+                                    LocalSumoImage(
+                                        db = db,
+                                        localPath = k.thumbLocalPath ?: k.illustActionLocalPath,
+                                        contentDescription = k.name,
+                                        modifier = Modifier
+                                            .size(52.dp)
+                                            .clip(SumoShapes.Sm)
+                                            .border(SumoBorders.Hairline, SumoColors.TableBorder, SumoShapes.Sm),
+                                        contentScale = ContentScale.Crop,
+                                        placeholderText = k.name,
+                                        maxDecodePx = 160,
+                                        animateGif = false
+                                    )
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.5.dp)) {
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(1.dp),
+                                            itemVerticalAlignment = Alignment.CenterVertically
                                         ) {
+                                            Text(k.name, style = SumoTightTextStyle, fontSize = 15.sp, lineHeight = 18.sp, fontWeight = FontWeight.ExtraBold, color = SumoColors.Heading)
+                                            Text(k.kana, style = SumoTightTextStyle, fontSize = 10.5.sp, lineHeight = 13.5.sp, color = SumoColors.MutedText)
+                                        }
+                                        if (metaLine.isNotBlank()) {
                                             Text(
-                                                text = "出現${pos}位",
-                                                style = SumoTightTextStyle,
-                                                fontSize = 10.5.sp,
-                                                lineHeight = 12.5.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = if (pos <= 10) SumoColors.AwardGold else SumoColors.Indigo,
-                                                maxLines = 1,
-                                                softWrap = false
+                                                text = metaLine,
+                                                style = SumoTabularTextStyle,
+                                                fontSize = 11.sp,
+                                                lineHeight = 14.5.sp,
+                                                color = SumoColors.TextSecondary,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
                                             )
                                         }
                                     }
-                                }
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    if (activeCat == -1) {
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(4.dp))
-                                                .background(Color(0xFFEEF2F8))
-                                                .padding(horizontal = 5.dp, vertical = 2.5.dp),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Text(
-                                                k.categoryJp.replace("（反則）", ""),
-                                                style = SumoTightTextStyle,
-                                                fontSize = 10.5.sp,
-                                                lineHeight = 12.5.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                color = SumoColors.Indigo,
-                                                maxLines = 1,
-                                                softWrap = false
-                                            )
-                                        }
-                                    }
-                                    val rateText = when {
-                                        (activeSort == 2 || (k.officialRatioPct ?: 1.0) <= 0.0) && k.officialCount != null && k.officialRatioPct != null ->
-                                            "公式 ${String.format(Locale.US, "%,d", k.officialCount)}回（${k.officialRatioPct}%）"
-                                        k.officialRatioPct != null -> "出現率 ${k.officialRatioPct}%"
-                                        k.officialCount != null -> "公式 ${String.format(Locale.US, "%,d", k.officialCount)}回"
-                                        else -> null
-                                    }
-                                    if (rateText != null) {
-                                        Text(
-                                            rateText,
-                                            style = SumoTightTextStyle,
-                                            fontSize = 11.sp,
-                                            lineHeight = 13.sp,
-                                            color = SumoColors.MutedText,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
+                                    k.rankPosition?.let { posRank ->
+                                        HeroMetricBlock(
+                                            value = "$posRank",
+                                            unit = "位",
+                                            topLabel = "出現",
+                                            valueColor = if (posRank <= 10) SumoColors.AwardGold else SumoColors.Indigo,
+                                            valueFontSize = 15f
                                         )
                                     }
+                                    ChevronGlyph(isLeft = false, color = SumoColors.MutedText.copy(alpha = 0.65f), size = 10.5.dp)
                                 }
                             }
-                            ChevronGlyph(isLeft = false, color = SumoColors.MutedText, size = 12.dp)
+                        }
+                    if (kimCols == 1) {
+                        renderKimRow(rowItems[0], groupedRowPosition(rowIdx, kimRows.size), hPad, Modifier)
+                    } else {
+                        AdaptiveGridRow(
+                            rowItems = rowItems,
+                            columns = kimCols,
+                            horizontalSpacing = 8.dp,
+                            modifier = Modifier.padding(horizontal = hPad)
+                        ) { k, itemMod ->
+                            renderKimRow(k, GroupedRowPosition.Single, 0.dp, itemMod)
                         }
                     }
                 }
@@ -420,6 +439,18 @@ fun KimariteDetailScreen(
     }
 
     val k = kim
+    val layout = LocalSumoWindowLayout.current
+    val hPad = layout.horizontalPadding
+    val detailCols = if (layout.contentWidthDp >= 720.dp) 2 else 1
+    val detailFontScale = LocalDensity.current.fontScale
+    val detailContainerW = layout.contentWidthDp.coerceAtMost(980.dp)
+    val detailCardW = if (detailCols > 1) {
+        (detailContainerW - hPad * 2 - 8.dp * (detailCols - 1)) / detailCols
+    } else {
+        detailContainerW - hPad * 2
+    }
+    val stackBoutHeader = detailFontScale >= 1.45f && detailCardW < 420.dp
+
     Column(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
         SumoTopBar(
             title = k?.name ?: "決まり手詳細",
@@ -430,9 +461,9 @@ fun KimariteDetailScreen(
         if (k == null) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 if (hasLoaded) {
-                    Text("決まり手データが見つかりません", fontSize = 13.sp, color = SumoColors.MutedText)
+                    SumoEmptyState(message = "決まり手データが見つかりません")
                 } else {
-                    CircularProgressIndicator(color = SumoColors.Indigo)
+                    SumoLoadingState()
                 }
             }
             return
@@ -441,8 +472,9 @@ fun KimariteDetailScreen(
         val kimDetailCaptureTarget = rememberLazyCaptureTarget(
             listState = listState,
             title = "決まり手_${k.name}",
-            itemCount = recentBouts.size,
-            alwaysFull = true
+            itemCount = leaders.size + rares.size + recentBouts.size,
+            alwaysFull = true,
+            itemsPerRow = detailCols
         )
         val kimReloadTick = LocalImageReloadTick.current
         val hasKimPhoto = remember(k.photoLocalPath, kimReloadTick) {
@@ -451,12 +483,16 @@ fun KimariteDetailScreen(
         val hasKimIllust = remember(k.illustActionLocalPath, kimReloadTick) {
             !k.illustActionLocalPath.isNullOrBlank() && (db.hasImageSync(k.illustActionLocalPath) || !db.isImageFileCached(k.illustActionLocalPath))
         }
+        val leaderRows = remember(leaders, detailCols) { leaders.chunked(detailCols) }
+        val rareRows = remember(rares, detailCols) { rares.chunked(detailCols) }
+        val boutRows = remember(recentBouts, detailCols) { recentBouts.chunked(detailCols) }
+
         Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-        Box(modifier = Modifier.widthIn(max = 920.dp).fillMaxSize()) {
+        Box(modifier = Modifier.widthIn(max = 980.dp).fillMaxSize()) {
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize().captureViewport(kimDetailCaptureTarget),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(0.dp)
             ) {
                 // Visual showcase (photo + animated GIF, both fullscreen tappable when present on disk!)
                 if (hasKimPhoto || hasKimIllust) {
@@ -465,7 +501,7 @@ fun KimariteDetailScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                                .padding(horizontal = hPad, vertical = 10.dp),
                             contentAlignment = Alignment.Center
                         ) {
                         Row(
@@ -476,9 +512,9 @@ fun KimariteDetailScreen(
                                 Column(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .clip(RoundedCornerShape(12.dp))
+                                        .clip(SumoShapes.Md)
                                         .background(SumoColors.CardBg)
-                                        .border(0.8.dp, SumoColors.TableBorder, RoundedCornerShape(12.dp))
+                                        .border(SumoBorders.Thin, SumoColors.TableBorder, SumoShapes.Md)
                                         .clickable { fullscreenPhoto = k.photoLocalPath!! to "${k.name}（写真）" }
                                         .padding(8.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally
@@ -487,18 +523,18 @@ fun KimariteDetailScreen(
                                         db = db,
                                         localPath = k.photoLocalPath,
                                         contentDescription = k.name,
-                                        modifier = Modifier.fillMaxWidth().height(150.dp).clip(RoundedCornerShape(8.dp)),
+                                        modifier = Modifier.fillMaxWidth().height(150.dp).clip(SumoShapes.Sm),
                                         contentScale = ContentScale.Fit,
                                         maxDecodePx = 800
                                     )
                                     Text(
                                         "公式写真（拡大）",
                                         style = SumoTightTextStyle,
-                                        fontSize = 10.sp,
-                                        lineHeight = 13.sp,
+                                        fontSize = 10.5.sp,
+                                        lineHeight = 13.5.sp,
                                         color = SumoColors.MutedText,
                                         textAlign = TextAlign.Center,
-                                        maxLines = 1,
+                                        maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.padding(top = 5.dp)
                                     )
@@ -508,9 +544,9 @@ fun KimariteDetailScreen(
                                 Column(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .clip(RoundedCornerShape(12.dp))
+                                        .clip(SumoShapes.Md)
                                         .background(SumoColors.CardBg)
-                                        .border(0.8.dp, SumoColors.TableBorder, RoundedCornerShape(12.dp))
+                                        .border(SumoBorders.Thin, SumoColors.TableBorder, SumoShapes.Md)
                                         .clickable { fullscreenPhoto = k.illustActionLocalPath!! to "${k.name}（関取くん図解）" }
                                         .padding(8.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally
@@ -519,18 +555,18 @@ fun KimariteDetailScreen(
                                         db = db,
                                         localPath = k.illustActionLocalPath,
                                         contentDescription = "関取くん図解",
-                                        modifier = Modifier.fillMaxWidth().height(150.dp).clip(RoundedCornerShape(8.dp)),
+                                        modifier = Modifier.fillMaxWidth().height(150.dp).clip(SumoShapes.Sm),
                                         contentScale = ContentScale.Fit,
                                         maxDecodePx = 800
                                     )
                                     Text(
                                         "図解アニメ（拡大）",
                                         style = SumoTightTextStyle,
-                                        fontSize = 10.sp,
-                                        lineHeight = 13.sp,
+                                        fontSize = 10.5.sp,
+                                        lineHeight = 13.5.sp,
                                         color = SumoColors.MutedText,
                                         textAlign = TextAlign.Center,
-                                        maxLines = 1,
+                                        maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.padding(top = 5.dp)
                                     )
@@ -547,16 +583,16 @@ fun KimariteDetailScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp)
-                                .clip(RoundedCornerShape(12.dp))
+                                .padding(horizontal = hPad, vertical = 4.dp)
+                                .clip(SumoShapes.Md)
                                 .background(SumoColors.Indigo)
                                 .padding(vertical = 11.dp, horizontal = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             KimariteStatBadge("出現順位", k.rankPosition?.let { "${it}位" } ?: "—", Modifier.weight(1f))
-                            Box(Modifier.width(0.6.dp).height(26.dp).background(Color.White.copy(alpha = 0.16f)))
+                            Box(Modifier.width(SumoBorders.Hairline).height(26.dp).background(Color.White.copy(alpha = 0.16f)))
                             KimariteStatBadge("公式回数", k.officialCount?.let { "${String.format(Locale.US, "%,d", it)}回" } ?: "—", Modifier.weight(1f))
-                            Box(Modifier.width(0.6.dp).height(26.dp).background(Color.White.copy(alpha = 0.16f)))
+                            Box(Modifier.width(SumoBorders.Hairline).height(26.dp).background(Color.White.copy(alpha = 0.16f)))
                             KimariteStatBadge("出現割合", k.officialRatioPct?.let { "${it}%" } ?: "—", Modifier.weight(1f))
                         }
                     }
@@ -564,14 +600,14 @@ fun KimariteDetailScreen(
 
                 if (!k.descriptionJp.isNullOrBlank()) {
                     item {
-                        SectionBanner("解説")
+                        SectionBanner("解説", horizontalPadding = hPad)
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp)
-                                .clip(RoundedCornerShape(12.dp))
+                                .padding(horizontal = hPad)
+                                .clip(SumoShapes.Md)
                                 .background(SumoColors.CardBg)
-                                .border(0.8.dp, SumoColors.TableBorder, RoundedCornerShape(12.dp))
+                                .border(SumoBorders.Thin, SumoColors.TableBorder, SumoShapes.Md)
                                 .padding(14.dp)
                         ) {
                             Text(k.descriptionJp, fontSize = 14.sp, lineHeight = 22.sp, color = SumoColors.Heading)
@@ -580,273 +616,360 @@ fun KimariteDetailScreen(
                 }
 
                 if (leaders.isNotEmpty()) {
-                    item { SectionBanner("${k.name}の多い力士（公式集計）", "${leaders.size}名") }
-                    itemsIndexed(leaders, key = { idx, ld -> "ld_${ld.sortOrder}_${ld.shikona}_$idx" }) { _, ld ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp)
-                                .defaultMinSize(minHeight = 68.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(SumoColors.CardBg)
-                                .border(0.5.dp, SumoColors.TableBorder, RoundedCornerShape(10.dp))
-                                .let { m -> if (ld.rikishiId != null) m.clickable { onOpenRikishi(ld.rikishiId) } else m }
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            LocalSumoImage(
-                                db = db,
-                                localPath = ld.thumbLocalPath,
-                                contentDescription = ld.shikona,
-                                modifier = Modifier
-                                    .width(40.dp)
-                                    .height(50.dp)
-                                    .clip(RoundedCornerShape(7.dp))
-                                    .border(0.5.dp, SumoColors.TableBorder, RoundedCornerShape(7.dp)),
-                                contentScale = ContentScale.Crop,
-                                alignment = Alignment.TopCenter,
-                                placeholderText = ld.shikona
-                            )
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.Top
+                    item { SectionBanner("${k.name}の多い力士（公式集計）", "${leaders.size}名", horizontalPadding = hPad) }
+                    itemsIndexed(leaderRows, key = { idx, row -> "ld_${row.first().sortOrder}_${row.first().shikona}_$idx" }) { rowIdx, rowItems ->
+                        val renderLeader: @Composable (KimariteLeaderItem, GroupedRowPosition, Dp, Modifier) -> Unit =
+                            { ld, pos, outerPad, itemMod ->
+                                GroupedRowSurface(
+                                    position = pos,
+                                    horizontalOuterPadding = outerPad,
+                                    dividerStartPadding = 92.dp,
+                                    dividerEndPadding = 12.dp,
+                                    modifier = itemMod,
+                                    onClick = ld.rikishiId?.let { rid -> { onOpenRikishi(rid) } }
                                 ) {
-                                    FlowRow(
-                                        modifier = Modifier.weight(1f),
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                                        itemVerticalAlignment = Alignment.CenterVertically
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .defaultMinSize(minHeight = 64.dp)
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(9.dp),
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Text(
-                                            "${ld.sortOrder}. ${ld.shikona}",
-                                            style = SumoTightTextStyle,
-                                            fontSize = 14.sp,
-                                            lineHeight = 17.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (ld.rikishiId != null) SumoColors.Link else SumoColors.Heading,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
+                                        LeaderboardRankBadge(rank = ld.sortOrder, width = 30.dp)
+                                        LocalSumoImage(
+                                            db = db,
+                                            localPath = ld.thumbLocalPath,
+                                            contentDescription = ld.shikona,
+                                            modifier = Modifier
+                                                .width(40.dp)
+                                                .height(50.dp)
+                                                .clip(SumoShapes.Sm)
+                                                .border(SumoBorders.Hairline, SumoColors.TableBorder, SumoShapes.Sm),
+                                            contentScale = ContentScale.Crop,
+                                            alignment = Alignment.TopCenter,
+                                            placeholderText = ld.shikona
                                         )
-                                        if (!ld.rankLabel.isNullOrBlank()) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(4.dp))
-                                                    .background(SumoColors.ChipBg)
-                                                    .padding(horizontal = 4.5.dp, vertical = 1.5.dp),
-                                                contentAlignment = Alignment.Center
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                            FlowRow(
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                                itemVerticalAlignment = Alignment.CenterVertically
                                             ) {
                                                 Text(
-                                                    ld.rankLabel,
+                                                    ld.shikona,
                                                     style = SumoTightTextStyle,
-                                                    fontSize = 10.sp,
-                                                    lineHeight = 12.sp,
-                                                    fontWeight = FontWeight.Medium,
-                                                    color = SumoColors.MutedText,
-                                                    maxLines = 1,
+                                                    fontSize = 14.5.sp,
+                                                    lineHeight = 17.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (ld.rikishiId != null) SumoColors.Link else SumoColors.Heading,
+                                                    maxLines = 2,
                                                     overflow = TextOverflow.Ellipsis
                                                 )
+                                                if (!ld.rankLabel.isNullOrBlank()) {
+                                                    Text(
+                                                        ld.rankLabel,
+                                                        style = SumoTightTextStyle,
+                                                        fontSize = 10.5.sp,
+                                                        lineHeight = 13.sp,
+                                                        fontWeight = FontWeight.Medium,
+                                                        color = SumoColors.MutedText,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
                                             }
+                                            EncyclopediaClickableMeta(
+                                                heyaName = ld.heyaName,
+                                                shusshin = ld.shusshin,
+                                                extra = ld.intaiNote,
+                                                withHeyaSuffix = false
+                                            )
+                                        }
+                                        HeroMetricBlock(
+                                            value = "${ld.winCount}",
+                                            unit = "回",
+                                            valueColor = if (ld.sortOrder in 1..3) SumoColors.AwardGold else SumoColors.Indigo,
+                                            valueFontSize = 16.5f
+                                        )
+                                        if (ld.rikishiId != null) {
+                                            ChevronGlyph(isLeft = false, color = SumoColors.MutedText.copy(alpha = 0.65f), size = 10.5.dp)
                                         }
                                     }
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(5.dp))
-                                            .background(SumoColors.IndigoSoft)
-                                            .padding(horizontal = 6.dp, vertical = 2.5.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            "${ld.winCount}回",
-                                            style = SumoTightTextStyle,
-                                            fontSize = 12.sp,
-                                            lineHeight = 14.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = SumoColors.Indigo,
-                                            maxLines = 1,
-                                            softWrap = false
-                                        )
-                                    }
                                 }
-                                EncyclopediaClickableMeta(
-                                    heyaName = ld.heyaName,
-                                    shusshin = ld.shusshin,
-                                    extra = ld.intaiNote,
-                                    withHeyaSuffix = false
-                                )
                             }
-                            if (ld.rikishiId != null) {
-                                ChevronGlyph(isLeft = false, color = SumoColors.MutedText, size = 11.dp)
+                        if (detailCols == 1) {
+                            renderLeader(rowItems[0], groupedRowPosition(rowIdx, leaderRows.size), hPad, Modifier)
+                        } else {
+                            AdaptiveGridRow(
+                                rowItems = rowItems,
+                                columns = detailCols,
+                                horizontalSpacing = 8.dp,
+                                modifier = Modifier.padding(horizontal = hPad, vertical = 3.dp)
+                            ) { ld, itemMod ->
+                                renderLeader(ld, GroupedRowPosition.Single, 0.dp, itemMod)
                             }
                         }
                     }
                 }
 
                 if (rares.isNotEmpty()) {
-                    item { SectionBanner("${k.name}で勝った力士（珍手記録）", "${rares.size}件") }
-                    itemsIndexed(rares, key = { idx, rw -> "rw_${rw.boutDateRaw}_${rw.shikonaAtBout}_$idx" }) { _, rw ->
-                        val inferredDiv = remember(rw.rankAtBout) {
-                            when (resolveSumoRankTier(null, rw.rankAtBout ?: "")) {
-                                SumoRankTier.JURYO -> 2
-                                SumoRankTier.MAKUSHITA -> 3
-                                SumoRankTier.SANDANME -> 4
-                                SumoRankTier.JONIDAN -> 5
-                                SumoRankTier.JONOKUCHI -> 6
-                                else -> 1
-                            }
-                        }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp)
-                                .defaultMinSize(minHeight = 46.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(SumoColors.CardBg)
-                                .border(0.5.dp, SumoColors.TableBorder, RoundedCornerShape(10.dp))
-                                .padding(horizontal = 12.dp, vertical = 9.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                rw.boutDateRaw,
-                                style = SumoTightTextStyle,
-                                fontSize = 11.sp,
-                                lineHeight = 15.sp,
-                                color = if (rw.bashoId != null && rw.day != null) SumoColors.Link else SumoColors.MutedText,
-                                modifier = Modifier
-                                    .widthIn(min = 124.dp, max = 176.dp)
-                                    .let { m ->
-                                        if (rw.bashoId != null && rw.day != null) m.clickable { onOpenTorikumi(rw.bashoId, rw.day, inferredDiv) } else m
+                    item { SectionBanner("${k.name}で勝った力士（珍手記録）", "${rares.size}件", horizontalPadding = hPad) }
+                    itemsIndexed(rareRows, key = { idx, row -> "rw_${row.first().boutDateRaw}_${row.first().shikonaAtBout}_$idx" }) { rowIdx, rowItems ->
+                        val renderRare: @Composable (KimariteRareItem, GroupedRowPosition, Dp, Modifier) -> Unit =
+                            { rw, pos, outerPad, itemMod ->
+                                val inferredDiv = remember(rw.rankAtBout) {
+                                    when (resolveSumoRankTier(null, rw.rankAtBout ?: "")) {
+                                        SumoRankTier.JURYO -> 2
+                                        SumoRankTier.MAKUSHITA -> 3
+                                        SumoRankTier.SANDANME -> 4
+                                        SumoRankTier.JONIDAN -> 5
+                                        SumoRankTier.JONOKUCHI -> 6
+                                        else -> 1
                                     }
-                            )
-                            Text(
-                                "${rw.rankAtBout ?: ""} ${rw.shikonaAtBout}".trim(),
-                                style = SumoTightTextStyle,
-                                fontSize = 13.sp,
-                                lineHeight = 16.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (rw.rikishiId != null) SumoColors.Link else SumoColors.Heading,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .let { m -> if (rw.rikishiId != null) m.clickable { onOpenRikishi(rw.rikishiId) } else m }
-                            )
+                                }
+                                GroupedRowSurface(
+                                    position = pos,
+                                    horizontalOuterPadding = outerPad,
+                                    modifier = itemMod
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .defaultMinSize(minHeight = 44.dp)
+                                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            rw.boutDateRaw,
+                                            style = SumoTabularTextStyle,
+                                            fontSize = 11.5.sp,
+                                            lineHeight = 15.sp,
+                                            color = if (rw.bashoId != null && rw.day != null) SumoColors.Link else SumoColors.MutedText,
+                                            modifier = Modifier
+                                                .widthIn(min = 118.dp, max = 170.dp)
+                                                .let { m ->
+                                                    if (rw.bashoId != null && rw.day != null) m.clickable { onOpenTorikumi(rw.bashoId, rw.day, inferredDiv) } else m
+                                                }
+                                        )
+                                        Text(
+                                            "${rw.rankAtBout ?: ""} ${rw.shikonaAtBout}".trim(),
+                                            style = SumoTightTextStyle,
+                                            fontSize = 13.sp,
+                                            lineHeight = 16.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (rw.rikishiId != null) SumoColors.Link else SumoColors.Heading,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .let { m -> if (rw.rikishiId != null) m.clickable { onOpenRikishi(rw.rikishiId) } else m }
+                                        )
+                                    }
+                                }
+                            }
+                        if (detailCols == 1) {
+                            renderRare(rowItems[0], groupedRowPosition(rowIdx, rareRows.size), hPad, Modifier)
+                        } else {
+                            AdaptiveGridRow(
+                                rowItems = rowItems,
+                                columns = detailCols,
+                                horizontalSpacing = 8.dp,
+                                modifier = Modifier.padding(horizontal = hPad, vertical = 3.dp)
+                            ) { rw, itemMod ->
+                                renderRare(rw, GroupedRowPosition.Single, 0.dp, itemMod)
+                            }
                         }
                     }
                 }
 
                 if (recentBouts.isNotEmpty()) {
-                    item { SectionBanner("最近の幕内・十両取組例", "${recentBouts.size}番") }
-                    items(recentBouts, key = { it.id }) { b ->
-                        val isEastWin = b.winnerSide == "east"
-                        val isWestWin = b.winnerSide == "west"
-                        val winnerName = if (isWestWin) b.westShikona else b.eastShikona
-                        val loserName = if (isWestWin) b.eastShikona else b.westShikona
-                        val winnerId = if (isWestWin) b.westRikishiId else b.eastRikishiId
-                        val loserId = if (isWestWin) b.eastRikishiId else b.westRikishiId
-                        val winnerRank = if (isWestWin) b.westRank else b.eastRank
-                        val loserRank = if (isWestWin) b.eastRank else b.westRank
-                        val hasResult = isEastWin || isWestWin
-                        val isKinboshi = hasResult && isKinboshiBout(b.divisionCode, b.isPlayoff, b.isFusensho, winnerRank, loserRank, b.kimariteName)
-                        val winGlyph = when {
-                            !hasResult -> '-'
-                            isKinboshi -> '★'
-                            b.isFusensho -> '□'
-                            else -> '○'
-                        }
-                        val loseGlyph = when {
-                            !hasResult -> '-'
-                            b.isFusensho -> '■'
-                            else -> '●'
-                        }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp)
-                                .defaultMinSize(minHeight = 52.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(SumoColors.CardBg)
-                                .border(0.5.dp, SumoColors.TableBorder, RoundedCornerShape(10.dp))
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .widthIn(min = 86.dp)
-                                    .clickable {
-                                        onOpenTorikumi(b.bashoId, if (b.isPlayoff) 16 else b.day, b.divisionCode)
-                                    },
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                Text(
-                                    formatBashoIdJp(b.bashoId),
-                                    style = SumoTightTextStyle,
-                                    fontSize = 11.sp,
-                                    lineHeight = 13.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = SumoColors.Link,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                                Text(
-                                    "${DivisionNames.nameOf(b.divisionCode)} ${if (b.isPlayoff) "決定戦" else "${b.day}日目"}",
-                                    style = SumoTightTextStyle,
-                                    fontSize = 10.sp,
-                                    lineHeight = 12.sp,
-                                    color = SumoColors.MutedText,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
-                            FlowRow(
-                                modifier = Modifier.weight(1f),
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
-                                itemVerticalAlignment = Alignment.CenterVertically
-                            ) {
-                                ResultMarkGlyph(winGlyph, size = if (winGlyph == '★') 12.5.dp else 11.dp)
-                                Text(
-                                    winnerName.substringBefore(" "),
-                                    style = SumoTightTextStyle,
-                                    fontSize = 13.5.sp,
-                                    lineHeight = 16.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = if (winnerId > 0) SumoColors.Link else SumoColors.Heading,
-                                    modifier = Modifier.clickable(enabled = winnerId > 0) { onOpenRikishi(winnerId) }
-                                )
-                                Text("対", style = SumoTightTextStyle, fontSize = 11.sp, lineHeight = 13.sp, color = SumoColors.MutedText)
-                                ResultMarkGlyph(loseGlyph, size = 11.dp)
-                                Text(
-                                    loserName.substringBefore(" "),
-                                    style = SumoTightTextStyle,
-                                    fontSize = 13.5.sp,
-                                    lineHeight = 16.sp,
-                                    color = if (loserId > 0) SumoColors.Link else SumoColors.Text,
-                                    modifier = Modifier.clickable(enabled = loserId > 0) { onOpenRikishi(loserId) }
-                                )
-                            }
-                            if (winnerId > 0 && loserId > 0) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(SumoColors.IndigoSoft)
-                                        .clickable { nav.openOpponent(winnerId, loserId) }
-                                        .padding(horizontal = 7.dp, vertical = 4.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        "対戦",
-                                        style = SumoTightTextStyle,
-                                        fontSize = 10.sp,
-                                        lineHeight = 12.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = SumoColors.Indigo,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
+                    item { SectionBanner("最近の幕内・十両取組例", "${recentBouts.size}番", horizontalPadding = hPad) }
+                    itemsIndexed(boutRows, key = { _, row -> row.first().id }) { rowIdx, rowItems ->
+                        val renderRecentBout: @Composable (TorikumiBout, GroupedRowPosition, Dp, Modifier) -> Unit =
+                            { b, pos, outerPad, itemMod ->
+                                val isEastWin = b.winnerSide == "east"
+                                val isWestWin = b.winnerSide == "west"
+                                val winnerName = if (isWestWin) b.westShikona else b.eastShikona
+                                val loserName = if (isWestWin) b.eastShikona else b.westShikona
+                                val winnerId = if (isWestWin) b.westRikishiId else b.eastRikishiId
+                                val loserId = if (isWestWin) b.eastRikishiId else b.westRikishiId
+                                val winnerRank = if (isWestWin) b.westRank else b.eastRank
+                                val loserRank = if (isWestWin) b.eastRank else b.westRank
+                                val hasResult = isEastWin || isWestWin
+                                val isKinboshi = hasResult && isKinboshiBout(b.divisionCode, b.isPlayoff, b.isFusensho, winnerRank, loserRank, b.kimariteName)
+                                val winGlyph = when {
+                                    !hasResult -> '-'
+                                    isKinboshi -> '★'
+                                    b.isFusensho -> '□'
+                                    else -> '○'
                                 }
+                                val loseGlyph = when {
+                                    !hasResult -> '-'
+                                    b.isFusensho -> '■'
+                                    else -> '●'
+                                }
+                                val h2hLink: @Composable () -> Unit = {
+                                    if (winnerId > 0 && loserId > 0) {
+                                        Row(
+                                            modifier = Modifier
+                                                .clip(SumoShapes.Xs)
+                                                .clickable { nav.openOpponent(winnerId, loserId) }
+                                                .padding(horizontal = 4.dp, vertical = 3.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            Text(
+                                                "対戦",
+                                                style = SumoTightTextStyle,
+                                                fontSize = 11.sp,
+                                                lineHeight = 13.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = SumoColors.Link,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                            ChevronGlyph(isLeft = false, color = SumoColors.Link, size = 9.dp)
+                                        }
+                                    }
+                                }
+                                GroupedRowSurface(
+                                    position = pos,
+                                    horizontalOuterPadding = outerPad,
+                                    modifier = itemMod
+                                ) {
+                                    if (stackBoutHeader) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    "${formatBashoIdJp(b.bashoId)} · ${DivisionNames.nameOf(b.divisionCode)} ${if (b.isPlayoff) "決定戦" else "${b.day}日目"}",
+                                                    style = SumoTabularTextStyle,
+                                                    fontSize = 11.sp,
+                                                    lineHeight = 14.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = SumoColors.Link,
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .clickable {
+                                                            onOpenTorikumi(b.bashoId, if (b.isPlayoff) 16 else b.day, b.divisionCode)
+                                                        }
+                                                )
+                                                h2hLink()
+                                            }
+                                            FlowRow(
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                                itemVerticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                ResultMarkGlyph(winGlyph, size = if (winGlyph == '★') 12.5.dp else 11.dp)
+                                                Text(
+                                                    winnerName.substringBefore(" ").substringBefore("\u3000"),
+                                                    style = SumoTightTextStyle,
+                                                    fontSize = 13.5.sp,
+                                                    lineHeight = 16.5.sp,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    color = if (winnerId > 0) SumoColors.Link else SumoColors.Heading,
+                                                    modifier = Modifier.clickable(enabled = winnerId > 0) { onOpenRikishi(winnerId) }
+                                                )
+                                                Text("対", style = SumoTightTextStyle, fontSize = 11.sp, lineHeight = 13.sp, color = SumoColors.MutedText)
+                                                ResultMarkGlyph(loseGlyph, size = 11.dp)
+                                                Text(
+                                                    loserName.substringBefore(" ").substringBefore("\u3000"),
+                                                    style = SumoTightTextStyle,
+                                                    fontSize = 13.5.sp,
+                                                    lineHeight = 16.5.sp,
+                                                    color = if (loserId > 0) SumoColors.Link else SumoColors.Text,
+                                                    modifier = Modifier.clickable(enabled = loserId > 0) { onOpenRikishi(loserId) }
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .defaultMinSize(minHeight = 52.dp)
+                                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Column(
+                                                modifier = Modifier
+                                                    .widthIn(min = 84.dp)
+                                                    .clickable {
+                                                        onOpenTorikumi(b.bashoId, if (b.isPlayoff) 16 else b.day, b.divisionCode)
+                                                    },
+                                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                                            ) {
+                                                Text(
+                                                    formatBashoIdJp(b.bashoId),
+                                                    style = SumoTabularTextStyle,
+                                                    fontSize = 11.sp,
+                                                    lineHeight = 13.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = SumoColors.Link,
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
+                                                Text(
+                                                    "${DivisionNames.nameOf(b.divisionCode)} ${if (b.isPlayoff) "決定戦" else "${b.day}日目"}",
+                                                    style = SumoTightTextStyle,
+                                                    fontSize = 10.sp,
+                                                    lineHeight = 12.5.sp,
+                                                    color = SumoColors.MutedText,
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
+                                            }
+                                            FlowRow(
+                                                modifier = Modifier.weight(1f),
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                                itemVerticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                ResultMarkGlyph(winGlyph, size = if (winGlyph == '★') 12.5.dp else 11.dp)
+                                                Text(
+                                                    winnerName.substringBefore(" ").substringBefore("\u3000"),
+                                                    style = SumoTightTextStyle,
+                                                    fontSize = 13.5.sp,
+                                                    lineHeight = 16.sp,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    color = if (winnerId > 0) SumoColors.Link else SumoColors.Heading,
+                                                    modifier = Modifier.clickable(enabled = winnerId > 0) { onOpenRikishi(winnerId) }
+                                                )
+                                                Text("対", style = SumoTightTextStyle, fontSize = 11.sp, lineHeight = 13.sp, color = SumoColors.MutedText)
+                                                ResultMarkGlyph(loseGlyph, size = 11.dp)
+                                                Text(
+                                                    loserName.substringBefore(" ").substringBefore("\u3000"),
+                                                    style = SumoTightTextStyle,
+                                                    fontSize = 13.5.sp,
+                                                    lineHeight = 16.sp,
+                                                    color = if (loserId > 0) SumoColors.Link else SumoColors.Text,
+                                                    modifier = Modifier.clickable(enabled = loserId > 0) { onOpenRikishi(loserId) }
+                                                )
+                                            }
+                                            h2hLink()
+                                        }
+                                    }
+                                }
+                            }
+                        if (detailCols == 1) {
+                            renderRecentBout(rowItems[0], groupedRowPosition(rowIdx, boutRows.size), hPad, Modifier)
+                        } else {
+                            AdaptiveGridRow(
+                                rowItems = rowItems,
+                                columns = detailCols,
+                                horizontalSpacing = 8.dp,
+                                modifier = Modifier.padding(horizontal = hPad, vertical = 3.dp)
+                            ) { b, itemMod ->
+                                renderRecentBout(b, GroupedRowPosition.Single, 0.dp, itemMod)
                             }
                         }
                     }
@@ -868,6 +991,9 @@ fun KimariteDetailScreen(
 
 @Composable
 private fun KimariteStatBadge(label: String, value: String, modifier: Modifier = Modifier) {
+    val fontScale = LocalDensity.current.fontScale
+    val damp = denseFontDamp(fontScale, targetMaxScale = 1.15f, minFloor = 0.56f)
+    val valSp = (16f * damp).sp
     Column(
         modifier = modifier,
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -876,17 +1002,17 @@ private fun KimariteStatBadge(label: String, value: String, modifier: Modifier =
         Text(
             label,
             style = SumoTightTextStyle,
-            fontSize = 10.sp,
-            lineHeight = 12.sp,
-            color = Color.White.copy(alpha = 0.72f),
+            fontSize = (10f * damp).sp,
+            lineHeight = (12.5f * damp).sp,
+            color = Color.White.copy(alpha = 0.74f),
             maxLines = 1,
             softWrap = false
         )
         Text(
             value,
-            style = SumoTightTextStyle,
-            fontSize = 16.sp,
-            lineHeight = 18.sp,
+            style = SumoTabularTextStyle,
+            fontSize = valSp,
+            lineHeight = (valSp.value + 2f).sp,
             fontWeight = FontWeight.Bold,
             color = SumoColors.Gold,
             maxLines = 1,
@@ -902,7 +1028,6 @@ fun RekidaiScreen(
     onOpenRikishi: (Int) -> Unit
 ) {
     val dataRevision = LocalDataRevision.current
-    var mainMode by rememberSaveable { mutableIntStateOf(0) }
     var roleType by rememberSaveable { mutableStateOf("yokozuna") }
     val initialOfficial = remember { db.peekRekidaiList(roleType) }
     var officialByRole by remember {
@@ -917,32 +1042,8 @@ fun RekidaiScreen(
     }
     var selected by remember { mutableStateOf<RekidaiItem?>(null) }
     var fullscreenPhoto by remember { mutableStateOf<Pair<String, String>?>(null) }
-
-    val rankTiers = remember {
-        listOf(
-            1 to "横綱", 2 to "大関", 3 to "関脇", 4 to "小結", 5 to "前頭",
-            6 to "十両", 7 to "幕下", 8 to "三段目", 9 to "序二段", 10 to "序ノ口"
-        )
-    }
-    var selectedTier by rememberSaveable { mutableIntStateOf(1) }
-    var tierQuery by rememberSaveable { mutableStateOf("") }
-    var debouncedTierQuery by remember { mutableStateOf(tierQuery) }
-    val initialTierList = remember {
-        if (tierQuery.isNotBlank()) null else db.peekRikishiByHighestRankTier(selectedTier)
-    }
-    var tierByKey by remember {
-        mutableStateOf<Map<Int, List<RikishiRankTierEntry>>>(if (initialTierList != null) mapOf(selectedTier to initialTierList) else emptyMap())
-    }
-    var activeTierKey by remember { mutableStateOf(if (initialTierList != null) selectedTier else null) }
     val nav = LocalSumoNavigator.current
 
-    LaunchedEffect(tierQuery) {
-        if (tierQuery.isEmpty()) debouncedTierQuery = ""
-        else {
-            delay(120)
-            debouncedTierQuery = tierQuery
-        }
-    }
     LaunchedEffect(roleType, dataRevision) {
         val loaded = db.peekRekidaiList(roleType) ?: db.getRekidaiList(roleType)
         officialByRole = officialByRole + (roleType to loaded)
@@ -950,72 +1051,44 @@ fun RekidaiScreen(
         if (roleType == "yokozuna") yokozunaCount = loaded.size
         else if (roleType == "ozeki") ozekiCount = loaded.size
     }
-    // Quietly pre-warm 歴代大関 + lower-division tiers 7..10 in background as soon as RekidaiScreen opens
-    // (Tiers 1..6 横綱..十両 are already served in <1ms from in-memory RikishiSearchIndex!)
+    // Quietly pre-warm 歴代大関 in background so switching tabs is instant
     LaunchedEffect(dataRevision) {
         val oz = db.peekRekidaiList("ozeki") ?: runCatching { db.getRekidaiList("ozeki") }.getOrNull()
         if (oz != null) ozekiCount = oz.size
-        if (db.peekRikishiByHighestRankTier(7) == null) {
-            runCatching { db.getRikishiByHighestRankTier(7) }
-        }
-    }
-    // Single-pass load + filter (eliminates 2-hop LaunchedEffect bounce so tier switches render immediately)
-    LaunchedEffect(mainMode, selectedTier, debouncedTierQuery, dataRevision) {
-        if (mainMode != 1) return@LaunchedEffect
-        val loaded = db.peekRikishiByHighestRankTier(selectedTier)
-            ?: db.getRikishiByHighestRankTier(selectedTier)
-        val q = debouncedTierQuery.trim()
-        val filtered = if (q.isEmpty()) {
-            loaded
-        } else {
-            withContext(Dispatchers.Default) {
-                val qNoSuffix = q.removeSuffix("部屋")
-                loaded.filter {
-                    it.summary.shikona.contains(q, ignoreCase = true) ||
-                        (it.summary.shikonaKana?.contains(q, ignoreCase = true) == true) ||
-                        (qNoSuffix.isNotEmpty() && it.summary.heyaName?.contains(qNoSuffix, ignoreCase = true) == true) ||
-                        (it.summary.shusshin?.contains(q, ignoreCase = true) == true)
-                }
-            }
-        }
-        val keepPrev = activeTierKey?.takeIf { it != selectedTier }
-        tierByKey = buildMap(2) {
-            if (keepPrev != null) tierByKey[keepPrev]?.let { put(keepPrev, it) }
-            put(selectedTier, filtered)
-        }
-        activeTierKey = selectedTier
     }
 
     val layout = LocalSumoWindowLayout.current
+    val rekHPad = layout.horizontalPadding
     val rekCols = layout.listColumns
+    val fontScale = LocalDensity.current.fontScale
+    val rekDamp = denseFontDamp(fontScale, targetMaxScale = 1.18f, minFloor = 0.60f)
+    val rekContainerW = layout.contentWidthDp.coerceAtMost(1140.dp)
+    val rekCardW = if (rekCols > 1) {
+        (rekContainerW - rekHPad * 2 - 8.dp * (rekCols - 1)) / rekCols
+    } else {
+        rekContainerW - rekHPad * 2
+    }
+    val compact = rekCardW < 355.dp
+    val stackYushoBelow = rekCardW < 320.dp ||
+        (fontScale >= 1.25f && rekCardW < 365.dp) ||
+        (fontScale >= 1.55f && rekCardW < 440.dp)
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(SumoColors.Page)
     ) {
         SumoTopBar(
-            title = "歴代力士・横綱大関",
-            onBack = onBack
+            title = "横綱・大関図鑑",
+            onBack = onBack,
+            actions = {
+                TopBarActionButton("全段位検索") {
+                    nav.openSearchFiltered(null, null, null, null)
+                }
+            }
         )
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
         Column(modifier = Modifier.widthIn(max = 1140.dp).fillMaxSize()) {
-        SegmentedTabGrid(
-            items = REKIDAI_MODE_TABS,
-            selected = mainMode,
-            columnsPerRow = 2,
-            modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 7.dp, bottom = 4.dp),
-            onSelect = { mainMode = it }
-        )
-
-        AnimatedContent(
-            targetState = mainMode,
-            transitionSpec = { sumoOpaqueCrossfade(185) },
-            modifier = Modifier.weight(1f),
-            label = "rekidaiMainMode"
-        ) { activeMainMode ->
-        if (activeMainMode == 0) {
-            Column(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
             val yokoLabel = if (yokozunaCount > 0) "歴代横綱（${yokozunaCount}代）" else "歴代横綱"
             val ozekiLabel = if (ozekiCount > 0) "歴代大関（${ozekiCount}名）" else "歴代大関（昭和以降）"
             SegmentedTabGrid(
@@ -1023,7 +1096,7 @@ fun RekidaiScreen(
                 selected = roleType,
                 columnsPerRow = 2,
                 useGoldActive = true,
-                modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 5.dp),
+                modifier = Modifier.padding(start = rekHPad, end = rekHPad, top = 7.dp, bottom = 6.dp),
                 onSelect = { roleType = it }
             )
             val yokoStyle = remember { styleForRankTier(SumoRankTier.YOKOZUNA) }
@@ -1051,159 +1124,154 @@ fun RekidaiScreen(
                 itemsPerRow = rekCols
             )
             Box(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
-                LazyColumn(state = pageListState, modifier = Modifier.fillMaxSize().captureViewport(officialCaptureTarget), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(
+                LazyColumn(
+                    state = pageListState,
+                    modifier = Modifier.fillMaxSize().captureViewport(officialCaptureTarget),
+                    verticalArrangement = Arrangement.spacedBy(if (rekCols == 1) 0.dp else 8.dp)
+                ) {
+                    if (activeRole == null) {
+                        item {
+                            SumoLoadingState(message = "横綱・大関図鑑を読み込み中…")
+                        }
+                    } else if (snapItems.isEmpty()) {
+                        item {
+                            SumoEmptyState(message = "データが見つかりません")
+                        }
+                    }
+                    itemsIndexed(
                         items = officialRows,
-                        key = { row -> row.first().profileId },
-                        contentType = { "official_row_$rekCols" }
-                    ) { rowItems ->
-                        AdaptiveGridRow(
-                            rowItems = rowItems,
-                            columns = rekCols,
-                            horizontalSpacing = 8.dp,
-                            modifier = Modifier.padding(horizontal = 12.dp)
-                        ) { item, itemMod ->
-                        val style = if (item.roleType == "yokozuna") yokoStyle else ozekiStyle
-                        val compactTenure = remember(item.tenureRaw) { formatCompactTenureJp(item.tenureRaw) }
+                        key = { _, row -> row.first().profileId },
+                        contentType = { _, _ -> "official_row_$rekCols" }
+                    ) { rowIdx, rowItems ->
+                        val renderRekidai: @Composable (RekidaiItem, GroupedRowPosition, Dp, Modifier) -> Unit =
+                            { item, pos, outerPad, itemMod ->
+                                val style = if (item.roleType == "yokozuna") yokoStyle else ozekiStyle
+                                val compactTenure = remember(item.tenureRaw) { formatCompactTenureJp(item.tenureRaw) }
+                                val yusho = item.yushoMakuuchi ?: 0
 
-                        Row(
-                            modifier = itemMod
-                                .defaultMinSize(minHeight = 82.dp)
-                                .clip(RoundedCornerShape(11.dp))
-                                .background(SumoColors.CardBg)
-                                .border(0.8.dp, style.cardBorderColor.copy(alpha = 0.65f), RoundedCornerShape(11.dp))
-                                .clickable { selected = item }
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            LocalSumoImage(
-                                db = db,
-                                localPath = item.thumbLocalPath ?: item.photoLocalPath,
-                                contentDescription = item.shikona,
-                                modifier = Modifier
-                                    .width(48.dp)
-                                    .height(60.dp)
-                                    .clip(RoundedCornerShape(7.dp))
-                                    .border(1.dp, style.portraitBorderColor, RoundedCornerShape(7.dp)),
-                                contentScale = ContentScale.Crop,
-                                alignment = Alignment.TopCenter,
-                                placeholderText = item.shikona
-                            )
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                // Row 1: Rank/Generation badge + Shikona on left, Yusho pill on top-right
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
+                                GroupedRowSurface(
+                                    position = pos,
+                                    horizontalOuterPadding = outerPad,
+                                    dividerStartPadding = 68.dp,
+                                    dividerEndPadding = 12.dp,
+                                    accentBarColor = style.spineBgTop,
+                                    modifier = itemMod,
+                                    onClick = { selected = item }
                                 ) {
                                     Row(
-                                        modifier = Modifier.weight(1f).padding(end = 6.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .defaultMinSize(minHeight = 76.dp)
+                                            .padding(start = 12.dp, end = 12.dp, top = 9.dp, bottom = 9.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        if (!item.generationLabel.isNullOrBlank()) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(4.dp))
-                                                    .background(style.spineBgTop)
-                                                    .padding(horizontal = 5.dp, vertical = 2.dp),
-                                                contentAlignment = Alignment.Center
+                                        LocalSumoImage(
+                                            db = db,
+                                            localPath = item.thumbLocalPath ?: item.photoLocalPath,
+                                            contentDescription = item.shikona,
+                                            modifier = Modifier
+                                                .width(44.dp)
+                                                .height(55.dp)
+                                                .clip(SumoShapes.Sm)
+                                                .border(SumoBorders.Thin, style.portraitBorderColor, SumoShapes.Sm),
+                                            contentScale = ContentScale.Crop,
+                                            alignment = Alignment.TopCenter,
+                                            placeholderText = item.shikona
+                                        )
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(3.5.dp)
+                                        ) {
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalAlignment = Alignment.CenterVertically
                                             ) {
+                                                if (!item.generationLabel.isNullOrBlank()) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .clip(SumoShapes.Xs)
+                                                            .background(style.spineBgTop)
+                                                            .padding(horizontal = 5.dp, vertical = 2.dp),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Text(
+                                                            text = item.generationLabel,
+                                                            style = SumoTabularTextStyle,
+                                                            fontSize = (9.5f * rekDamp).sp,
+                                                            lineHeight = (11.5f * rekDamp).sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = style.spineTextColor,
+                                                            maxLines = 1,
+                                                            softWrap = false
+                                                        )
+                                                    }
+                                                }
                                                 Text(
-                                                    text = item.generationLabel,
+                                                    text = item.shikona,
                                                     style = SumoTightTextStyle,
-                                                    fontSize = 10.sp,
-                                                    lineHeight = 12.sp,
+                                                    fontSize = if (compact) 14.5.sp else 15.sp,
+                                                    lineHeight = 18.sp,
                                                     fontWeight = FontWeight.Bold,
-                                                    color = style.spineTextColor,
+                                                    color = SumoColors.Heading,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false)
+                                                )
+                                            }
+                                            EncyclopediaClickableMeta(
+                                                heyaName = item.heyaName,
+                                                shusshin = item.shusshin,
+                                                extra = null,
+                                                withHeyaSuffix = false
+                                            )
+                                            if (!compactTenure.isNullOrBlank()) {
+                                                Text(
+                                                    text = "在位：$compactTenure",
+                                                    style = SumoTabularTextStyle,
+                                                    fontSize = 11.sp,
+                                                    color = SumoColors.MutedText,
+                                                    lineHeight = 14.5.sp,
+                                                    maxLines = 3,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            if (stackYushoBelow && yusho > 0) {
+                                                Text(
+                                                    text = "幕内優勝 ${yusho}回",
+                                                    style = SumoTabularTextStyle,
+                                                    fontSize = (11.5f * rekDamp).sp,
+                                                    lineHeight = (14f * rekDamp).sp,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    color = SumoColors.AwardGold,
                                                     maxLines = 1,
                                                     softWrap = false
                                                 )
                                             }
                                         }
-                                        Text(
-                                            text = item.shikona,
-                                            style = SumoTightTextStyle,
-                                            fontSize = 15.sp,
-                                            lineHeight = 17.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = SumoColors.Heading,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false)
-                                        )
-                                    }
-                                    val yusho = item.yushoMakuuchi ?: 0
-                                    if (yusho > 0) {
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(5.dp))
-                                                .background(SumoColors.GoldSoft)
-                                                .border(0.6.dp, SumoColors.Gold.copy(alpha = 0.7f), RoundedCornerShape(5.dp))
-                                                .padding(horizontal = 6.dp, vertical = 2.5.dp),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Text(
-                                                text = "優勝${yusho}回",
-                                                style = SumoTightTextStyle,
-                                                fontSize = 11.sp,
-                                                lineHeight = 13.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = SumoColors.AwardGold,
-                                                maxLines = 1,
-                                                softWrap = false
+                                        if (!stackYushoBelow && yusho > 0) {
+                                            HeroMetricBlock(
+                                                value = "$yusho",
+                                                unit = "回",
+                                                topLabel = "優勝",
+                                                valueColor = SumoColors.AwardGold,
+                                                valueFontSize = 16.5f
                                             )
                                         }
-                                    }
-                                }
-                                // Row 2: Stable + Birthplace
-                                EncyclopediaClickableMeta(
-                                    heyaName = item.heyaName,
-                                    shusshin = item.shusshin,
-                                    extra = null,
-                                    withHeyaSuffix = false
-                                )
-                                // Row 3: Dedicated Tenure line (omit if unavailable)
-                                if (!compactTenure.isNullOrBlank()) {
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(3.dp))
-                                                .background(SumoColors.ChipBg)
-                                                .padding(horizontal = 4.dp, vertical = 1.5.dp),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Text(
-                                                text = "在位",
-                                                style = SumoTightTextStyle,
-                                                fontSize = 10.sp,
-                                                lineHeight = 12.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = SumoColors.MutedText,
-                                                maxLines = 1,
-                                                softWrap = false
-                                            )
-                                        }
-                                        Text(
-                                            text = compactTenure,
-                                            style = SumoTightTextStyle,
-                                            fontSize = 11.sp,
-                                            color = SumoColors.MutedText,
-                                            lineHeight = 14.sp,
-                                            maxLines = 3,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
                                     }
                                 }
                             }
-                        }
+                        if (rekCols == 1) {
+                            renderRekidai(rowItems[0], groupedRowPosition(rowIdx, officialRows.size), rekHPad, Modifier)
+                        } else {
+                            AdaptiveGridRow(
+                                rowItems = rowItems,
+                                columns = rekCols,
+                                horizontalSpacing = 8.dp,
+                                modifier = Modifier.padding(horizontal = rekHPad)
+                            ) { item, itemMod ->
+                                renderRekidai(item, GroupedRowPosition.Single, 0.dp, itemMod)
+                            }
                         }
                     }
                     item { Spacer(Modifier.height(24.dp)) }
@@ -1211,98 +1279,6 @@ fun RekidaiScreen(
                 ScrollToTopFab(pageListState)
             }
             }
-            }
-        } else {
-            Column(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
-            SegmentedTabGrid(
-                items = rankTiers,
-                selected = selectedTier,
-                columnsPerRow = if (layout.contentWidthDp >= 780.dp) 10 else 5,
-                useGoldActive = true,
-                modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 4.dp),
-                onSelect = { selectedTier = it }
-            )
-            SumoSearchField(
-                value = tierQuery,
-                onValueChange = { tierQuery = it },
-                placeholder = "四股名・部屋・出身地で絞り込み",
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 2.dp)
-            )
-            AnimatedContent(
-                targetState = activeTierKey,
-                transitionSpec = { sumoOpaqueCrossfade(185) },
-                modifier = Modifier.weight(1f),
-                label = "rekidaiTier"
-            ) { activeTier ->
-                val snapList = activeTier?.let { tierByKey[it] }
-                if (activeTier == null || snapList == null) {
-                    Box(Modifier.fillMaxSize().background(SumoColors.Page))
-                } else {
-                val tierLabel = rankTiers.firstOrNull { it.first == activeTier }?.second ?: ""
-                val tierRows = remember(snapList, rekCols) { snapList.chunked(rekCols) }
-                val pageListState = rememberLazyListState()
-                val tierCaptureTarget = rememberLazyCaptureTarget(
-                    listState = pageListState,
-                    title = "歴代力士_$tierLabel",
-                    itemCount = snapList.size,
-                    alwaysFull = false,
-                    largeListThreshold = 20,
-                    maxSelectableCount = 150,
-                    countUnit = "名",
-                    countPresets = LongCaptureController.DEFAULT_COUNT_PRESETS,
-                    defaultCount = 50,
-                    headerItemCount = 1,
-                    itemsPerRow = rekCols
-                )
-                Box(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
-                    LazyColumn(state = pageListState, modifier = Modifier.fillMaxSize().captureViewport(tierCaptureTarget), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        item { SectionBanner("最高位「$tierLabel」歴代力士", "${snapList.size}名") }
-                        if (snapList.isEmpty()) {
-                            item {
-                                Box(Modifier.fillMaxWidth().padding(36.dp), contentAlignment = Alignment.Center) {
-                                    Text("該当する力士が見つかりません", fontSize = 13.sp, color = SumoColors.MutedText)
-                                }
-                            }
-                        }
-                        items(
-                            items = tierRows,
-                            key = { row -> row.first().summary.id },
-                            contentType = { "tier_row_$rekCols" }
-                        ) { rowItems ->
-                            AdaptiveGridRow(
-                                rowItems = rowItems,
-                                columns = rekCols,
-                                horizontalSpacing = 8.dp,
-                                modifier = Modifier.padding(horizontal = 12.dp)
-                            ) { entry, itemMod ->
-                                val r = entry.summary
-                                val stat = buildString {
-                                    r.makuuchiWins?.let { if (it > 0) append("幕内${it}勝") }
-                                    if (isEmpty()) r.careerWins?.let { if (it > 0) append("通算${it}勝") }
-                                }.ifBlank { null }
-                                RikishiSummaryRow(
-                                    db = db,
-                                    r = r,
-                                    trailingStat = stat,
-                                    highlightStatAsGold = false,
-                                    suppressFallbackStat = true,
-                                    hideRankChip = activeTier <= 4,
-                                    modifier = itemMod,
-                                    useOuterHorizontalPadding = false
-                                ) { onOpenRikishi(r.id) }
-                            }
-                        }
-                        item { Spacer(Modifier.height(24.dp)) }
-                    }
-                    ScrollToTopFab(pageListState)
-                }
-                }
-            }
-            }
-        }
-        }
         }
         }
     }
@@ -1312,9 +1288,13 @@ fun RekidaiScreen(
         AlertDialog(
             onDismissRequest = { selected = null },
             containerColor = SumoColors.Page,
+            shape = SumoShapes.Lg,
             title = {
                 Text(
                     "${sel.generationLabel ?: ""} ${sel.shikona}".trim(),
+                    style = SumoTightTextStyle,
+                    fontSize = 16.sp,
+                    lineHeight = 20.sp,
                     fontWeight = FontWeight.Bold,
                     color = SumoColors.Heading
                 )
@@ -1322,7 +1302,7 @@ fun RekidaiScreen(
             text = {
                 Column(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    verticalArrangement = Arrangement.spacedBy(0.dp)
                 ) {
                     val dlgReloadTick = LocalImageReloadTick.current
                     val hasDialogPhoto = remember(sel.photoLocalPath, dlgReloadTick) {
@@ -1337,80 +1317,27 @@ fun RekidaiScreen(
                                 .align(Alignment.CenterHorizontally)
                                 .width(120.dp)
                                 .height(150.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .border(0.8.dp, SumoColors.TableBorder, RoundedCornerShape(8.dp))
+                                .clip(SumoShapes.Sm)
+                                .border(SumoBorders.Thin, SumoColors.TableBorder, SumoShapes.Sm)
                                 .clickable { fullscreenPhoto = sel.photoLocalPath!! to sel.shikona },
                             contentScale = ContentScale.Crop,
                             alignment = Alignment.TopCenter,
                             maxDecodePx = 640
                         )
-                        Spacer(Modifier.height(6.dp))
+                        Spacer(Modifier.height(10.dp))
                     }
-                    InfoKeyValueRow("かな", sel.shikonaKana, outerHorizontalPadding = 0.dp, keyWidth = 68.dp)
-                    InfoKeyValueRow(
-                        "本名",
-                        remember(sel.realName) { formatArrowChainNoSplit(sel.realName) },
-                        outerHorizontalPadding = 0.dp,
-                        keyWidth = 68.dp,
-                        collapsibleMaxLines = 2
-                    )
-                    InfoKeyValueRow(
-                        "部屋",
-                        remember(sel.heyaName) { formatArrowChainNoSplit(formatHeyaName(sel.heyaName)) },
-                        onClick = sel.heyaName?.ifBlank { null }?.let { h ->
-                            {
-                                selected = null
-                                nav.openHeyaByName(h)
-                            }
-                        },
-                        outerHorizontalPadding = 0.dp,
-                        keyWidth = 68.dp,
-                        collapsibleMaxLines = 2
-                    )
                     val formattedTenureLines = remember(sel.tenureRaw) {
                         sel.tenureRaw?.trim()?.ifBlank { null }
                             ?.split(TENURE_SPACE_REGEX)
                             ?.filter { it.isNotBlank() }
                             ?.joinToString("\n")
                     }
-                    InfoKeyValueRow(
-                        "在位",
-                        formattedTenureLines,
-                        outerHorizontalPadding = 0.dp,
-                        keyWidth = 68.dp,
-                        collapsibleMaxLines = 3
-                    )
                     val selBp = formatBirthplace(sel.shusshin)
                     val selBpKey = extractBirthplaceFilterKey(selBp)
-                    InfoKeyValueRow(
-                        "出身地",
-                        remember(selBp) { formatArrowChainNoSplit(selBp) },
-                        onClick = selBpKey?.let { key ->
-                            {
-                                selected = null
-                                nav.openSearchFiltered(null, key, null, null)
-                            }
-                        },
-                        outerHorizontalPadding = 0.dp,
-                        keyWidth = 68.dp,
-                        collapsibleMaxLines = 2
-                    )
-                    InfoKeyValueRow("生年月日", formatBirthDateJp(sel.birthDateRaw, null), outerHorizontalPadding = 0.dp, keyWidth = 68.dp)
                     val hw = listOfNotNull(
                         sel.heightCm?.takeIf { it > 0 }?.let { String.format(Locale.US, "%.1fcm", it) },
                         sel.weightKg?.takeIf { it > 0 }?.let { String.format(Locale.US, "%.1fkg", it) }
                     ).joinToString(" ／ ").ifBlank { null }
-                    InfoKeyValueRow("身長・体重", hw, outerHorizontalPadding = 0.dp, keyWidth = 68.dp)
-                    InfoKeyValueRow("得意技", sel.tokuiwaza, outerHorizontalPadding = 0.dp, keyWidth = 68.dp)
-                    InfoKeyValueRow("幕内優勝", sel.yushoMakuuchi?.takeIf { it > 0 }?.let { "${it}回" }, outerHorizontalPadding = 0.dp, keyWidth = 68.dp)
-                    InfoKeyValueRow("生涯戦歴", remember(sel.careerRecordRaw) { formatRecordLineNoSplit(sel.careerRecordRaw) }, outerHorizontalPadding = 0.dp, keyWidth = 68.dp)
-                    InfoKeyValueRow(
-                        "幕内戦歴",
-                        remember(sel.makuuchiRecordRaw) { formatRecordLineNoSplit(sel.makuuchiRecordRaw) },
-                        outerHorizontalPadding = 0.dp,
-                        keyWidth = 68.dp,
-                        collapsibleMaxLines = 3
-                    )
                     var bashoReady by remember(sel.profileId) { mutableStateOf(db.peekAllBashos().isNotEmpty()) }
                     LaunchedEffect(sel.profileId) {
                         if (!bashoReady) {
@@ -1424,43 +1351,105 @@ fun RekidaiScreen(
                     val intaiBid = remember(sel.intaiRaw, bashoReady) {
                         parseJapaneseBashoId(sel.intaiRaw)?.takeIf { db.peekHasBasho(it) != false }
                     }
-                    InfoKeyValueRow(
-                        "初土俵",
-                        sel.debutRaw,
-                        onClick = debutBid?.let { bid ->
-                            {
-                                selected = null
-                                nav.openBanzuke(bid)
-                            }
-                        },
-                        outerHorizontalPadding = 0.dp,
-                        keyWidth = 68.dp
+                    data class RekidaiDlgField(
+                        val key: String,
+                        val value: String,
+                        val onClick: (() -> Unit)? = null,
+                        val collapsibleMaxLines: Int? = null
                     )
-                    InfoKeyValueRow(
-                        "引退",
-                        sel.intaiRaw,
-                        onClick = intaiBid?.let { bid ->
-                            {
-                                selected = null
-                                nav.openBanzuke(bid)
-                            }
-                        },
-                        outerHorizontalPadding = 0.dp,
-                        keyWidth = 68.dp
-                    )
+                    val dlgFields = buildList {
+                        sel.shikonaKana?.takeIf { it.isNotBlank() }?.let { add(RekidaiDlgField("かな", it)) }
+                        formatArrowChainNoSplit(sel.realName)?.takeIf { it.isNotBlank() }?.let { add(RekidaiDlgField("本名", it, collapsibleMaxLines = 2)) }
+                        formatArrowChainNoSplit(formatHeyaName(sel.heyaName))?.takeIf { it.isNotBlank() }?.let { hVal ->
+                            add(
+                                RekidaiDlgField(
+                                    key = "部屋",
+                                    value = hVal,
+                                    onClick = sel.heyaName?.ifBlank { null }?.let { h ->
+                                        {
+                                            selected = null
+                                            nav.openHeyaByName(h)
+                                        }
+                                    },
+                                    collapsibleMaxLines = 2
+                                )
+                            )
+                        }
+                        formattedTenureLines?.takeIf { it.isNotBlank() }?.let { add(RekidaiDlgField("在位", it, collapsibleMaxLines = 3)) }
+                        formatArrowChainNoSplit(selBp)?.takeIf { it.isNotBlank() }?.let { bpVal ->
+                            add(
+                                RekidaiDlgField(
+                                    key = "出身地",
+                                    value = bpVal,
+                                    onClick = selBpKey?.let { key ->
+                                        {
+                                            selected = null
+                                            nav.openSearchFiltered(null, key, null, null)
+                                        }
+                                    },
+                                    collapsibleMaxLines = 2
+                                )
+                            )
+                        }
+                        formatBirthDateJp(sel.birthDateRaw, null)?.takeIf { it.isNotBlank() }?.let { add(RekidaiDlgField("生年月日", it)) }
+                        hw?.let { add(RekidaiDlgField("身長・体重", it)) }
+                        sel.tokuiwaza?.takeIf { it.isNotBlank() }?.let { add(RekidaiDlgField("得意技", it)) }
+                        sel.yushoMakuuchi?.takeIf { it > 0 }?.let { add(RekidaiDlgField("幕内優勝", "${it}回")) }
+                        formatRecordLineNoSplit(sel.careerRecordRaw)?.takeIf { it.isNotBlank() }?.let { add(RekidaiDlgField("生涯戦歴", it)) }
+                        formatRecordLineNoSplit(sel.makuuchiRecordRaw)?.takeIf { it.isNotBlank() }?.let { add(RekidaiDlgField("幕内戦歴", it, collapsibleMaxLines = 3)) }
+                        sel.debutRaw?.takeIf { it.isNotBlank() }?.let { dVal ->
+                            add(
+                                RekidaiDlgField(
+                                    key = "初土俵",
+                                    value = dVal,
+                                    onClick = debutBid?.let { bid ->
+                                        {
+                                            selected = null
+                                            nav.openBanzuke(bid)
+                                        }
+                                    }
+                                )
+                            )
+                        }
+                        sel.intaiRaw?.takeIf { it.isNotBlank() }?.let { iVal ->
+                            add(
+                                RekidaiDlgField(
+                                    key = "引退",
+                                    value = iVal,
+                                    onClick = intaiBid?.let { bid ->
+                                        {
+                                            selected = null
+                                            nav.openBanzuke(bid)
+                                        }
+                                    }
+                                )
+                            )
+                        }
+                    }
+                    dlgFields.forEachIndexed { idx, f ->
+                        InfoKeyValueRow(
+                            key = f.key,
+                            value = f.value,
+                            onClick = f.onClick,
+                            outerHorizontalPadding = 0.dp,
+                            keyWidth = 74.dp,
+                            collapsibleMaxLines = f.collapsibleMaxLines,
+                            position = groupedRowPosition(idx, dlgFields.size)
+                        )
+                    }
                 }
             },
-            confirmButton = {
-                Row {
-                    if (sel.linkedRikishiId != null) {
-                        TextButton(onClick = {
-                            val rid = sel.linkedRikishiId
-                            selected = null
-                            onOpenRikishi(rid)
-                        }) { Text("力士情報へ", fontWeight = FontWeight.Bold, color = SumoColors.Link) }
-                    }
-                    TextButton(onClick = { selected = null }) { Text("閉じる", fontWeight = FontWeight.Bold, color = SumoColors.Indigo) }
+            dismissButton = if (sel.linkedRikishiId != null) {
+                {
+                    TextButton(onClick = {
+                        val rid = sel.linkedRikishiId
+                        selected = null
+                        onOpenRikishi(rid)
+                    }) { Text("力士情報へ", fontWeight = FontWeight.Bold, color = SumoColors.Link) }
                 }
+            } else null,
+            confirmButton = {
+                TextButton(onClick = { selected = null }) { Text("閉じる", fontWeight = FontWeight.Bold, color = SumoColors.Indigo) }
             }
         )
     }
@@ -1634,27 +1623,52 @@ fun YushoSanshoScreen(
         SumoTopBar(title = "歴代優勝・三賞一覧", onBack = onBack)
 
         val yushoLayout = LocalSumoWindowLayout.current
-        val yushoCols = yushoLayout.listColumns
+        val yushoHPad = yushoLayout.horizontalPadding
+        // Single-div Yusho cards need >= 340dp per card to avoid squeezing shikona/record -> split 2-col at >= 720dp
+        val yushoCols = if (yushoLayout.contentWidthDp >= 720.dp) 2 else 1
         // 6-column dense cards (全段優勝 & 歴代三賞) need >= 364dp per card so wait until 760dp before 2-column split
         val denseCols = if (yushoLayout.contentWidthDp >= 760.dp) 2 else 1
         Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
         Column(modifier = Modifier.widthIn(max = if (yushoCols > 1) 1140.dp else 980.dp).fillMaxSize()) {
-        SumoSearchField(
-            value = searchQuery,
-            onValueChange = { searchQuery = it },
-            placeholder = "力士名・場所名で絞り込み",
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 6.dp)
-        )
-
-        SegmentedTabGrid(
-            items = YUSHO_MAIN_TABS,
-            selected = tab,
-            columnsPerRow = 2,
-            modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 4.dp),
-            onSelect = { tab = it }
-        )
+        if (yushoLayout.contentWidthDp >= 780.dp || (yushoLayout.isShortHeight && yushoLayout.contentWidthDp >= 600.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = yushoHPad, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SumoSearchField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = "力士名・場所名で絞り込み",
+                    modifier = Modifier.weight(0.55f)
+                )
+                SegmentedTabGrid(
+                    items = YUSHO_MAIN_TABS,
+                    selected = tab,
+                    columnsPerRow = 2,
+                    modifier = Modifier.weight(0.45f),
+                    onSelect = { tab = it }
+                )
+            }
+        } else {
+            SumoSearchField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = "力士名・場所名で絞り込み",
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = yushoHPad, vertical = 6.dp)
+            )
+            SegmentedTabGrid(
+                items = YUSHO_MAIN_TABS,
+                selected = tab,
+                columnsPerRow = 2,
+                modifier = Modifier.padding(start = yushoHPad, end = yushoHPad, bottom = 4.dp),
+                onSelect = { tab = it }
+            )
+        }
         if (tab == 0) {
             val compactDivTabs = yushoLayout.contentWidthDp < 440.dp
             val yushoDivTabs = remember(compactDivTabs) {
@@ -1669,7 +1683,7 @@ fun YushoSanshoScreen(
                 selected = divCode,
                 columnsPerRow = 7,
                 useGoldActive = true,
-                modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 4.dp),
+                modifier = Modifier.padding(start = yushoHPad, end = yushoHPad, bottom = 4.dp),
                 onSelect = { divCode = it }
             )
         } else {
@@ -1681,7 +1695,7 @@ fun YushoSanshoScreen(
                 selected = sanshoFilter,
                 columnsPerRow = 4,
                 useGoldActive = true,
-                modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 4.dp),
+                modifier = Modifier.padding(start = yushoHPad, end = yushoHPad, bottom = 4.dp),
                 onSelect = { sanshoFilter = it }
             )
         }
@@ -1694,7 +1708,9 @@ fun YushoSanshoScreen(
         ) { pageKey ->
             val snap = pageKey?.let { snapshotsByKey[it] }
             if (snap == null) {
-                Box(modifier = Modifier.fillMaxSize().background(SumoColors.Page))
+                Box(modifier = Modifier.fillMaxSize().background(SumoColors.Page), contentAlignment = Alignment.Center) {
+                    SumoLoadingState(message = "優勝・三賞データを読み込み中…")
+                }
             } else {
             val activeTab = snap.tab
             val activeDiv = snap.divCode
@@ -1726,16 +1742,16 @@ fun YushoSanshoScreen(
                 headerItemCount = 1,
                 itemsPerRow = activeCols
             )
-            val rawFontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
+            val rawFontScale = LocalDensity.current.fontScale
             val divBadgeScale = rawFontScale.coerceIn(1f, 1.18f)
-            val textDamp = if (rawFontScale > 1.18f) (1.18f / rawFontScale).coerceIn(0.84f, 1f) else 1f
+            val textDamp = denseFontDamp(rawFontScale, targetMaxScale = 1.18f, minFloor = 0.62f)
             // Compute actual per-card width for 6-column dense tables (全段優勝 & 歴代三賞)
             val denseContainerMax = if (yushoCols > 1) 1140.dp else 980.dp
             val denseContainerW = yushoLayout.contentWidthDp.coerceAtMost(denseContainerMax)
             val denseCardWidthDp = if (denseCols > 1) {
-                (denseContainerW - 24.dp - 8.dp * (denseCols - 1)) / denseCols
+                (denseContainerW - yushoHPad * 2 - 8.dp * (denseCols - 1)) / denseCols
             } else {
-                denseContainerW - 24.dp
+                denseContainerW - yushoHPad * 2
             }
             val denseMetrics = remember(denseCardWidthDp, rawFontScale) {
                 computeDenseTableMetrics(denseCardWidthDp, rawFontScale)
@@ -1753,31 +1769,28 @@ fun YushoSanshoScreen(
                 if (activeTab == 0 && activeDiv == 0) {
                     item {
                         SectionBanner(
-                            "各段優勝一覧（全${snapGroupedYusho.size}場所）",
-                            "成績タップで取組"
+                            title = "各段優勝一覧（全${snapGroupedYusho.size}場所）",
+                            trailing = "成績タップで取組",
+                            horizontalPadding = yushoHPad
                         )
                     }
                     if (snapGroupedYusho.isEmpty()) {
-                        item {
-                            Box(Modifier.fillMaxWidth().padding(36.dp), contentAlignment = Alignment.Center) {
-                                Text("該当する優勝記録が見つかりません", fontSize = 13.sp, color = SumoColors.MutedText)
-                            }
-                        }
+                        item { SumoEmptyState(message = "該当する優勝記録が見つかりません") }
                     }
                     items(groupedYushoRows, key = { row -> row.first().key }) { rowItems ->
                         AdaptiveGridRow(
                             rowItems = rowItems,
                             columns = denseCols,
                             horizontalSpacing = 8.dp,
-                            modifier = Modifier.padding(horizontal = 12.dp)
+                            modifier = Modifier.padding(horizontal = yushoHPad)
                         ) { entry, itemMod ->
                         val (bashoId, rows) = entry
                         val label = rows.firstOrNull()?.bashoLabel ?: formatBashoIdJp(bashoId)
                         Column(
                             modifier = itemMod
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(SumoShapes.Md)
                                 .background(SumoColors.CardBg)
-                                .border(0.8.dp, SumoColors.TableBorder, RoundedCornerShape(12.dp))
+                                .border(SumoBorders.Thin, SumoColors.TableBorder, SumoShapes.Md)
                                 .padding(10.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
@@ -1785,21 +1798,32 @@ fun YushoSanshoScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable { onOpenBanzuke(bashoId) },
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(label, style = SumoTightTextStyle, fontSize = 13.sp, lineHeight = 16.sp, fontWeight = FontWeight.Bold, color = SumoColors.Indigo)
+                                Text(
+                                    label,
+                                    style = SumoTabularTextStyle,
+                                    fontSize = 13.sp,
+                                    lineHeight = 16.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = SumoColors.Indigo,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text("番付", style = SumoTightTextStyle, fontSize = 11.sp, lineHeight = 13.sp, color = SumoColors.MutedText)
+                                    Text("番付", style = SumoTightTextStyle, fontSize = 11.sp, lineHeight = 13.sp, color = SumoColors.MutedText, maxLines = 1, softWrap = false)
                                     ChevronGlyph(isLeft = false, color = SumoColors.MutedText, size = 10.dp)
                                 }
                             }
+                            HorizontalDivider(color = SumoColors.DividerSubtle, thickness = SumoBorders.Hairline)
                             val cardHasPlayoff = remember(rows) { rows.any { it.hasPlayoff } }
                             rows.forEach { y ->
                                 val divBg = when (y.divisionCode) {
                                     1 -> SumoColors.GoldSoft
                                     2 -> SumoColors.IndigoSoft
-                                    else -> Color(0xFFF2F4F7)
+                                    else -> SumoColors.ChipBg
                                 }
                                 val divFg = when (y.divisionCode) {
                                     1 -> SumoColors.AwardGold
@@ -1822,7 +1846,7 @@ fun YushoSanshoScreen(
                                     Box(
                                         modifier = Modifier
                                             .width(denseMetrics.divW)
-                                            .clip(RoundedCornerShape(4.dp))
+                                            .clip(SumoShapes.Xs)
                                             .background(divBg)
                                             .padding(horizontal = 2.dp, vertical = 2.5.dp),
                                         contentAlignment = Alignment.Center
@@ -1869,7 +1893,7 @@ fun YushoSanshoScreen(
                                     // Col 4: Title count (centered fixed column so short counts sit visually balanced)
                                     Text(
                                         text = y.countNote.orEmpty(),
-                                        style = SumoTightTextStyle,
+                                        style = SumoTabularTextStyle,
                                         fontSize = (denseMetrics.countSp * denseMetrics.textDamp).sp,
                                         lineHeight = ((denseMetrics.countSp + 2.7f) * denseMetrics.textDamp).sp,
                                         fontWeight = FontWeight.SemiBold,
@@ -1885,8 +1909,8 @@ fun YushoSanshoScreen(
                                         Box(
                                             modifier = Modifier
                                                 .width(denseMetrics.heyaW)
-                                                .clip(RoundedCornerShape(4.dp))
-                                                .background(Color(0xFFF0F5FD))
+                                                .clip(SumoShapes.Xs)
+                                                .background(SumoColors.IndigoSoft)
                                                 .clickable { nav.openHeyaByName(y.heyaName) }
                                                 .padding(horizontal = 2.dp, vertical = 2.dp),
                                             contentAlignment = Alignment.Center
@@ -1932,23 +1956,20 @@ fun YushoSanshoScreen(
                 } else if (activeTab == 0) {
                     item {
                         SectionBanner(
-                            "${DivisionNames.nameOf(activeDiv)} 歴代優勝（${snapSingleYusho.size}件）",
-                            "成績タップで取組"
+                            title = "${DivisionNames.nameOf(activeDiv)} 歴代優勝（${snapSingleYusho.size}件）",
+                            trailing = "成績タップで取組",
+                            horizontalPadding = yushoHPad
                         )
                     }
                     if (snapSingleYusho.isEmpty()) {
-                        item {
-                            Box(Modifier.fillMaxWidth().padding(36.dp), contentAlignment = Alignment.Center) {
-                                Text("該当する優勝記録が見つかりません", fontSize = 13.sp, color = SumoColors.MutedText)
-                            }
-                        }
+                        item { SumoEmptyState(message = "該当する優勝記録が見つかりません") }
                     } else {
                     itemsIndexed(singleYushoRows, key = { idx, row -> val y = row.first(); "sy_${y.bashoId}_${y.divisionCode}_${y.rikishiId ?: y.shikona}_$idx" }) { _, rowItems ->
                         AdaptiveGridRow(
                             rowItems = rowItems,
                             columns = yushoCols,
                             horizontalSpacing = 8.dp,
-                            modifier = Modifier.padding(horizontal = 12.dp)
+                            modifier = Modifier.padding(horizontal = yushoHPad)
                         ) { y, itemMod ->
                         val isZensho = remember(y.recordRaw) {
                             !y.recordRaw.isNullOrBlank() && ZENSHO_YUSHO_REGEX.matches(y.recordRaw.trim())
@@ -1957,12 +1978,12 @@ fun YushoSanshoScreen(
                         Column(
                             modifier = itemMod
                                 .defaultMinSize(minHeight = 76.dp)
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(SumoShapes.Md)
                                 .background(SumoColors.CardBg)
                                 .border(
-                                    width = if (isZensho) 0.9.dp else 0.8.dp,
-                                    color = if (isZensho) SumoColors.Gold.copy(alpha = 0.55f) else SumoColors.TableBorder,
-                                    shape = RoundedCornerShape(12.dp)
+                                    width = if (isZensho) SumoBorders.Standard else SumoBorders.Thin,
+                                    color = if (isZensho) SumoColors.GoldBorder else SumoColors.TableBorder,
+                                    shape = SumoShapes.Md
                                 )
                                 .padding(horizontal = 10.dp, vertical = 9.dp),
                             verticalArrangement = Arrangement.spacedBy(7.dp)
@@ -1977,13 +1998,13 @@ fun YushoSanshoScreen(
                                 localPath = y.thumbLocalPath,
                                 contentDescription = y.shikona,
                                 modifier = Modifier
-                                    .width(46.dp)
-                                    .height(58.dp)
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .width(44.dp)
+                                    .height(55.dp)
+                                    .clip(SumoShapes.Sm)
                                     .border(
-                                        width = if (isZensho) 1.dp else 0.5.dp,
-                                        color = if (isZensho) SumoColors.Gold.copy(alpha = 0.80f) else SumoColors.TableBorder,
-                                        shape = RoundedCornerShape(8.dp)
+                                        width = if (isZensho) SumoBorders.Standard else SumoBorders.Hairline,
+                                        color = if (isZensho) SumoColors.Gold else SumoColors.TableBorder,
+                                        shape = SumoShapes.Sm
                                     )
                                     .let { m -> if (y.rikishiId != null) m.clickable { onOpenRikishi(y.rikishiId) } else m },
                                 contentScale = ContentScale.Crop,
@@ -1994,39 +2015,31 @@ fun YushoSanshoScreen(
                                 modifier = Modifier.weight(1f),
                                 verticalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
-                                // Line 1: Fixed-width Basho pill + aligned Rank
+                                // Line 1: Clean typography Basho link · Rank (no boxed basho pill)
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .widthIn(min = (72f * divBadgeScale).dp)
-                                            .clip(RoundedCornerShape(4.dp))
-                                            .background(SumoColors.IndigoSoft)
-                                            .clickable { onOpenBanzuke(y.bashoId) }
-                                            .padding(horizontal = 4.dp, vertical = 2.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = y.bashoLabel,
-                                            style = SumoTightTextStyle,
-                                            fontSize = (10.8f * textDamp).sp,
-                                            lineHeight = (13f * textDamp).sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = SumoColors.Indigo,
-                                            maxLines = 1,
-                                            softWrap = false
-                                        )
-                                    }
+                                    Text(
+                                        text = y.bashoLabel,
+                                        style = SumoTabularTextStyle,
+                                        fontSize = (11f * textDamp).sp,
+                                        lineHeight = (13.5f * textDamp).sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = SumoColors.Indigo,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.clickable { onOpenBanzuke(y.bashoId) }
+                                    )
                                     if (!y.rankJp.isNullOrBlank()) {
-                                        val sRankSp = if (y.rankJp.length >= 5) 9.5f else 11f
+                                        Text("·", style = SumoTightTextStyle, fontSize = 11.sp, color = SumoColors.BorderStrong)
+                                        val sRankSp = if (y.rankJp.length >= 5) 10f else 11f
                                         Text(
                                             text = y.rankJp,
                                             style = SumoTightTextStyle,
                                             fontSize = (sRankSp * textDamp).sp,
-                                            lineHeight = ((sRankSp + 2f) * textDamp).sp,
+                                            lineHeight = ((sRankSp + 2.5f) * textDamp).sp,
                                             fontWeight = FontWeight.Medium,
                                             color = SumoColors.MutedText,
                                             maxLines = 1,
@@ -2036,12 +2049,12 @@ fun YushoSanshoScreen(
                                         )
                                     }
                                 }
-                                // Line 2: Aligned Shikona + fixed right-aligned Count column
+                                // Line 2: Shikona + right count note
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .let { m -> if (y.rikishiId != null) m.clickable { onOpenRikishi(y.rikishiId) } else m },
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
@@ -2054,31 +2067,27 @@ fun YushoSanshoScreen(
                                         maxLines = 1,
                                         softWrap = false,
                                         overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier.weight(1f, fill = false)
                                     )
-                                    if (activeDiv <= 2 || !y.countNote.isNullOrBlank()) {
+                                    if (!y.countNote.isNullOrBlank()) {
                                         Text(
-                                            text = y.countNote.orEmpty(),
-                                            style = SumoTightTextStyle,
+                                            text = y.countNote,
+                                            style = SumoTabularTextStyle,
                                             fontSize = (11f * textDamp).sp,
                                             lineHeight = (13.5f * textDamp).sp,
                                             fontWeight = FontWeight.SemiBold,
                                             color = SumoColors.AwardGold,
-                                            textAlign = TextAlign.End,
                                             maxLines = 1,
-                                            softWrap = false,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.width((42f * divBadgeScale).dp)
+                                            softWrap = false
                                         )
                                     }
                                 }
-                                // Line 3: Uniform-width Clickable Stable pill + Clickable Birthplace
+                                // Line 3: Borderless Clickable Stable · Birthplace
                                 EncyclopediaClickableMeta(
                                     heyaName = y.heyaName,
                                     shusshin = y.shusshin,
                                     extra = null,
-                                    withHeyaSuffix = false,
-                                    heyaFixedWidth = (54f * divBadgeScale).dp
+                                    withHeyaSuffix = false
                                 )
                             }
                             if (!y.recordRaw.isNullOrBlank()) {
@@ -2092,12 +2101,12 @@ fun YushoSanshoScreen(
                                     onClick = y.rikishiId?.let { rid -> { onOpenRikishiBasho(rid, y.bashoId) } }
                                 )
                             } else {
-                                Spacer(Modifier.width((90f * divBadgeScale).dp))
+                                Spacer(Modifier.width((84f * divBadgeScale).dp))
                             }
                         }
                         if (runnerUps.isNotEmpty()) {
                             val isDo = runnerUps.any { it.isPlayoffTie }
-                            HorizontalDivider(color = SumoColors.TableBorder.copy(alpha = 0.7f), thickness = 0.5.dp)
+                            HorizontalDivider(color = SumoColors.DividerSubtle, thickness = SumoBorders.Hairline)
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -2106,21 +2115,16 @@ fun YushoSanshoScreen(
                                 Box(
                                     modifier = Modifier
                                         .width((44f * divBadgeScale).dp)
-                                        .clip(RoundedCornerShape(4.dp))
+                                        .clip(SumoShapes.Xs)
                                         .background(if (isDo) SumoColors.CrimsonSoft else SumoColors.IndigoSoft)
-                                        .border(
-                                            0.5.dp,
-                                            if (isDo) SumoColors.Crimson.copy(alpha = 0.45f) else SumoColors.Indigo.copy(alpha = 0.28f),
-                                            RoundedCornerShape(4.dp)
-                                        )
                                         .padding(horizontal = 4.dp, vertical = 2.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
                                         text = if (isDo) "同点" else "準優勝",
                                         style = SumoTightTextStyle,
-                                        fontSize = 9.5.sp,
-                                        lineHeight = 11.sp,
+                                        fontSize = (9.5f * textDamp).sp,
+                                        lineHeight = (11f * textDamp).sp,
                                         fontWeight = FontWeight.ExtraBold,
                                         color = if (isDo) SumoColors.Crimson else SumoColors.Indigo,
                                         maxLines = 1,
@@ -2134,7 +2138,9 @@ fun YushoSanshoScreen(
                                     itemVerticalAlignment = Alignment.CenterVertically
                                 ) {
                                     runnerUps.forEach { ru ->
-                                        val ruName = remember(ru.shikona) { cleanShikonaDisplay(ru.shikona).substringBefore(" ") }
+                                        val ruName = remember(ru.shikona) {
+                                            cleanShikonaDisplay(ru.shikona).substringBefore(" ").substringBefore("\u3000")
+                                        }
                                         val ruRec = remember(ru.recordRaw, ru.wins, ru.losses) {
                                             cleanRecordRaw(ru.recordRaw)
                                                 ?: if (ru.wins != null && ru.losses != null) "${ru.wins}勝${ru.losses}敗" else null
@@ -2146,7 +2152,7 @@ fun YushoSanshoScreen(
                                         }
                                         Text(
                                             text = label,
-                                            style = SumoTightTextStyle,
+                                            style = SumoTabularTextStyle,
                                             fontSize = 11.sp,
                                             lineHeight = 14.sp,
                                             fontWeight = FontWeight.Medium,
@@ -2166,27 +2172,21 @@ fun YushoSanshoScreen(
                     item {
                         val isUnfilteredSansho = debouncedQuery.isBlank() && sanshoFilter == "すべて"
                         SectionBanner(
-                            if (isUnfilteredSansho) {
-                                "三賞力士一覧（全${snapGroupedSansho.size}場所・1947年〜）"
-                            } else {
-                                "三賞力士一覧（${snapGroupedSansho.size}場所）"
-                            },
-                            "成績タップで取組"
+                            title = "三賞力士一覧",
+                            subtitle = if (isUnfilteredSansho) "全${snapGroupedSansho.size}場所・1947年〜" else "${snapGroupedSansho.size}場所",
+                            trailing = "成績タップで取組",
+                            horizontalPadding = yushoHPad
                         )
                     }
                     if (snapGroupedSansho.isEmpty()) {
-                        item {
-                            Box(Modifier.fillMaxWidth().padding(36.dp), contentAlignment = Alignment.Center) {
-                                Text("該当する三賞記録が見つかりません", fontSize = 13.sp, color = SumoColors.MutedText)
-                            }
-                        }
+                        item { SumoEmptyState(message = "該当する三賞記録が見つかりません") }
                     }
                     items(groupedSanshoRows, key = { row -> row.first().key }) { rowItems ->
                         AdaptiveGridRow(
                             rowItems = rowItems,
                             columns = denseCols,
                             horizontalSpacing = 8.dp,
-                            modifier = Modifier.padding(horizontal = 12.dp)
+                            modifier = Modifier.padding(horizontal = yushoHPad)
                         ) { entry, itemMod ->
                         val (bashoId, rows) = entry
                         val label = rows.firstOrNull()?.bashoLabel ?: formatBashoIdJp(bashoId)
@@ -2202,9 +2202,9 @@ fun YushoSanshoScreen(
                         }
                         Column(
                             modifier = itemMod
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(SumoShapes.Md)
                                 .background(SumoColors.CardBg)
-                                .border(0.8.dp, SumoColors.TableBorder, RoundedCornerShape(12.dp))
+                                .border(SumoBorders.Thin, SumoColors.TableBorder, SumoShapes.Md)
                                 .padding(10.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
@@ -2212,20 +2212,31 @@ fun YushoSanshoScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable { onOpenBanzuke(bashoId) },
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(label, style = SumoTightTextStyle, fontSize = 13.sp, lineHeight = 16.sp, fontWeight = FontWeight.Bold, color = SumoColors.Indigo)
+                                Text(
+                                    label,
+                                    style = SumoTabularTextStyle,
+                                    fontSize = 13.sp,
+                                    lineHeight = 16.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = SumoColors.Indigo,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text("番付", style = SumoTightTextStyle, fontSize = 11.sp, lineHeight = 13.sp, color = SumoColors.MutedText)
+                                    Text("番付", style = SumoTightTextStyle, fontSize = 11.sp, lineHeight = 13.sp, color = SumoColors.MutedText, maxLines = 1, softWrap = false)
                                     ChevronGlyph(isLeft = false, color = SumoColors.MutedText, size = 10.dp)
                                 }
                             }
+                            HorizontalDivider(color = SumoColors.DividerSubtle, thickness = SumoBorders.Hairline)
                             awardGroups.forEachIndexed { idx, (awardLabel, accent, groupRows) ->
                                 if (idx > 0) {
                                     HorizontalDivider(
-                                        color = SumoColors.TableBorder.copy(alpha = 0.65f),
-                                        thickness = 0.6.dp
+                                        color = SumoColors.DividerSubtle,
+                                        thickness = SumoBorders.Hairline
                                     )
                                 }
                                 SanshoGroupRow(
@@ -2300,7 +2311,8 @@ private fun computeDenseTableMetrics(
         else -> 1.16f
     }
     val scale = rawFontScale.coerceIn(1f, maxScale)
-    val damp = if (rawFontScale > maxScale) (maxScale / rawFontScale).coerceIn(0.68f, 1f) else 1f
+    val dampFloor = if (rawFontScale > 1.6f) 0.55f else 0.68f
+    val damp = if (rawFontScale > maxScale) (maxScale / rawFontScale).coerceIn(dampFloor, 1f) else 1f
     // Use font-adjusted effective card width so large system font sizes automatically reclaim gap width for shikona
     val effectiveW = cardWidthDp.value / scale
     val t = ((effectiveW - 336f) / (420f - 336f)).coerceIn(0f, 1f)
@@ -2355,8 +2367,7 @@ private fun YushoRecordBadge(
     val recBg = if (isZensho) SumoColors.GoldSoft else SumoColors.IndigoSoft
     val recBorder = if (isZensho) SumoColors.Gold.copy(alpha = 0.85f) else SumoColors.Indigo.copy(alpha = 0.22f)
     val recFg = if (isZensho) SumoColors.AwardGold else SumoColors.Indigo
-    val radius = if (compact) 4.dp else 6.dp
-    val shape = RoundedCornerShape(radius)
+    val shape = if (compact) SumoShapes.Xs else YUSHO_BADGE_SHAPE
 
     val effDamp = if (compact && denseMetrics != null) denseMetrics.textDamp else textDamp
     val badgeHeight = if (compact) 21.5.dp else 26.dp
@@ -2402,7 +2413,7 @@ private fun YushoRecordBadge(
                         .defaultMinSize(minHeight = badgeHeight)
                         .clip(shape)
                         .background(SumoColors.CrimsonSoft)
-                        .border(0.6.dp, SumoColors.Crimson.copy(alpha = 0.50f), shape)
+                        .border(SumoBorders.Hairline, SumoColors.Crimson.copy(alpha = 0.50f), shape)
                         .padding(vertical = 2.dp),
                     contentAlignment = Alignment.Center
                 ) {
@@ -2423,13 +2434,13 @@ private fun YushoRecordBadge(
                         .defaultMinSize(minHeight = badgeHeight)
                         .clip(shape)
                         .background(recBg)
-                        .border(if (isZensho) 0.9.dp else 0.6.dp, recBorder, shape)
+                        .border(if (isZensho) SumoBorders.Thin else SumoBorders.Hairline, recBorder, shape)
                         .padding(horizontal = if (compact) 3.dp else 6.dp, vertical = 2.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = recordRaw,
-                        style = SumoTightTextStyle,
+                        style = SumoTabularTextStyle,
                         fontSize = (recBaseSp * effDamp).sp,
                         lineHeight = ((recBaseSp + 2f) * effDamp).sp,
                         fontWeight = if (isZensho) FontWeight.ExtraBold else FontWeight.Bold,
@@ -2449,14 +2460,14 @@ private fun YushoRecordBadge(
                     .defaultMinSize(minHeight = badgeHeight)
                     .clip(shape)
                     .background(recBg)
-                    .border(if (isZensho) 0.9.dp else 0.6.dp, recBorder, shape)
+                    .border(if (isZensho) SumoBorders.Thin else SumoBorders.Hairline, recBorder, shape)
                     .let { m -> if (onClick != null) m.clickable(onClick = onClick) else m }
                     .padding(horizontal = if (compact) 3.dp else 6.dp, vertical = 2.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = recordRaw,
-                    style = SumoTightTextStyle,
+                    style = SumoTabularTextStyle,
                     fontSize = (recBaseSp * effDamp).sp,
                     lineHeight = ((recBaseSp + 2f) * effDamp).sp,
                     fontWeight = if (isZensho) FontWeight.ExtraBold else FontWeight.Bold,
@@ -2475,8 +2486,7 @@ private fun EncyclopediaClickableMeta(
     heyaName: String?,
     shusshin: String?,
     extra: String?,
-    withHeyaSuffix: Boolean,
-    heyaFixedWidth: androidx.compose.ui.unit.Dp? = null
+    withHeyaSuffix: Boolean
 ) {
     val nav = LocalSumoNavigator.current
     val heyaDisplay = formatHeyaName(heyaName, withSuffix = withHeyaSuffix, compact = true)
@@ -2493,49 +2503,25 @@ private fun EncyclopediaClickableMeta(
     }
     if (parts.isEmpty()) return
     FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
         itemVerticalAlignment = Alignment.CenterVertically
     ) {
-        if (heyaFixedWidth != null && heyaDisplay.isNullOrBlank()) {
-            Spacer(Modifier.width(heyaFixedWidth))
-        }
         parts.forEachIndexed { idx, (txt, action) ->
-            val isPill = idx == 0 && !heyaDisplay.isNullOrBlank()
-            if (isPill) {
-                Box(
-                    modifier = Modifier
-                        .let { m -> if (heyaFixedWidth != null) m.width(heyaFixedWidth) else m }
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(Color(0xFFF0F5FD))
-                        .let { m -> if (action != null) m.clickable(onClick = action) else m }
-                        .padding(horizontal = if (heyaFixedWidth != null) 3.dp else 5.dp, vertical = 2.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = txt,
-                        style = SumoTightTextStyle,
-                        fontSize = 10.5.sp,
-                        lineHeight = 12.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = if (action != null) SumoColors.Link else SumoColors.MutedText,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            } else {
-                Text(
-                    text = txt,
-                    style = SumoTightTextStyle,
-                    fontSize = 11.sp,
-                    lineHeight = 14.sp,
-                    color = if (action != null) SumoColors.Link else SumoColors.MutedText,
-                    modifier = Modifier
-                        .padding(vertical = 1.dp)
-                        .let { m -> if (action != null) m.clickable(onClick = action) else m }
-                )
+            if (idx > 0) {
+                Text("·", style = SumoTightTextStyle, fontSize = 11.sp, color = SumoColors.BorderStrong)
             }
+            Text(
+                text = txt,
+                style = SumoTightTextStyle,
+                fontSize = 11.sp,
+                lineHeight = 14.5.sp,
+                fontWeight = if (idx == 0 && !heyaDisplay.isNullOrBlank()) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (action != null) SumoColors.Link else SumoColors.MutedText,
+                modifier = Modifier
+                    .padding(vertical = 0.5.dp)
+                    .let { m -> if (action != null) m.clickable(onClick = action) else m }
+            )
         }
     }
 }
@@ -2590,19 +2576,17 @@ private fun formatCompactTenureJp(raw: String?): String? {
         }
     }
     val finalStints = compactStr.split('・').filter { it.isNotBlank() }
-    if (finalStints.size >= 2) {
-        return finalStints.joinToString("\u2060・") { joinCharsNoBreak(it) }
+    fun formatStintBreakAfterTilde(stint: String): String {
+        val tildeIdx = stint.indexOf('～')
+        return if (tildeIdx > 0) {
+            val left = joinCharsNoBreak(stint.substring(0, tildeIdx))
+            val right = joinCharsNoBreak(stint.substring(tildeIdx + 1))
+            if (right.isEmpty()) "$left\u2060～" else "$left\u2060～$right"
+        } else {
+            joinCharsNoBreak(stint)
+        }
     }
-    // Single-stint row: keep start/end dates atomic and allow break cleanly AFTER "～" if ever needed
-    val single = finalStints[0]
-    val tildeIdx = single.indexOf('～')
-    return if (tildeIdx > 0) {
-        val left = joinCharsNoBreak(single.substring(0, tildeIdx))
-        val right = joinCharsNoBreak(single.substring(tildeIdx + 1))
-        if (right.isEmpty()) "$left\u2060～" else "$left\u2060～$right"
-    } else {
-        single
-    }
+    return finalStints.joinToString("\u2060・") { formatStintBreakAfterTilde(it) }
 }
 
 @Composable
@@ -2626,7 +2610,7 @@ private fun SanshoGroupRow(
             modifier = Modifier
                 .width(metrics.sanshoW)
                 .fillMaxHeight()
-                .clip(RoundedCornerShape(5.dp))
+                .clip(SumoShapes.Xs)
                 .background(accent.copy(alpha = 0.12f))
                 .drawBehind {
                     drawRect(
@@ -2699,7 +2683,7 @@ private fun SanshoGroupRow(
                     // Col 3: Award count (centered fixed column)
                     Text(
                         text = s.countNote.orEmpty(),
-                        style = SumoTightTextStyle,
+                        style = SumoTabularTextStyle,
                         fontSize = (metrics.countSp * metrics.textDamp).sp,
                         lineHeight = ((metrics.countSp + 2.7f) * metrics.textDamp).sp,
                         fontWeight = FontWeight.SemiBold,
@@ -2715,8 +2699,8 @@ private fun SanshoGroupRow(
                         Box(
                             modifier = Modifier
                                 .width(metrics.heyaW)
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(Color(0xFFF0F5FD))
+                                .clip(SumoShapes.Xs)
+                                .background(SumoColors.IndigoSoft)
                                 .clickable { nav.openHeyaByName(s.heyaName) }
                                 .padding(horizontal = 2.dp, vertical = 2.dp),
                             contentAlignment = Alignment.Center
@@ -2758,7 +2742,7 @@ private fun SanshoGroupRow(
 @Composable
 fun RecordsScreen(
     db: SumoDatabase,
-    onBack: (() -> Unit)?,
+    onBack: () -> Unit,
     onOpenRikishi: (Int) -> Unit
 ) {
     val dataRevision = LocalDataRevision.current
@@ -2826,7 +2810,14 @@ fun RecordsScreen(
     }
 
     val layout = LocalSumoWindowLayout.current
+    val recHPad = layout.horizontalPadding
     val recCols = layout.listColumns
+    val recContainerW = layout.contentWidthDp.coerceAtMost(1140.dp)
+    val recCardWidthDp = if (recCols > 1) {
+        (recContainerW - recHPad * 2 - 8.dp * (recCols - 1)) / recCols
+    } else {
+        recContainerW - recHPad * 2
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -2839,7 +2830,7 @@ fun RecordsScreen(
             items = modes,
             selected = mode,
             columnsPerRow = if (layout.contentWidthDp >= 720.dp) 6 else 4,
-            modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 7.dp, bottom = 6.dp),
+            modifier = Modifier.padding(start = recHPad, end = recHPad, top = 7.dp, bottom = 6.dp),
             onSelect = { nextMode ->
                 if (rawMode != nextMode) {
                     rawMode = nextMode
@@ -2860,7 +2851,9 @@ fun RecordsScreen(
         ) { activeMode ->
             val snapEntry = activeMode?.let { pagesByMode[it] }
             if (activeMode == null || snapEntry == null) {
-                Box(Modifier.fillMaxSize().background(SumoColors.Page))
+                Box(Modifier.fillMaxSize().background(SumoColors.Page), contentAlignment = Alignment.Center) {
+                    SumoLoadingState(message = "記録ランキングを読み込み中…")
+                }
             } else {
                 val activeAsc = snapEntry.first
                 val snapPage = snapEntry.second
@@ -2869,7 +2862,6 @@ fun RecordsScreen(
                 val pageListState = rememberLazyListState()
                 val listScope = rememberCoroutineScope()
                 val isCapturing = com.grandsumo.app.ui.theme.LocalIsCapturing.current
-                BindTabReselectScrollToTop(pageListState)
 
                 // Race-free infinite scroll driven by snapshotFlow (keeps isLoadingMore out of effect restart keys
                 // and pauses while LongCaptureEngine scrolls)
@@ -2976,163 +2968,135 @@ fun RecordsScreen(
                 }
                 val dirKey = if (activeAsc) "a" else "d"
                 Box(modifier = Modifier.fillMaxSize().background(SumoColors.Page)) {
-                LazyColumn(state = pageListState, modifier = Modifier.fillMaxSize().captureViewport(recCaptureTarget), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                LazyColumn(
+                    state = pageListState,
+                    modifier = Modifier.fillMaxSize().captureViewport(recCaptureTarget),
+                    verticalArrangement = Arrangement.spacedBy(if (recCols == 1) 0.dp else 8.dp)
+                ) {
                     item(key = "rec_banner_$activeMode", contentType = "rec_banner") {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(7.dp)
-                                ) {
-                                    Box(
+                        SectionBanner(
+                            title = "${modeTitle}ランキング",
+                            subtitle = modeSubtitle,
+                            horizontalPadding = recHPad,
+                            topPadding = 10.dp,
+                            bottomPadding = 7.dp,
+                            trailingContent = if (snapTotal > 1) {
+                                {
+                                    Row(
                                         modifier = Modifier
-                                            .width(3.5.dp)
-                                            .height(14.dp)
-                                            .clip(RoundedCornerShape(2.dp))
-                                            .background(SumoColors.Gold)
-                                    )
-                                    Text(
-                                        text = "${modeTitle}ランキング",
-                                        style = SumoTightTextStyle,
-                                        color = SumoColors.Heading,
-                                        fontSize = 14.5.sp,
-                                        lineHeight = 17.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                Text(
-                                    text = modeSubtitle,
-                                    style = SumoTightTextStyle,
-                                    color = SumoColors.MutedText,
-                                    fontSize = 11.sp,
-                                    lineHeight = 14.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(start = 10.5.dp)
-                                )
-                            }
-                            if (snapTotal > 1) {
-                                Row(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .background(if (activeAsc) SumoColors.Indigo else SumoColors.CardBg)
-                                        .border(
-                                            width = 0.8.dp,
-                                            color = if (activeAsc) SumoColors.Indigo else SumoColors.TableBorder,
-                                            shape = RoundedCornerShape(999.dp)
+                                            .clip(SumoShapes.Pill)
+                                            .background(if (activeAsc) SumoColors.Indigo else SumoColors.CardBg)
+                                            .border(
+                                                width = SumoBorders.Thin,
+                                                color = if (activeAsc) SumoColors.Indigo else SumoColors.TableBorder,
+                                                shape = SumoShapes.Pill
+                                            )
+                                            .clickable {
+                                                if (activeMode != mode) return@clickable
+                                                val nextAsc = !activeAsc
+                                                ascending = nextAsc
+                                                loadGen++
+                                                isLoadingMore = false
+                                                db.peekRecordsPage(activeMode, nextAsc, pageSize, 0)?.let { instant ->
+                                                    applyPageImmediate(activeMode, nextAsc, instant)
+                                                }
+                                                if (pageListState.firstVisibleItemIndex > 0 || pageListState.firstVisibleItemScrollOffset > 0) {
+                                                    listScope.launch { pageListState.scrollToItem(0) }
+                                                }
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        com.grandsumo.app.ui.components.ArrowIconGlyph(
+                                            up = activeAsc,
+                                            color = if (activeAsc) SumoColors.Gold else SumoColors.Indigo,
+                                            size = 10.dp
                                         )
-                                        .clickable {
-                                            if (activeMode != mode) return@clickable
-                                            val nextAsc = !activeAsc
-                                            ascending = nextAsc
-                                            loadGen++
-                                            isLoadingMore = false
-                                            db.peekRecordsPage(activeMode, nextAsc, pageSize, 0)?.let { instant ->
-                                                applyPageImmediate(activeMode, nextAsc, instant)
-                                            }
-                                            if (pageListState.firstVisibleItemIndex > 0 || pageListState.firstVisibleItemScrollOffset > 0) {
-                                                listScope.launch { pageListState.scrollToItem(0) }
-                                            }
-                                        }
-                                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    com.grandsumo.app.ui.components.ArrowIconGlyph(
-                                        up = activeAsc,
-                                        color = if (activeAsc) SumoColors.Gold else SumoColors.Indigo,
-                                        size = 10.dp
-                                    )
-                                    Text(
-                                        text = if (activeAsc) "昇順" else "降順",
-                                        style = SumoTightTextStyle,
-                                        fontSize = 11.5.sp,
-                                        lineHeight = 14.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (activeAsc) Color.White else SumoColors.Indigo,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
+                                        Text(
+                                            text = if (activeAsc) "昇順" else "降順",
+                                            style = SumoTightTextStyle,
+                                            fontSize = 11.5.sp,
+                                            lineHeight = 14.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (activeAsc) Color.White else SumoColors.Indigo,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
                                 }
-                            }
-                        }
+                            } else null
+                        )
                     }
                     if (rankedRows.isEmpty()) {
                         item(key = "rec_empty_$activeMode") {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 44.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text("該当する記録がありません", fontSize = 13.sp, color = SumoColors.MutedText)
-                            }
+                            SumoEmptyState(message = "該当する記録がありません")
                         }
                     }
-                    items(
+                    itemsIndexed(
                         items = rankedRows,
-                        key = { row -> "${activeMode}_${dirKey}_${row.first().entry.summary.id}" },
-                        contentType = { "rec_row_$recCols" }
-                    ) { rowItems ->
-                        AdaptiveGridRow(
-                            rowItems = rowItems,
-                            columns = recCols,
-                            horizontalSpacing = 8.dp,
-                            modifier = Modifier.padding(horizontal = 12.dp)
-                        ) { rankedItem, itemMod ->
-                            val rank = rankedItem.rank
-                            val entry = rankedItem.entry
-                            val r = entry.summary
-                            val stat = when (activeMode) {
-                                "makuuchi" -> "${rank}位 ${r.makuuchiWins ?: 0}勝"
-                                "makuuchi_win_rate" -> "${rank}位 ${String.format(Locale.US, "%.2f%%", entry.makuuchiWinRate ?: 0.0)}"
-                                "career_win_rate" -> "${rank}位 ${String.format(Locale.US, "%.2f%%", entry.careerWinRate ?: 0.0)}"
-                                "yusho" -> "${rank}位 ${r.yushoMakuuchi ?: 0}回"
-                                "jun_yusho" -> "${rank}位 ${entry.junYushoMakuuchi ?: 0}回"
-                                "sansho" -> "${rank}位 ${entry.sanshoTotal ?: 0}回"
-                                "kinboshi" -> "${rank}位 ${entry.kinboshiCount ?: 0}個"
-                                "makuuchi_bouts", "makuuchi_basho" -> {
-                                    val bouts = (r.makuuchiWins ?: 0) + (entry.makuuchiLosses ?: 0)
-                                    "${rank}位 ${String.format(Locale.US, "%,d", bouts)}回"
+                        key = { _, row -> "${activeMode}_${dirKey}_${row.first().entry.summary.id}" },
+                        contentType = { _, _ -> "rec_row_$recCols" }
+                    ) { rowIdx, rowItems ->
+                        val renderLeaderboardItem: @Composable (com.grandsumo.app.data.RankedRecordItem, GroupedRowPosition, Dp, Modifier) -> Unit =
+                            { rankedItem, pos, outerPad, itemMod ->
+                                val rank = rankedItem.rank
+                                val entry = rankedItem.entry
+                                val r = entry.summary
+                                val (metricNum, metricUnit) = when (activeMode) {
+                                    "makuuchi" -> String.format(Locale.US, "%,d", r.makuuchiWins ?: 0) to "勝"
+                                    "makuuchi_win_rate" -> String.format(Locale.US, "%.2f", entry.makuuchiWinRate ?: 0.0) to "%"
+                                    "career_win_rate" -> String.format(Locale.US, "%.2f", entry.careerWinRate ?: 0.0) to "%"
+                                    "yusho" -> "${r.yushoMakuuchi ?: 0}" to "回"
+                                    "jun_yusho" -> "${entry.junYushoMakuuchi ?: 0}" to "回"
+                                    "sansho" -> "${entry.sanshoTotal ?: 0}" to "回"
+                                    "kinboshi" -> "${entry.kinboshiCount ?: 0}" to "個"
+                                    "makuuchi_bouts", "makuuchi_basho" -> {
+                                        val bouts = (r.makuuchiWins ?: 0) + (entry.makuuchiLosses ?: 0)
+                                        String.format(Locale.US, "%,d", bouts) to "回"
+                                    }
+                                    "career_bouts", "career_basho" -> {
+                                        val bouts = (r.careerWins ?: 0) + (entry.careerLosses ?: 0)
+                                        String.format(Locale.US, "%,d", bouts) to "回"
+                                    }
+                                    "makuuchi_consecutive_bouts" -> String.format(Locale.US, "%,d", entry.maxMakuuchiConsecutiveBouts ?: 0) to "回"
+                                    "consecutive_bouts" -> String.format(Locale.US, "%,d", entry.maxConsecutiveBouts ?: 0) to "回"
+                                    else -> String.format(Locale.US, "%,d", r.careerWins ?: 0) to "勝"
                                 }
-                                "career_bouts", "career_basho" -> {
-                                    val bouts = (r.careerWins ?: 0) + (entry.careerLosses ?: 0)
-                                    "${rank}位 ${String.format(Locale.US, "%,d", bouts)}回"
+                                val subStat = when (activeMode) {
+                                    "makuuchi_win_rate" -> "${r.makuuchiWins ?: 0}勝${entry.makuuchiLosses ?: 0}敗"
+                                    "career_win_rate" -> "${r.careerWins ?: 0}勝${entry.careerLosses ?: 0}敗"
+                                    "jun_yusho" -> formatJunYushoSubLabel(entry.junYushoDoCount, entry.junYushoJunCount)
+                                    "sansho" -> formatSanshoSubLabel(entry.shukunCount, entry.kantoCount, entry.ginoCount)
+                                    "makuuchi_bouts", "makuuchi_basho" -> entry.makuuchiBashoCount?.takeIf { it > 0 }?.let { "${it}場所" }
+                                    "career_bouts", "career_basho" -> entry.careerBashoCount?.takeIf { it > 0 }?.let { "${it}場所" }
+                                    else -> null
                                 }
-                                "makuuchi_consecutive_bouts" -> "${rank}位 ${String.format(Locale.US, "%,d", entry.maxMakuuchiConsecutiveBouts ?: 0)}回"
-                                "consecutive_bouts" -> "${rank}位 ${String.format(Locale.US, "%,d", entry.maxConsecutiveBouts ?: 0)}回"
-                                else -> "${rank}位 ${r.careerWins ?: 0}勝"
+                                RecordsLeaderboardRow(
+                                    db = db,
+                                    rank = rank,
+                                    r = r,
+                                    metricValue = metricNum,
+                                    metricUnit = metricUnit,
+                                    subStat = subStat,
+                                    cardWidthDp = recCardWidthDp,
+                                    position = pos,
+                                    outerHorizontalPadding = outerPad,
+                                    modifier = itemMod,
+                                    onClick = { onOpenRikishi(r.id) }
+                                )
                             }
-                            val subStat = when (activeMode) {
-                                "makuuchi_win_rate" -> "${r.makuuchiWins ?: 0}勝${entry.makuuchiLosses ?: 0}敗"
-                                "career_win_rate" -> "${r.careerWins ?: 0}勝${entry.careerLosses ?: 0}敗"
-                                "jun_yusho" -> formatJunYushoSubLabel(entry.junYushoDoCount, entry.junYushoJunCount)
-                                "sansho" -> formatSanshoSubLabel(entry.shukunCount, entry.kantoCount, entry.ginoCount)
-                                "makuuchi_bouts", "makuuchi_basho" -> entry.makuuchiBashoCount?.takeIf { it > 0 }?.let { "${it}場所" }
-                                "career_bouts", "career_basho" -> entry.careerBashoCount?.takeIf { it > 0 }?.let { "${it}場所" }
-                                else -> null
+                        if (recCols == 1) {
+                            renderLeaderboardItem(rowItems[0], groupedRowPosition(rowIdx, rankedRows.size), recHPad, Modifier)
+                        } else {
+                            AdaptiveGridRow(
+                                rowItems = rowItems,
+                                columns = recCols,
+                                horizontalSpacing = 8.dp,
+                                modifier = Modifier.padding(horizontal = recHPad)
+                            ) { rankedItem, itemMod ->
+                                renderLeaderboardItem(rankedItem, GroupedRowPosition.Single, 0.dp, itemMod)
                             }
-                            RikishiSummaryRow(
-                                db = db,
-                                r = r,
-                                trailingStat = stat,
-                                trailingSubStat = subStat,
-                                highlightStatAsGold = true,
-                                suppressFallbackStat = true,
-                                modifier = itemMod,
-                                useOuterHorizontalPadding = false
-                            ) { onOpenRikishi(r.id) }
                         }
                     }
                     if (snapItems.size < snapTotal) {
@@ -3145,6 +3109,7 @@ fun RecordsScreen(
                             ) {
                                 Text(
                                     text = "読み込み中…（${String.format(Locale.US, "%,d", snapItems.size)} / ${String.format(Locale.US, "%,d", snapTotal)}名）",
+                                    style = SumoTabularTextStyle,
                                     fontSize = 11.5.sp,
                                     color = SumoColors.MutedText
                                 )
@@ -3155,11 +3120,12 @@ fun RecordsScreen(
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(top = 8.dp, bottom = 20.dp),
+                                    .padding(top = 10.dp, bottom = 22.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
                                     text = "全 ${String.format(Locale.US, "%,d", snapTotal)} 名を表示済",
+                                    style = SumoTabularTextStyle,
                                     fontSize = 11.sp,
                                     color = SumoColors.MutedText
                                 )
@@ -3174,6 +3140,171 @@ fun RecordsScreen(
             }
         }
         }
+        }
+    }
+}
+
+/**
+ * Dedicated editorial leaderboard row for RecordsScreen:
+ * Left Rank Spine (`LeaderboardRankBadge`) · Compact 4:5 Portrait · Clean Shikona & `·`-separated
+ * metadata · Borderless Right Tabular Hero Metric (`HeroMetricBlock`).
+ */
+@Composable
+private fun RecordsLeaderboardRow(
+    db: SumoDatabase,
+    rank: Int,
+    r: com.grandsumo.app.data.RikishiSummary,
+    metricValue: String,
+    metricUnit: String,
+    subStat: String?,
+    cardWidthDp: Dp,
+    position: GroupedRowPosition,
+    outerHorizontalPadding: Dp,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val fontScale = LocalDensity.current.fontScale
+    val compact = cardWidthDp < 355.dp
+    val metricDamp = denseFontDamp(fontScale, targetMaxScale = 1.18f, minFloor = 0.60f)
+    val stackMetricBelow = cardWidthDp < 315.dp ||
+        (fontScale >= 1.25f && cardWidthDp < 350.dp) ||
+        (fontScale >= 1.48f && cardWidthDp < 420.dp)
+    val isActive = !r.isRetired && !r.currentRank.isNullOrBlank()
+    val cleanName = remember(r.shikona) { cleanShikonaDisplay(r.shikona) }
+    val rankLabel = remember(isActive, r.currentRank, r.highestRank) {
+        if (isActive) r.currentRank?.trim()?.ifBlank { null }
+        else normalizeCompactRankName(r.highestRank)
+    }
+    val heyaDisplay = remember(r.heyaName) { formatHeyaName(r.heyaName, withSuffix = false, compact = true) }
+    val bpDisplay = remember(r.shusshin) { formatBirthplace(r.shusshin, compact = true) }
+    val metaLine = remember(rankLabel, heyaDisplay, bpDisplay) {
+        listOfNotNull(rankLabel, heyaDisplay, bpDisplay).joinToString(" · ")
+    }
+    val metricAccent = when (rank) {
+        1 -> SumoColors.AwardGold
+        2 -> SumoColors.Silver
+        3 -> SumoColors.Bronze
+        else -> SumoColors.Indigo
+    }
+    val rankSpineWidth = if (rank >= 1000) 36.dp else 32.dp
+
+    GroupedRowSurface(
+        position = position,
+        horizontalOuterPadding = outerHorizontalPadding,
+        dividerStartPadding = 94.dp,
+        dividerEndPadding = 12.dp,
+        accentBarColor = when (rank) {
+            1 -> SumoColors.Gold
+            2 -> SumoColors.BorderStrong
+            3 -> SumoColors.Bronze.copy(alpha = 0.65f)
+            else -> null
+        },
+        modifier = modifier,
+        onClick = onClick
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 68.dp)
+                .padding(start = 10.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(9.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            LeaderboardRankBadge(rank = rank, width = rankSpineWidth)
+            LocalSumoImage(
+                db = db,
+                localPath = r.thumbLocalPath ?: r.photoLocalPath ?: r.sumodbPhotoLocalPath,
+                contentDescription = cleanName,
+                modifier = Modifier
+                    .width(40.dp)
+                    .height(50.dp)
+                    .clip(SumoShapes.Sm)
+                    .border(SumoBorders.Hairline, SumoColors.TableBorder, SumoShapes.Sm),
+                alignment = Alignment.TopCenter,
+                placeholderText = cleanName,
+                maxDecodePx = 160
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = cleanName,
+                        style = SumoTightTextStyle,
+                        fontSize = if (compact) 14.sp else 15.sp,
+                        lineHeight = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = SumoColors.Heading,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (isActive) {
+                        Box(
+                            modifier = Modifier
+                                .clip(SumoShapes.Xs)
+                                .background(SumoColors.Indigo)
+                                .padding(horizontal = 4.5.dp, vertical = 1.5.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "現役",
+                                style = SumoTightTextStyle,
+                                fontSize = (9f * metricDamp).sp,
+                                lineHeight = (10.5f * metricDamp).sp,
+                                fontWeight = FontWeight.Bold,
+                                color = SumoColors.Gold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+                if (metaLine.isNotBlank()) {
+                    Text(
+                        text = metaLine,
+                        style = SumoTightTextStyle,
+                        fontSize = if (compact) 10.5.sp else 11.sp,
+                        lineHeight = 14.5.sp,
+                        color = SumoColors.MutedText,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (stackMetricBelow) {
+                    val inlineMetric = buildString {
+                        append(metricValue).append(metricUnit)
+                        if (!subStat.isNullOrBlank()) append(" · ").append(subStat)
+                    }
+                    Text(
+                        text = inlineMetric,
+                        style = SumoTabularTextStyle,
+                        fontSize = (12.5f * metricDamp).sp,
+                        lineHeight = (15f * metricDamp).sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = metricAccent,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            if (!stackMetricBelow) {
+                HeroMetricBlock(
+                    value = metricValue,
+                    unit = metricUnit,
+                    subLabel = subStat,
+                    valueColor = metricAccent,
+                    valueFontSize = when {
+                        metricValue.length >= 6 -> 15.5f
+                        compact -> 16.5f
+                        else -> 18f
+                    }
+                )
+            }
         }
     }
 }

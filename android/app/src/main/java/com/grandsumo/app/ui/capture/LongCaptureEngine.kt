@@ -7,7 +7,6 @@ import android.content.Intent
 import androidx.core.content.FileProvider
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.Color as AndroidColor
 import android.graphics.Paint
 import android.graphics.Rect as AndroidRect
 import android.net.Uri
@@ -33,8 +32,10 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import com.grandsumo.app.ui.theme.SumoColors
 import com.grandsumo.app.ui.theme.hasPendingLocalImageDecodes
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -67,6 +68,7 @@ interface CaptureScrollAdapter {
     val firstVisibleIndex: Int?
     val lastVisibleIndex: Int?
     fun visibleItemBottomPx(index: Int): Int?
+    fun visibleItemTopPx(index: Int): Int? = null
     fun savePosition(): Any
     suspend fun scrollToTop()
     suspend fun scrollToItem(index: Int, offset: Int = 0) {}
@@ -90,6 +92,10 @@ private class LazyListCaptureAdapter(
     override fun visibleItemBottomPx(index: Int): Int? {
         val info = state.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index } ?: return null
         return info.offset + info.size
+    }
+
+    override fun visibleItemTopPx(index: Int): Int? {
+        return state.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }?.offset
     }
 
     override fun savePosition(): Any = SavedLazyPos(state.firstVisibleItemIndex, state.firstVisibleItemScrollOffset)
@@ -579,7 +585,13 @@ class LongCaptureController(
                         firstTargetBottomLayout <= nonNullVp.height.roundToInt()
 
                     val firstSliceSrcH = if (finishedOnFirstSlice) {
-                        (vpTop + (firstTargetBottomLayout!! * sy).roundToInt() + bottomPadPx)
+                        val nextTop = targetLastRowIdx?.let { nonNullTarget.adapter.visibleItemTopPx(it + 1) }
+                        val safePad = if (nextTop != null) {
+                            (((nextTop - firstTargetBottomLayout!!).coerceAtLeast(0)) * sy).roundToInt().coerceAtMost(bottomPadPx)
+                        } else {
+                            bottomPadPx
+                        }
+                        (vpTop + (firstTargetBottomLayout!! * sy).roundToInt() + safePad)
                             .coerceIn(vpTop + 1, vpBottom)
                     } else {
                         vpBottom.coerceIn(1, hostH)
@@ -661,7 +673,13 @@ class LongCaptureController(
                         val targetFitsNow = postBottom != null && postBottom <= nonNullVp.height.roundToInt()
                         val srcBottom = if (targetFitsNow) {
                             reachedTargetItemCleanly = true
-                            (vpTop + (postBottom!! * sy).roundToInt() + bottomPadPx)
+                            val nextTop = targetLastRowIdx?.let { nonNullTarget.adapter.visibleItemTopPx(it + 1) }
+                            val safePad = if (nextTop != null) {
+                                (((nextTop - postBottom!!).coerceAtLeast(0)) * sy).roundToInt().coerceAtMost(bottomPadPx)
+                            } else {
+                                bottomPadPx
+                            }
+                            (vpTop + (postBottom!! * sy).roundToInt() + safePad)
                                 .coerceIn(srcTop + 1, vpBottom)
                         } else {
                             vpBottom.coerceIn(srcTop + 1, hostH)
@@ -685,7 +703,7 @@ class LongCaptureController(
                                             SCALE_PAINT
                                         )
                                     } else {
-                                        val bgPaint = Paint().apply { color = AndroidColor.WHITE }
+                                        val bgPaint = Paint().apply { color = SumoColors.CardBg.toArgb() }
                                         c.drawRect(0f, 0f, scaledVpLeft.toFloat(), stripOutH.toFloat(), bgPaint)
                                     }
                                     c.drawBitmap(
@@ -913,7 +931,7 @@ class LongCaptureController(
         val stitched = Bitmap.createBitmap(finalW, finalH, Bitmap.Config.ARGB_8888)
         try {
             val canvas = Canvas(stitched)
-            canvas.drawColor(AndroidColor.rgb(245, 246, 250))
+            canvas.drawColor(SumoColors.Page.toArgb())
 
             var yCursor = 0f
             for (i in strips.indices) {
@@ -939,19 +957,19 @@ class LongCaptureController(
                 val topY = finalContentH.toFloat()
                 val footerBottomY = (finalContentH + finalFooterH).toFloat()
                 val bgPaint = Paint().apply {
-                    color = AndroidColor.rgb(239, 241, 246)
+                    color = SumoColors.TableHeader.toArgb()
                     style = Paint.Style.FILL
                 }
                 canvas.drawRect(0f, topY, finalW.toFloat(), footerBottomY, bgPaint)
 
                 val linePaint = Paint().apply {
-                    color = AndroidColor.rgb(218, 222, 232)
+                    color = SumoColors.TableBorder.toArgb()
                     strokeWidth = (1.5f * downscale).coerceAtLeast(1f)
                 }
                 canvas.drawLine(0f, topY, finalW.toFloat(), topY, linePaint)
 
                 val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = AndroidColor.rgb(100, 110, 128)
+                    color = SumoColors.MutedText.toArgb()
                     textSize = (finalFooterH * 0.38f).coerceIn(20f, 34f)
                     textAlign = Paint.Align.CENTER
                 }

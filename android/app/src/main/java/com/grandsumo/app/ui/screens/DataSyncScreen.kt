@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -19,7 +20,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -35,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -49,13 +50,18 @@ import com.grandsumo.app.ui.capture.captureViewport
 import com.grandsumo.app.ui.capture.rememberScrollCaptureTarget
 import com.grandsumo.app.ui.components.ChevronGlyph
 import com.grandsumo.app.ui.components.SectionBanner
+import com.grandsumo.app.ui.components.SumoLoadingState
+import com.grandsumo.app.ui.components.SumoTabularTextStyle
 import com.grandsumo.app.ui.components.SumoTightTextStyle
 import com.grandsumo.app.ui.components.SumoTopBar
+import com.grandsumo.app.ui.components.denseFontDamp
 import com.grandsumo.app.ui.components.formatBashoIdJp
 import com.grandsumo.app.ui.theme.LocalDataRevision
 import com.grandsumo.app.ui.theme.LocalImageReloadTick
 import com.grandsumo.app.ui.theme.LocalSumoWindowLayout
+import com.grandsumo.app.ui.theme.SumoBorders
 import com.grandsumo.app.ui.theme.SumoColors
+import com.grandsumo.app.ui.theme.SumoShapes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.time.Instant
@@ -166,16 +172,16 @@ private data class KindBadgeStyle(
 private val NON_DATA_LOG_KINDS = setOf("up_to_date", "warning", "error")
 
 private fun styleForUpdateKind(kind: String, title: String = ""): KindBadgeStyle = when (kind) {
-    "live" -> KindBadgeStyle("成功・取組速報", SumoColors.RankUpSoft, SumoColors.RankUp)
+    "live" -> KindBadgeStyle("成功・取組速報", SumoColors.SuccessSoft, SumoColors.Success)
     "banzuke" -> KindBadgeStyle("成功・新番付", SumoColors.GoldSoft, SumoColors.AwardGold)
     "awards" -> KindBadgeStyle("成功・優勝三賞", SumoColors.GoldSoft, SumoColors.AwardGold)
-    "images" -> KindBadgeStyle("成功・画像補完", Color(0xFFEAF4FB), Color(0xFF1D4ED8))
+    "images" -> KindBadgeStyle("成功・画像補完", SumoColors.InfoSoft, SumoColors.Info)
     "base_db" -> KindBadgeStyle("成功・ベースDB", SumoColors.IndigoSoft, SumoColors.IndigoMid)
-    "up_to_date" -> KindBadgeStyle("成功・更新なし", Color(0xFFE8F5EE), Color(0xFF1F6F4A))
-    "warning" -> KindBadgeStyle("通信一部失敗", Color(0xFFFFF4E5), Color(0xFFB7791F))
+    "up_to_date" -> KindBadgeStyle("成功・更新なし", SumoColors.SuccessSoft, SumoColors.Success)
+    "warning" -> KindBadgeStyle("通信一部失敗", SumoColors.WarningSoft, SumoColors.Warning)
     "error" -> {
         val isNetErr = title.isBlank() || title.contains("ネットワーク") || title.contains("通信")
-        KindBadgeStyle(if (isNetErr) "通信失敗" else "更新失敗", Color(0xFFFDECEC), SumoColors.Crimson)
+        KindBadgeStyle(if (isNetErr) "通信失敗" else "更新失敗", SumoColors.CrimsonSoft, SumoColors.Crimson)
     }
     else -> KindBadgeStyle("成功・クラウド", SumoColors.IndigoSoft, SumoColors.IndigoMid)
 }
@@ -241,488 +247,510 @@ fun DataSyncScreen(
                 .verticalScroll(scrollState),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            val syncFontScale = LocalDensity.current.fontScale
             Column(
                 modifier = Modifier
                     .widthIn(max = 760.dp)
                     .fillMaxWidth()
                     .padding(horizontal = layout.horizontalPadding, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 val st = stats
                 if (st == null) {
-                    Box(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CircularProgressIndicator(
-                            color = SumoColors.Indigo,
-                            strokeWidth = 2.5.dp,
-                            modifier = Modifier.size(28.dp)
-                        )
-                    }
+                    SumoLoadingState(message = "収録データを集計中…")
                 } else {
-                    // 1. Core Scale Tiles (with coverage subtitles & equalized row heights)
-                    SectionBanner("収録規模", horizontalPadding = 2.dp, topPadding = 4.dp)
-                    val bashoSub = formatBashoRangeText(st.earliestBashoId, st.latestBashoId).ifBlank { "江戸〜令和" }
-                    val retiredCount = (st.totalRikishi - st.activeRikishiCount).coerceAtLeast(0)
-                    val rikishiSub = "現役 ${String.format(Locale.US, "%,d", st.activeRikishiCount)}名・引退 ${String.format(Locale.US, "%,d", retiredCount)}名"
-                    val banzukeSub = "幕内〜番付外 全段位"
-                    val toriSub = formatBashoRangeText(st.earliestTorikumiBashoId, st.latestTorikumiBashoId).ifBlank { "昭和33年〜現在" }
+                    // 1. Core Scale Tiles (tightly grouped with its SectionBanner)
+                    Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                        SectionBanner("収録規模", horizontalPadding = 0.dp, topPadding = 2.dp, bottomPadding = 7.dp)
+                        val bashoSub = formatBashoRangeText(st.earliestBashoId, st.latestBashoId).ifBlank { "江戸〜令和" }
+                        val retiredCount = (st.totalRikishi - st.activeRikishiCount).coerceAtLeast(0)
+                        val rikishiSub = "現役 ${String.format(Locale.US, "%,d", st.activeRikishiCount)}名・引退 ${String.format(Locale.US, "%,d", retiredCount)}名"
+                        val banzukeSub = "幕内〜番付外 全段位"
+                        val toriSub = formatBashoRangeText(st.earliestTorikumiBashoId, st.latestTorikumiBashoId).ifBlank { "昭和33年〜現在" }
 
-                    if (layout.contentWidthDp >= 700.dp) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().height(androidx.compose.foundation.layout.IntrinsicSize.Max),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            SyncStatTile("収録場所", "${String.format(Locale.US, "%,d", st.totalBasho)} 場所", bashoSub, Modifier.weight(1f).fillMaxHeight())
-                            SyncStatTile("収録力士", "${String.format(Locale.US, "%,d", st.totalRikishi)} 名", rikishiSub, Modifier.weight(1f).fillMaxHeight())
-                            SyncStatTile("番付記録", "${String.format(Locale.US, "%,d", st.totalBanzuke)} 件", banzukeSub, Modifier.weight(1f).fillMaxHeight())
-                            SyncStatTile("取組記録", "${String.format(Locale.US, "%,d", st.totalTorikumi)} 番", toriSub, Modifier.weight(1f).fillMaxHeight())
-                        }
-                    } else {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (layout.contentWidthDp >= 780.dp && syncFontScale < 1.35f) {
                             Row(
-                                modifier = Modifier.fillMaxWidth().height(androidx.compose.foundation.layout.IntrinsicSize.Max),
+                                modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 SyncStatTile("収録場所", "${String.format(Locale.US, "%,d", st.totalBasho)} 場所", bashoSub, Modifier.weight(1f).fillMaxHeight())
                                 SyncStatTile("収録力士", "${String.format(Locale.US, "%,d", st.totalRikishi)} 名", rikishiSub, Modifier.weight(1f).fillMaxHeight())
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth().height(androidx.compose.foundation.layout.IntrinsicSize.Max),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
                                 SyncStatTile("番付記録", "${String.format(Locale.US, "%,d", st.totalBanzuke)} 件", banzukeSub, Modifier.weight(1f).fillMaxHeight())
                                 SyncStatTile("取組記録", "${String.format(Locale.US, "%,d", st.totalTorikumi)} 番", toriSub, Modifier.weight(1f).fillMaxHeight())
+                            }
+                        } else {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    SyncStatTile("収録場所", "${String.format(Locale.US, "%,d", st.totalBasho)} 場所", bashoSub, Modifier.weight(1f).fillMaxHeight())
+                                    SyncStatTile("収録力士", "${String.format(Locale.US, "%,d", st.totalRikishi)} 名", rikishiSub, Modifier.weight(1f).fillMaxHeight())
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    SyncStatTile("番付記録", "${String.format(Locale.US, "%,d", st.totalBanzuke)} 件", banzukeSub, Modifier.weight(1f).fillMaxHeight())
+                                    SyncStatTile("取組記録", "${String.format(Locale.US, "%,d", st.totalTorikumi)} 番", toriSub, Modifier.weight(1f).fillMaxHeight())
+                                }
                             }
                         }
                     }
 
-                    // 2. Latest Update Status + What Changed (or Last Update Details when up-to-date)
-                    SectionBanner("最新の更新状況", horizontalPadding = 2.dp, topPadding = 6.dp)
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(SumoColors.CardBg)
-                            .border(0.8.dp, SumoColors.TableBorder, RoundedCornerShape(12.dp))
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        val isBusy = syncState.progress.busy
-                        val checkedMs = maxOf(lastCheck.checkedAtMs, syncState.lastSyncEpochMs)
-                        val resolvedHadChanges: Boolean = when {
-                            lastCheck.checkedAtMs >= syncState.lastSyncEpochMs && lastCheck.checkedAtMs > 0L -> lastCheck.hadChanges
-                            syncState.lastCheckHadChanges != null -> syncState.lastCheckHadChanges == true
-                            else -> lastCheck.hadChanges
-                        }
-                        val activeKind = syncState.statusToast?.kind ?: syncState.lastOutcomeKind
-                        val persistedErr = lastCheck.outcomeKind == "error" ||
-                            (lastCheck.outcomeKind.isBlank() && (lastCheck.statusMessage.contains("更新失敗") || lastCheck.statusMessage.contains("エラー")))
-                        val persistedWarn = lastCheck.outcomeKind == "warning" ||
-                            (lastCheck.outcomeKind.isBlank() && lastCheck.statusMessage.contains("クラウド") && lastCheck.statusMessage.contains("失敗"))
-                        val isErrorState = !isBusy && (activeKind == SyncFeedbackKind.ERROR || (!resolvedHadChanges && persistedErr && activeKind == null))
-                        val isWarnState = !isBusy && !isErrorState && (activeKind == SyncFeedbackKind.WARNING || (!resolvedHadChanges && persistedWarn && activeKind == null))
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                    // 2. Latest Update Status + Divider-Separated Update Content (flattened from 4-level nesting)
+                    Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                        SectionBanner("最新の更新状況", horizontalPadding = 0.dp, topPadding = 0.dp, bottomPadding = 7.dp)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(SumoShapes.Md)
+                                .background(SumoColors.CardBg)
+                                .border(SumoBorders.Thin, SumoColors.TableBorder, SumoShapes.Md)
                         ) {
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Text(
-                                        text = "最終確認",
-                                        fontSize = 11.5.sp,
-                                        color = SumoColors.MutedText,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                    val (statusText, statusBg, statusFg) = when {
-                                        isBusy -> Triple(
-                                            syncState.progress.message.ifBlank { "確認中..." },
-                                            SumoColors.IndigoSoft,
-                                            SumoColors.IndigoMid
-                                        )
-                                        isErrorState -> {
-                                            val errHintSrc = (syncState.statusToast?.message ?: syncState.lastOutcomeMessage ?: lastCheck.statusMessage)
-                                            val errHead = errHintSrc.substringBefore(':').substringBefore('：')
-                                            val isNetErr = errHead.isBlank() || errHead.contains("ネットワーク") || errHead.contains("通信")
-                                            Triple(
-                                                if (isNetErr) "更新失敗（通信）" else "更新失敗",
-                                                Color(0xFFFDECEC),
-                                                SumoColors.Crimson
-                                            )
-                                        }
-                                        isWarnState -> Triple(
-                                            "クラウド通信失敗",
-                                            Color(0xFFFFF4E5),
-                                            Color(0xFFB7791F)
-                                        )
-                                        checkedMs > 0L && resolvedHadChanges -> Triple(
-                                            "更新成功・反映済",
-                                            SumoColors.RankUpSoft,
-                                            SumoColors.RankUp
-                                        )
-                                        checkedMs > 0L -> Triple(
-                                            "確認成功・更新なし",
-                                            Color(0xFFE8F5EE),
-                                            Color(0xFF1F6F4A)
-                                        )
-                                        else -> Triple(
-                                            "未確認",
-                                            SumoColors.ChipBg,
-                                            SumoColors.MutedText
-                                        )
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(999.dp))
-                                            .background(statusBg)
-                                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                            val isBusy = syncState.progress.busy
+                            val checkedMs = maxOf(lastCheck.checkedAtMs, syncState.lastSyncEpochMs)
+                            val resolvedHadChanges: Boolean = when {
+                                lastCheck.checkedAtMs >= syncState.lastSyncEpochMs && lastCheck.checkedAtMs > 0L -> lastCheck.hadChanges
+                                syncState.lastCheckHadChanges != null -> syncState.lastCheckHadChanges == true
+                                else -> lastCheck.hadChanges
+                            }
+                            val activeKind = syncState.statusToast?.kind ?: syncState.lastOutcomeKind
+                            val persistedErr = lastCheck.outcomeKind == "error" ||
+                                (lastCheck.outcomeKind.isBlank() && (lastCheck.statusMessage.contains("更新失敗") || lastCheck.statusMessage.contains("エラー")))
+                            val persistedWarn = lastCheck.outcomeKind == "warning" ||
+                                (lastCheck.outcomeKind.isBlank() && lastCheck.statusMessage.contains("クラウド") && lastCheck.statusMessage.contains("失敗"))
+                            val isErrorState = !isBusy && (activeKind == SyncFeedbackKind.ERROR || (!resolvedHadChanges && persistedErr && activeKind == null))
+                            val isWarnState = !isBusy && !isErrorState && (activeKind == SyncFeedbackKind.WARNING || (!resolvedHadChanges && persistedWarn && activeKind == null))
+                            val stackActionBelow = syncFontScale >= 1.45f && layout.contentWidthDp < 420.dp
+
+                            val statusHeaderInfo: @Composable () -> Unit = {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        itemVerticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
-                                            text = statusText,
-                                            fontSize = 10.5.sp,
+                                            text = "最終確認",
+                                            style = SumoTightTextStyle,
+                                            fontSize = 11.5.sp,
                                             lineHeight = 14.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = statusFg,
+                                            color = SumoColors.MutedText,
+                                            fontWeight = FontWeight.Medium,
                                             maxLines = 1,
+                                            softWrap = false
+                                        )
+                                        val (statusText, statusBg, statusFg) = when {
+                                            isBusy -> Triple(
+                                                syncState.progress.message.ifBlank { "確認中..." },
+                                                SumoColors.IndigoSoft,
+                                                SumoColors.IndigoMid
+                                            )
+                                            isErrorState -> {
+                                                val errHintSrc = (syncState.statusToast?.message ?: syncState.lastOutcomeMessage ?: lastCheck.statusMessage)
+                                                val errHead = errHintSrc.substringBefore(':').substringBefore('：')
+                                                val isNetErr = errHead.isBlank() || errHead.contains("ネットワーク") || errHead.contains("通信")
+                                                Triple(
+                                                    if (isNetErr) "更新失敗（通信）" else "更新失敗",
+                                                    SumoColors.CrimsonSoft,
+                                                    SumoColors.Crimson
+                                                )
+                                            }
+                                            isWarnState -> Triple(
+                                                "クラウド通信失敗",
+                                                SumoColors.WarningSoft,
+                                                SumoColors.Warning
+                                            )
+                                            checkedMs > 0L && resolvedHadChanges -> Triple(
+                                                "更新成功・反映済",
+                                                SumoColors.SuccessSoft,
+                                                SumoColors.Success
+                                            )
+                                            checkedMs > 0L -> Triple(
+                                                "確認成功・更新なし",
+                                                SumoColors.SuccessSoft,
+                                                SumoColors.Success
+                                            )
+                                            else -> Triple(
+                                                "未確認",
+                                                SumoColors.ChipBg,
+                                                SumoColors.MutedText
+                                            )
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(SumoShapes.Pill)
+                                                .background(statusBg)
+                                                .padding(horizontal = 8.dp, vertical = 2.5.dp)
+                                        ) {
+                                            Text(
+                                                text = statusText,
+                                                style = SumoTightTextStyle,
+                                                fontSize = 10.5.sp,
+                                                lineHeight = 13.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = statusFg,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = if (checkedMs > 0L) formatEpochLocal(checkedMs) else "まだオンライン確認を行っていません",
+                                        style = SumoTabularTextStyle,
+                                        fontSize = 13.5.sp,
+                                        lineHeight = 17.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = SumoColors.Heading
+                                    )
+                                    val rawDetail = (syncState.statusToast?.message ?: syncState.lastOutcomeMessage ?: lastCheck.statusMessage).trim()
+                                    val detailNote = when {
+                                        isBusy -> null
+                                        isErrorState || isWarnState -> rawDetail.ifBlank { "ネットワーク接続をご確認のうえ再試行してください" }
+                                        checkedMs > 0L && resolvedHadChanges -> rawDetail.ifBlank { "最新データを反映しました" }
+                                        checkedMs > 0L -> rawDetail.ifBlank { "最新データを確認済（更新内容なし）" }
+                                        else -> null
+                                    }
+                                    if (detailNote != null) {
+                                        Text(
+                                            text = detailNote,
+                                            style = SumoTightTextStyle,
+                                            fontSize = 11.5.sp,
+                                            lineHeight = 15.5.sp,
+                                            color = when {
+                                                isErrorState -> SumoColors.Crimson
+                                                isWarnState -> SumoColors.Warning
+                                                resolvedHadChanges -> SumoColors.Success
+                                                else -> SumoColors.MutedText
+                                            },
+                                            maxLines = 2,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                 }
-                                Text(
-                                    text = if (checkedMs > 0L) formatEpochLocal(checkedMs) else "まだオンライン確認を行っていません",
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = SumoColors.Heading
-                                )
-                                val rawDetail = (syncState.statusToast?.message ?: syncState.lastOutcomeMessage ?: lastCheck.statusMessage).trim()
-                                val detailNote = when {
-                                    isBusy -> null
-                                    isErrorState || isWarnState -> rawDetail.ifBlank { "ネットワーク接続をご確認のうえ再試行してください" }
-                                    checkedMs > 0L && resolvedHadChanges -> rawDetail.ifBlank { "最新データを反映しました" }
-                                    checkedMs > 0L -> rawDetail.ifBlank { "最新データを確認済（更新内容なし）" }
-                                    else -> null
-                                }
-                                if (detailNote != null) {
-                                    Text(
-                                        text = detailNote,
-                                        fontSize = 11.5.sp,
-                                        lineHeight = 15.sp,
-                                        color = when {
-                                            isErrorState -> SumoColors.Crimson
-                                            isWarnState -> Color(0xFFB7791F)
-                                            resolvedHadChanges -> SumoColors.RankUp
-                                            else -> SumoColors.MutedText
-                                        },
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
                             }
-                            Spacer(Modifier.width(8.dp))
-                            val actionBtnBg = when {
-                                isBusy -> SumoColors.TrayBg
-                                isErrorState -> SumoColors.Crimson
-                                isWarnState -> Color(0xFFB7791F)
-                                else -> SumoColors.Indigo
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(actionBtnBg)
-                                    .clickable(enabled = !isBusy) { app.startUnifiedRefresh() }
-                                    .padding(horizontal = 12.dp, vertical = 7.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (isBusy) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                    ) {
-                                        CircularProgressIndicator(
-                                            color = SumoColors.Indigo,
-                                            strokeWidth = 2.dp,
-                                            modifier = Modifier.size(13.dp)
-                                        )
+
+                            val actionBtn: @Composable () -> Unit = {
+                                val actionBtnBg = when {
+                                    isBusy -> SumoColors.TrayBg
+                                    isErrorState -> SumoColors.Crimson
+                                    isWarnState -> SumoColors.Warning
+                                    else -> SumoColors.Indigo
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(SumoShapes.Pill)
+                                        .background(actionBtnBg)
+                                        .clickable(enabled = !isBusy) { app.startUnifiedRefresh() }
+                                        .padding(horizontal = 13.dp, vertical = 7.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (isBusy) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            CircularProgressIndicator(
+                                                color = SumoColors.Indigo,
+                                                strokeWidth = 2.dp,
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                            Text(
+                                                text = "確認中",
+                                                style = SumoTightTextStyle,
+                                                fontSize = 11.5.sp,
+                                                lineHeight = 13.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = SumoColors.Indigo,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                    } else {
                                         Text(
-                                            text = "確認中",
-                                            fontSize = 11.5.sp,
+                                            text = if (isErrorState || isWarnState) "再試行" else "今すぐ確認",
+                                            style = SumoTightTextStyle,
+                                            fontSize = 12.sp,
+                                            lineHeight = 14.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = SumoColors.Indigo,
+                                            color = Color.White,
                                             maxLines = 1,
                                             softWrap = false
                                         )
                                     }
-                                } else {
-                                    Text(
-                                        text = if (isErrorState || isWarnState) "再試行" else "今すぐ確認",
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color.White,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
                                 }
                             }
-                        }
 
-                        // Highlighted box: if no new update on latest check -> explicitly show 前回の更新内容
-                        val isCurrentUpdate = checkedMs > 0L && resolvedHadChanges
-                        val sectionHeader = if (isCurrentUpdate) "今回の更新内容" else "前回の更新内容"
-                        val latestClickable: (() -> Unit)? = latestUpdate?.bashoId?.let { bid ->
-                            {
-                                if (latestUpdate.kind == "live") onOpenTorikumi(bid, 0)
-                                else onOpenBanzuke(bid)
-                            }
-                        }
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(SumoColors.Page)
-                                .border(0.7.dp, SumoColors.TableBorder, RoundedCornerShape(9.dp))
-                                .then(if (latestClickable != null) Modifier.clickable(onClick = latestClickable) else Modifier)
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            if (latestUpdate != null) {
-                                val badge = styleForUpdateKind(latestUpdate.kind, latestUpdate.title)
-                                FlowRow(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                                    itemVerticalAlignment = Alignment.CenterVertically
+                            if (stackActionBelow) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    Text(
-                                        text = sectionHeader,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = SumoColors.MutedText,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(4.dp))
-                                            .background(badge.bg)
-                                            .padding(horizontal = 6.dp, vertical = 1.5.dp)
+                                    statusHeaderInfo()
+                                    actionBtn()
+                                }
+                            } else {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(modifier = Modifier.weight(1f)) { statusHeaderInfo() }
+                                    actionBtn()
+                                }
+                            }
+
+                            HorizontalDivider(color = SumoColors.DividerSubtle, thickness = SumoBorders.Hairline)
+
+                            // Divider-separated footer: latest/previous update summary (clean single-layer surface)
+                            val isCurrentUpdate = checkedMs > 0L && resolvedHadChanges
+                            val sectionHeader = if (isCurrentUpdate) "今回の更新内容" else "前回の更新内容"
+                            val latestClickable: (() -> Unit)? = latestUpdate?.bashoId?.let { bid ->
+                                {
+                                    if (latestUpdate.kind == "live") onOpenTorikumi(bid, 0)
+                                    else onOpenBanzuke(bid)
+                                }
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(SumoColors.SurfaceSubtle)
+                                    .then(if (latestClickable != null) Modifier.clickable(onClick = latestClickable) else Modifier)
+                                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                if (latestUpdate != null) {
+                                    val badge = styleForUpdateKind(latestUpdate.kind, latestUpdate.title)
+                                    FlowRow(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        itemVerticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
-                                            text = badge.label,
-                                            fontSize = 10.sp,
+                                            text = sectionHeader,
+                                            style = SumoTightTextStyle,
+                                            fontSize = 11.sp,
                                             lineHeight = 13.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = badge.fg,
-                                            maxLines = 1,
-                                            softWrap = false
-                                        )
-                                    }
-                                    if (latestUpdate.timestampMs > 0L) {
-                                        Text(
-                                            text = formatEpochLocal(latestUpdate.timestampMs),
-                                            fontSize = 10.5.sp,
                                             color = SumoColors.MutedText,
                                             maxLines = 1,
                                             softWrap = false
                                         )
-                                    }
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text(
-                                        text = latestUpdate.title,
-                                        fontSize = 13.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (latestClickable != null) SumoColors.Link else SumoColors.Heading,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    if (latestClickable != null) {
-                                        ChevronGlyph(isLeft = false, color = SumoColors.Link, size = 10.dp)
-                                    }
-                                }
-                                if (latestUpdate.details.isNotEmpty()) {
-                                    FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalArrangement = Arrangement.spacedBy(5.dp)
-                                    ) {
-                                        latestUpdate.details.forEach { dText ->
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(6.dp))
-                                                    .background(SumoColors.CardBg)
-                                                    .border(0.6.dp, SumoColors.TableBorder, RoundedCornerShape(6.dp))
-                                                    .padding(horizontal = 7.dp, vertical = 3.dp)
-                                            ) {
-                                                Text(
-                                                    text = dText,
-                                                    fontSize = 11.5.sp,
-                                                    lineHeight = 15.sp,
-                                                    fontWeight = FontWeight.Medium,
-                                                    color = SumoColors.Text
-                                                )
-                                            }
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(SumoShapes.Xs)
+                                                .background(badge.bg)
+                                                .padding(horizontal = 6.dp, vertical = 1.5.dp)
+                                        ) {
+                                            Text(
+                                                text = badge.label,
+                                                style = SumoTightTextStyle,
+                                                fontSize = 10.sp,
+                                                lineHeight = 12.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = badge.fg,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                        if (latestUpdate.timestampMs > 0L) {
+                                            Text(
+                                                text = formatEpochLocal(latestUpdate.timestampMs),
+                                                style = SumoTabularTextStyle,
+                                                fontSize = 10.5.sp,
+                                                lineHeight = 13.sp,
+                                                color = SumoColors.MutedText,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
                                         }
                                     }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = latestUpdate.title,
+                                            style = SumoTightTextStyle,
+                                            fontSize = 13.5.sp,
+                                            lineHeight = 17.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (latestClickable != null) SumoColors.Link else SumoColors.Heading,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (latestClickable != null) {
+                                            ChevronGlyph(isLeft = false, color = SumoColors.Link, size = 10.5.dp)
+                                        }
+                                    }
+                                    if (latestUpdate.details.isNotEmpty()) {
+                                        Text(
+                                            text = latestUpdate.details.joinToString(" · "),
+                                            style = SumoTightTextStyle,
+                                            fontSize = 12.sp,
+                                            lineHeight = 17.sp,
+                                            color = SumoColors.TextSecondary
+                                        )
+                                    }
+                                } else {
+                                    Text(
+                                        text = "初期収録データ",
+                                        style = SumoTightTextStyle,
+                                        fontSize = 13.sp,
+                                        lineHeight = 16.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = SumoColors.Heading
+                                    )
+                                    Text(
+                                        text = formatIsoLocal(st.dbBuiltAt)?.let { "ベースデータ作成：$it" }
+                                            ?: "初回構築時のベースデータを収録しています",
+                                        style = SumoTabularTextStyle,
+                                        fontSize = 12.sp,
+                                        lineHeight = 16.sp,
+                                        color = SumoColors.MutedText
+                                    )
                                 }
-                            } else {
-                                Text(
-                                    text = "初期収録データ",
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = SumoColors.Heading
-                                )
-                                Text(
-                                    text = formatIsoLocal(st.dbBuiltAt)?.let { "ベースデータ作成：$it" }
-                                        ?: "初回構築時のベースデータを収録しています",
-                                    fontSize = 12.sp,
-                                    color = SumoColors.MutedText
-                                )
                             }
                         }
                     }
 
                     // 3. Detailed Encyclopedia Breakdown & Storage
-                    SectionBanner("収録内訳・ストレージ", horizontalPadding = 2.dp, topPadding = 6.dp)
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(SumoColors.CardBg)
-                            .border(0.8.dp, SumoColors.TableBorder, RoundedCornerShape(12.dp))
-                    ) {
-                        AlignedDataRow(
-                            label = "最新収録番付",
-                            value = st.latestBashoId?.let { formatBashoIdJp(it) } ?: "—",
-                            onClick = st.latestBashoId?.let { bid -> { onOpenBanzuke(bid) } }
-                        )
-                        HorizontalDivider(color = SumoColors.TableBorder, thickness = 0.6.dp)
-                        val latestToriText = if (!st.latestTorikumiBashoId.isNullOrBlank()) {
-                            listOf(formatBashoIdJp(st.latestTorikumiBashoId), formatDayLabel(st.latestTorikumiDay))
-                                .filter { it.isNotBlank() }
-                                .joinToString(" ")
-                        } else "—"
-                        AlignedDataRow(
-                            label = "最新取組結果",
-                            value = latestToriText,
-                            onClick = st.latestTorikumiBashoId?.let { bid ->
-                                { onOpenTorikumi(bid, st.latestTorikumiDay.coerceAtLeast(1)) }
-                            }
-                        )
-                        HorizontalDivider(color = SumoColors.TableBorder, thickness = 0.6.dp)
-                        AlignedDataRow(
-                            label = "相撲部屋・協会員",
-                            value = "${String.format(Locale.US, "%,d", st.totalHeya)} 部屋 ／ 協会員 ${String.format(Locale.US, "%,d", st.totalHeyaStaff)} 名",
-                            onClick = onOpenHeyaList
-                        )
-                        HorizontalDivider(color = SumoColors.TableBorder, thickness = 0.6.dp)
-                        AlignedDataRow(
-                            label = "歴代横綱・大関",
-                            value = "横綱 ${st.totalYokozuna} 代 ／ 大関 ${st.totalOzeki} 名（昭和以降）",
-                            onClick = onOpenRekidai
-                        )
-                        HorizontalDivider(color = SumoColors.TableBorder, thickness = 0.6.dp)
-                        AlignedDataRow(
-                            label = "優勝・三賞記録",
-                            value = "各段優勝 ${String.format(Locale.US, "%,d", st.totalYusho)} 件 ／ 三賞 ${String.format(Locale.US, "%,d", st.totalSansho)} 件",
-                            onClick = { onOpenYushoSansho(0) }
-                        )
-                        HorizontalDivider(color = SumoColors.TableBorder, thickness = 0.6.dp)
-                        AlignedDataRow(
-                            label = "決まり手図鑑",
-                            value = "${st.totalKimarite} 種（決まり手・非技）",
-                            onClick = onOpenKimariteList
-                        )
-                        HorizontalDivider(color = SumoColors.TableBorder, thickness = 0.6.dp)
-                        AlignedDataRow(
-                            label = "体格・改名履歴",
-                            value = "体格計測 ${String.format(Locale.US, "%,d", st.totalMeasurements)} 件 ／ 改名 ${String.format(Locale.US, "%,d", st.totalShikonaHistory)} 件"
-                        )
-                        HorizontalDivider(color = SumoColors.TableBorder, thickness = 0.6.dp)
-                        val imgDetail = buildString {
-                            append("${String.format(Locale.US, "%,d", st.imageFileCount)} 枚")
-                            if (st.photoRikishiCount > 0 || st.tegataCount > 0) {
-                                append("（写真付力士 ${String.format(Locale.US, "%,d", st.photoRikishiCount)}名")
-                                if (st.tegataCount > 0) append("・手形 ${st.tegataCount}枚")
-                                append("）")
-                            }
-                        }
-                        AlignedDataRow(label = "収録画像", value = imgDetail)
-                        HorizontalDivider(color = SumoColors.TableBorder, thickness = 0.6.dp)
-                        val storageText = if (st.imagesSizeMb > 0.05) {
-                            String.format(
-                                Locale.US,
-                                "計 %.1f MB（DB %.1f MB ＋ 画像 %.1f MB）",
-                                st.dbSizeMb + st.imagesSizeMb,
-                                st.dbSizeMb,
-                                st.imagesSizeMb
-                            )
-                        } else {
-                            String.format(Locale.US, "DB %.2f MB", st.dbSizeMb)
-                        }
-                        AlignedDataRow(label = "ストレージ容量", value = storageText)
-                        HorizontalDivider(color = SumoColors.TableBorder, thickness = 0.6.dp)
-                        AlignedDataRow(
-                            label = "データ出典",
-                            value = "日本相撲協会公式・SumoDB・Sumo API"
-                        )
-                    }
-
-                    // 4. Full Update Log & History Timeline (shows every check: updated / up-to-date / cloud warning / network failure)
-                    val logHistory = remember(mergedHistory) { mergedHistory }
-                    if (logHistory.isNotEmpty()) {
-                        SectionBanner(
-                            title = "更新ログ・履歴",
-                            trailing = if (st.appliedPatchCount > 0) "適用パッチ計 ${st.appliedPatchCount} 件" else null,
-                            horizontalPadding = 2.dp,
-                            topPadding = 6.dp
-                        )
-                        val visibleItems = if (historyExpanded) logHistory else logHistory.take(5)
+                    Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                        SectionBanner("収録内訳・ストレージ", horizontalPadding = 0.dp, topPadding = 0.dp, bottomPadding = 7.dp)
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(SumoShapes.Md)
                                 .background(SumoColors.CardBg)
-                                .border(0.8.dp, SumoColors.TableBorder, RoundedCornerShape(12.dp))
+                                .border(SumoBorders.Thin, SumoColors.TableBorder, SumoShapes.Md)
                         ) {
-                            visibleItems.forEachIndexed { idx, entry ->
-                                val rowClick: (() -> Unit)? = entry.bashoId?.let { bid ->
-                                    {
-                                        if (entry.kind == "live") onOpenTorikumi(bid, 0)
-                                        else onOpenBanzuke(bid)
-                                    }
+                            AlignedDataRow(
+                                label = "最新収録番付",
+                                value = st.latestBashoId?.let { formatBashoIdJp(it) } ?: "—",
+                                onClick = st.latestBashoId?.let { bid -> { onOpenBanzuke(bid) } }
+                            )
+                            HorizontalDivider(color = SumoColors.DividerSubtle, thickness = SumoBorders.Hairline)
+                            val latestToriText = if (!st.latestTorikumiBashoId.isNullOrBlank()) {
+                                listOf(formatBashoIdJp(st.latestTorikumiBashoId), formatDayLabel(st.latestTorikumiDay))
+                                    .filter { it.isNotBlank() }
+                                    .joinToString(" ")
+                            } else "—"
+                            AlignedDataRow(
+                                label = "最新取組結果",
+                                value = latestToriText,
+                                onClick = st.latestTorikumiBashoId?.let { bid ->
+                                    { onOpenTorikumi(bid, st.latestTorikumiDay.coerceAtLeast(1)) }
                                 }
-                                UpdateHistoryRow(entry = entry, onClick = rowClick)
-                                if (idx < visibleItems.lastIndex || logHistory.size > 5) {
-                                    HorizontalDivider(color = SumoColors.TableBorder, thickness = 0.6.dp)
+                            )
+                            HorizontalDivider(color = SumoColors.DividerSubtle, thickness = SumoBorders.Hairline)
+                            AlignedDataRow(
+                                label = "相撲部屋・協会員",
+                                value = "${String.format(Locale.US, "%,d", st.totalHeya)} 部屋 ／ 協会員 ${String.format(Locale.US, "%,d", st.totalHeyaStaff)} 名",
+                                onClick = onOpenHeyaList
+                            )
+                            HorizontalDivider(color = SumoColors.DividerSubtle, thickness = SumoBorders.Hairline)
+                            AlignedDataRow(
+                                label = "歴代横綱・大関",
+                                value = "横綱 ${st.totalYokozuna} 代 ／ 大関 ${st.totalOzeki} 名（昭和以降）",
+                                onClick = onOpenRekidai
+                            )
+                            HorizontalDivider(color = SumoColors.DividerSubtle, thickness = SumoBorders.Hairline)
+                            AlignedDataRow(
+                                label = "優勝・三賞記録",
+                                value = "各段優勝 ${String.format(Locale.US, "%,d", st.totalYusho)} 件 ／ 三賞 ${String.format(Locale.US, "%,d", st.totalSansho)} 件",
+                                onClick = { onOpenYushoSansho(0) }
+                            )
+                            HorizontalDivider(color = SumoColors.DividerSubtle, thickness = SumoBorders.Hairline)
+                            AlignedDataRow(
+                                label = "決まり手図鑑",
+                                value = "${st.totalKimarite} 種（決まり手・非技）",
+                                onClick = onOpenKimariteList
+                            )
+                            HorizontalDivider(color = SumoColors.DividerSubtle, thickness = SumoBorders.Hairline)
+                            AlignedDataRow(
+                                label = "体格・改名履歴",
+                                value = "体格計測 ${String.format(Locale.US, "%,d", st.totalMeasurements)} 件 ／ 改名 ${String.format(Locale.US, "%,d", st.totalShikonaHistory)} 件"
+                            )
+                            HorizontalDivider(color = SumoColors.DividerSubtle, thickness = SumoBorders.Hairline)
+                            val imgDetail = buildString {
+                                append("${String.format(Locale.US, "%,d", st.imageFileCount)} 枚")
+                                if (st.photoRikishiCount > 0 || st.tegataCount > 0) {
+                                    append("（写真付力士 ${String.format(Locale.US, "%,d", st.photoRikishiCount)}名")
+                                    if (st.tegataCount > 0) append("・手形 ${st.tegataCount}枚")
+                                    append("）")
                                 }
                             }
-                            if (logHistory.size > 5) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { historyExpanded = !historyExpanded }
-                                        .padding(vertical = 10.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = if (historyExpanded) "履歴を折りたたむ" else "更新ログをすべて表示（全${logHistory.size}件）",
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = SumoColors.Link
-                                    )
+                            AlignedDataRow(label = "収録画像", value = imgDetail)
+                            HorizontalDivider(color = SumoColors.DividerSubtle, thickness = SumoBorders.Hairline)
+                            val storageText = if (st.imagesSizeMb > 0.05) {
+                                String.format(
+                                    Locale.US,
+                                    "計 %.1f MB（DB %.1f MB ＋ 画像 %.1f MB）",
+                                    st.dbSizeMb + st.imagesSizeMb,
+                                    st.dbSizeMb,
+                                    st.imagesSizeMb
+                                )
+                            } else {
+                                String.format(Locale.US, "DB %.2f MB", st.dbSizeMb)
+                            }
+                            AlignedDataRow(label = "ストレージ容量", value = storageText)
+                            HorizontalDivider(color = SumoColors.DividerSubtle, thickness = SumoBorders.Hairline)
+                            AlignedDataRow(
+                                label = "データ出典",
+                                value = "日本相撲協会公式・SumoDB・Sumo API"
+                            )
+                        }
+                    }
+
+                    // 4. Full Update Log & History Timeline
+                    if (mergedHistory.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                            SectionBanner(
+                                title = "更新ログ・履歴",
+                                trailing = if (st.appliedPatchCount > 0) "適用パッチ計 ${st.appliedPatchCount} 件" else null,
+                                horizontalPadding = 0.dp,
+                                topPadding = 0.dp,
+                                bottomPadding = 7.dp
+                            )
+                            val visibleItems = if (historyExpanded) mergedHistory else mergedHistory.take(5)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(SumoShapes.Md)
+                                    .background(SumoColors.CardBg)
+                                    .border(SumoBorders.Thin, SumoColors.TableBorder, SumoShapes.Md)
+                            ) {
+                                visibleItems.forEachIndexed { idx, entry ->
+                                    val rowClick: (() -> Unit)? = entry.bashoId?.let { bid ->
+                                        {
+                                            if (entry.kind == "live") onOpenTorikumi(bid, 0)
+                                            else onOpenBanzuke(bid)
+                                        }
+                                    }
+                                    UpdateHistoryRow(entry = entry, onClick = rowClick)
+                                    if (idx < visibleItems.lastIndex || mergedHistory.size > 5) {
+                                        HorizontalDivider(color = SumoColors.DividerSubtle, thickness = SumoBorders.Hairline)
+                                    }
+                                }
+                                if (mergedHistory.size > 5) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { historyExpanded = !historyExpanded }
+                                            .padding(vertical = 11.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = if (historyExpanded) "履歴を折りたたむ" else "更新ログをすべて表示（全${mergedHistory.size}件）",
+                                            style = SumoTightTextStyle,
+                                            fontSize = 12.sp,
+                                            lineHeight = 14.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = SumoColors.Link
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -735,6 +763,7 @@ fun DataSyncScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun UpdateHistoryRow(
     entry: SyncHistoryEntry,
@@ -748,21 +777,23 @@ private fun UpdateHistoryRow(
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+            itemVerticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(4.dp))
+                    .clip(SumoShapes.Xs)
                     .background(badge.bg)
-                    .padding(horizontal = 6.dp, vertical = 1.5.dp)
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
             ) {
                 Text(
                     text = badge.label,
+                    style = SumoTightTextStyle,
                     fontSize = 10.sp,
-                    lineHeight = 13.sp,
+                    lineHeight = 12.5.sp,
                     fontWeight = FontWeight.Bold,
                     color = badge.fg,
                     maxLines = 1,
@@ -772,7 +803,9 @@ private fun UpdateHistoryRow(
             if (entry.timestampMs > 0L) {
                 Text(
                     text = formatEpochLocal(entry.timestampMs),
+                    style = SumoTabularTextStyle,
                     fontSize = 11.sp,
+                    lineHeight = 13.5.sp,
                     color = SumoColors.MutedText,
                     maxLines = 1,
                     softWrap = false
@@ -786,8 +819,9 @@ private fun UpdateHistoryRow(
         ) {
             Text(
                 text = entry.title,
+                style = SumoTightTextStyle,
                 fontSize = 13.sp,
-                lineHeight = 17.sp,
+                lineHeight = 17.5.sp,
                 fontWeight = FontWeight.Bold,
                 color = if (onClick != null) SumoColors.Link else SumoColors.Heading,
                 maxLines = 2,
@@ -795,15 +829,16 @@ private fun UpdateHistoryRow(
                 modifier = Modifier.weight(1f)
             )
             if (onClick != null) {
-                ChevronGlyph(isLeft = false, color = SumoColors.Link, size = 9.5.dp)
+                ChevronGlyph(isLeft = false, color = SumoColors.Link, size = 10.5.dp)
             }
         }
         if (entry.details.isNotEmpty()) {
             Text(
-                text = entry.details.joinToString(" ／ "),
+                text = entry.details.joinToString(" · "),
+                style = SumoTightTextStyle,
                 fontSize = 12.sp,
-                lineHeight = 17.sp,
-                color = SumoColors.Text
+                lineHeight = 16.5.sp,
+                color = SumoColors.TextSecondary
             )
         }
     }
@@ -815,18 +850,58 @@ private fun AlignedDataRow(
     value: String,
     onClick: (() -> Unit)? = null
 ) {
-    val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
-    val labelWidth = (96f * fontScale.coerceIn(1f, 1.15f)).dp
+    val fontScale = LocalDensity.current.fontScale
+    val stackVertical = fontScale >= 1.45f
+    if (stackVertical) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Text(
+                text = label,
+                style = SumoTightTextStyle,
+                fontSize = 11.5.sp,
+                lineHeight = 15.sp,
+                fontWeight = FontWeight.Medium,
+                color = SumoColors.MutedText
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = value,
+                    style = SumoTabularTextStyle,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    fontWeight = if (onClick != null) FontWeight.Bold else FontWeight.Medium,
+                    color = if (onClick != null) SumoColors.Link else SumoColors.Heading,
+                    modifier = Modifier.weight(1f)
+                )
+                if (onClick != null) {
+                    ChevronGlyph(isLeft = false, color = SumoColors.Link, size = 10.5.dp)
+                }
+            }
+        }
+        return
+    }
+
+    val labelWidth = (98f * fontScale.coerceIn(1f, 1.18f)).dp
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(horizontal = 14.dp, vertical = 11.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically
+        verticalAlignment = Alignment.Top
     ) {
         Text(
             text = label,
+            style = SumoTightTextStyle,
             fontSize = 12.sp,
             lineHeight = 18.sp,
             fontWeight = FontWeight.Medium,
@@ -835,6 +910,7 @@ private fun AlignedDataRow(
         )
         Text(
             text = value,
+            style = SumoTabularTextStyle,
             fontSize = 13.sp,
             lineHeight = 18.sp,
             fontWeight = if (onClick != null) FontWeight.Bold else FontWeight.Medium,
@@ -843,10 +919,10 @@ private fun AlignedDataRow(
         )
         if (onClick != null) {
             Box(
-                modifier = Modifier.height(18.dp),
+                modifier = Modifier.height((18f * fontScale).dp),
                 contentAlignment = Alignment.Center
             ) {
-                ChevronGlyph(isLeft = false, color = SumoColors.Link, size = 10.dp)
+                ChevronGlyph(isLeft = false, color = SumoColors.Link, size = 10.5.dp)
             }
         }
     }
@@ -859,25 +935,23 @@ private fun SyncStatTile(
     subtitle: String,
     modifier: Modifier = Modifier
 ) {
-    val tileFontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
-    val valueSp = if (value.length >= 9 && tileFontScale > 1.12f) {
-        (15f * (1.10f / tileFontScale).coerceIn(0.84f, 0.94f)).sp
-    } else {
-        15.sp
-    }
+    val tileFontScale = LocalDensity.current.fontScale
+    val damp = denseFontDamp(tileFontScale, targetMaxScale = 1.12f, minFloor = 0.58f)
+    val subDamp = denseFontDamp(tileFontScale, targetMaxScale = 1.35f, minFloor = 0.72f)
+    val valueSp = (16f * damp).sp
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
+            .clip(SumoShapes.Md)
             .background(SumoColors.CardBg)
-            .border(0.8.dp, SumoColors.TableBorder, RoundedCornerShape(12.dp))
-            .padding(horizontal = 11.dp, vertical = 10.dp),
+            .border(SumoBorders.Thin, SumoColors.TableBorder, SumoShapes.Md)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp)
     ) {
         Text(
             label,
             style = SumoTightTextStyle,
             fontSize = 11.sp,
-            lineHeight = 13.sp,
+            lineHeight = 13.5.sp,
             color = SumoColors.MutedText,
             maxLines = 1,
             softWrap = false,
@@ -885,7 +959,7 @@ private fun SyncStatTile(
         )
         Text(
             value,
-            style = SumoTightTextStyle,
+            style = SumoTabularTextStyle,
             fontSize = valueSp,
             lineHeight = (valueSp.value + 3f).sp,
             fontWeight = FontWeight.ExtraBold,
@@ -898,8 +972,8 @@ private fun SyncStatTile(
             Text(
                 subtitle,
                 style = SumoTightTextStyle,
-                fontSize = 10.5.sp,
-                lineHeight = 13.5.sp,
+                fontSize = (10.5f * subDamp).sp,
+                lineHeight = (13.5f * subDamp).sp,
                 color = SumoColors.MutedText,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis

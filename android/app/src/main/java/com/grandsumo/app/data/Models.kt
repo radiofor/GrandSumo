@@ -479,7 +479,13 @@ data class HeyaRosterItem(
     val rankName: String,
     val shikona: String,
     val shikonaKana: String?,
-    val thumbLocalPath: String?
+    val thumbLocalPath: String?,
+    val shusshin: String? = null,
+    val university: String? = null,
+    val careerWins: Int? = null,
+    val careerLosses: Int? = null,
+    val makuuchiWins: Int? = null,
+    val yushoMakuuchi: Int? = null
 )
 
 @Immutable

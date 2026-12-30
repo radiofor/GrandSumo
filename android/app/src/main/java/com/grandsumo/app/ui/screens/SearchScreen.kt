@@ -20,15 +20,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -41,6 +40,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -52,16 +52,24 @@ import com.grandsumo.app.ui.components.BindTabReselectScrollToTop
 import com.grandsumo.app.ui.components.CheckIconGlyph
 import com.grandsumo.app.ui.components.CloseIconGlyph
 import com.grandsumo.app.ui.components.DropdownArrowGlyph
+import com.grandsumo.app.ui.components.GroupedRowPosition
+import com.grandsumo.app.ui.components.GroupedRowSurface
 import com.grandsumo.app.ui.components.LocalSumoNavigator
 import com.grandsumo.app.ui.components.ScrollToTopFab
 import com.grandsumo.app.ui.components.StatusDotGlyph
+import com.grandsumo.app.ui.components.SumoEmptyState
+import com.grandsumo.app.ui.components.SumoLoadingState
+import com.grandsumo.app.ui.components.SumoPickerDialog
 import com.grandsumo.app.ui.components.SumoSearchField
+import com.grandsumo.app.ui.components.SumoTabularTextStyle
 import com.grandsumo.app.ui.components.SumoTightTextStyle
 import com.grandsumo.app.ui.components.SumoTopBar
 import com.grandsumo.app.ui.components.cleanShikonaDisplay
+import com.grandsumo.app.ui.components.denseFontDamp
 import com.grandsumo.app.ui.components.extractBirthplaceFilterKey
 import com.grandsumo.app.ui.components.formatBirthplace
 import com.grandsumo.app.ui.components.formatHeyaName
+import com.grandsumo.app.ui.components.groupedRowPosition
 import com.grandsumo.app.ui.components.normalizeCompactRankName
 import com.grandsumo.app.ui.theme.AdaptiveGridRow
 import com.grandsumo.app.ui.theme.LocalDataRevision
@@ -71,7 +79,9 @@ import com.grandsumo.app.ui.capture.LongCaptureController
 import com.grandsumo.app.ui.capture.captureViewport
 import com.grandsumo.app.ui.capture.rememberLazyCaptureTarget
 import com.grandsumo.app.ui.theme.LocalIsCapturing
+import com.grandsumo.app.ui.theme.SumoBorders
 import com.grandsumo.app.ui.theme.SumoColors
+import com.grandsumo.app.ui.theme.SumoShapes
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
@@ -344,12 +354,8 @@ fun SearchScreen(
                 modifier = Modifier.fillMaxWidth()
             )
 
-            val trayFontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
-            val trayBtnSp = if (trayFontScale > 1.12f) {
-                (11.5f * (1.10f / trayFontScale).coerceIn(0.82f, 0.94f)).sp
-            } else {
-                11.5.sp
-            }
+            val trayFontScale = LocalDensity.current.fontScale
+            val trayBtnSp = (11.5f * denseFontDamp(trayFontScale, targetMaxScale = 1.06f, minFloor = 0.62f)).sp
             val tray1: @Composable (Modifier) -> Unit = { m ->
                 Row(
                     modifier = m
@@ -365,12 +371,12 @@ fun SearchScreen(
                             modifier = Modifier
                                 .weight(1f)
                                 .defaultMinSize(minHeight = 32.dp)
-                                .clip(RoundedCornerShape(7.dp))
+                                .clip(SumoShapes.Sm)
                                 .background(if (sel) SumoColors.Indigo else SumoColors.CardBg.copy(alpha = 0.88f))
                                 .border(
-                                    width = if (sel) 1.dp else 0.5.dp,
+                                    width = if (sel) SumoBorders.Standard else 0.5.dp,
                                     color = if (sel) SumoColors.Gold.copy(alpha = 0.75f) else Color.Transparent,
-                                    shape = RoundedCornerShape(7.dp)
+                                    shape = SumoShapes.Sm
                                 )
                                 .clickable { retiredFilter = code }
                                 .padding(horizontal = 2.dp, vertical = 4.dp),
@@ -509,12 +515,12 @@ fun SearchScreen(
                     activeChips.forEach { (txt, isGold, onRemove) ->
                         Row(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(7.dp))
+                                .clip(SumoShapes.Sm)
                                 .background(if (isGold) SumoColors.GoldSoft else SumoColors.IndigoSoft)
                                 .border(
-                                    0.7.dp,
+                                    SumoBorders.Thin,
                                     if (isGold) SumoColors.Gold else SumoColors.Indigo.copy(alpha = 0.35f),
-                                    RoundedCornerShape(7.dp)
+                                    SumoShapes.Sm
                                 )
                                 .clickable(onClick = onRemove)
                                 .padding(horizontal = 7.dp, vertical = 3.dp),
@@ -542,6 +548,7 @@ fun SearchScreen(
             }
 
             // Compact count + 1-tap reset bar
+            val barDamp = denseFontDamp(trayFontScale, targetMaxScale = 1.25f, minFloor = 0.65f)
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -549,9 +556,9 @@ fun SearchScreen(
             ) {
                 Text(
                     text = if (!hasLoaded) "" else "該当 ${numberFmt.format(totalCount)}名",
-                    style = SumoTightTextStyle,
-                    fontSize = 11.5.sp,
-                    lineHeight = 14.sp,
+                    style = SumoTabularTextStyle,
+                    fontSize = (11.5f * barDamp).sp,
+                    lineHeight = (14f * barDamp).sp,
                     fontWeight = FontWeight.SemiBold,
                     color = SumoColors.MutedText,
                     maxLines = 1,
@@ -562,8 +569,8 @@ fun SearchScreen(
                     Text(
                         "条件をリセット",
                         style = SumoTightTextStyle,
-                        fontSize = 11.5.sp,
-                        lineHeight = 13.sp,
+                        fontSize = (11.5f * barDamp).sp,
+                        lineHeight = (13.5f * barDamp).sp,
                         fontWeight = FontWeight.Bold,
                         color = SumoColors.Crimson,
                         maxLines = 1,
@@ -626,84 +633,91 @@ fun SearchScreen(
             }
         )
         Box(modifier = Modifier.weight(1f)) {
-            LazyColumn(state = listState, modifier = Modifier.fillMaxSize().captureViewport(searchCaptureTarget), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize().captureViewport(searchCaptureTarget),
+                verticalArrangement = Arrangement.spacedBy(if (gridCols == 1) 0.dp else 8.dp)
+            ) {
                 if (!hasLoaded && isInitialLoading) {
                     item(key = "srch_loading", contentType = "loading") {
-                        Box(Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(color = SumoColors.Indigo)
-                        }
+                        SumoLoadingState(message = "力士データを検索中…")
                     }
                 } else if (hasLoaded && !isInitialLoading && results.isEmpty()) {
                     item(key = "srch_empty", contentType = "empty") {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(36.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Text("条件に一致する力士が見つかりません", fontSize = 13.sp, color = SumoColors.MutedText)
-                            if (hasAnyFilter) {
-                                Text(
-                                    "条件をリセット",
-                                    style = SumoTightTextStyle,
-                                    fontSize = 12.sp,
-                                    lineHeight = 14.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = SumoColors.Crimson,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(SumoColors.CrimsonSoft)
-                                        .clickable {
-                                            query = ""
-                                            retiredFilter = 0
-                                            selectedHeya = null
-                                            selectedBirthplace = null
-                                            selectedRankTier = null
-                                            selectedUni = null
-                                            sortMode = "default"
-                                        }
-                                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                                )
-                            }
-                        }
+                        SumoEmptyState(
+                            message = "条件に一致する力士が見つかりません",
+                            actionLabel = if (hasAnyFilter) "条件をリセット" else null,
+                            onAction = if (hasAnyFilter) {
+                                {
+                                    query = ""
+                                    retiredFilter = 0
+                                    selectedHeya = null
+                                    selectedBirthplace = null
+                                    selectedRankTier = null
+                                    selectedUni = null
+                                    sortMode = "default"
+                                }
+                            } else null
+                        )
                     }
                 }
-                items(
+                val searchContainerW = layout.contentWidthDp.coerceAtMost(1160.dp)
+                val searchCardWidthDp = if (gridCols > 1) {
+                    (searchContainerW - hPad * 2 - 8.dp * (gridCols - 1)) / gridCols
+                } else {
+                    searchContainerW - hPad * 2
+                }
+                itemsIndexed(
                     items = resultRows,
-                    key = { row -> row.first().id },
-                    contentType = { "rikishi_row_$gridCols" }
-                ) { rowItems ->
-                    AdaptiveGridRow(
-                        rowItems = rowItems,
-                        columns = gridCols,
-                        horizontalSpacing = 8.dp,
-                        modifier = Modifier.padding(horizontal = hPad)
-                    ) { r, itemMod ->
-                        val stat = when (sortMode) {
-                            "makuuchi_wins" -> r.makuuchiWins?.takeIf { it > 0 }?.let { "幕内${it}勝" }
-                            "career_wins" -> r.careerWins?.takeIf { it > 0 }?.let { "通算${it}勝" }
-                            "yusho" -> r.yushoMakuuchi?.takeIf { it > 0 }?.let { "優勝${it}回" }
-                            else -> null
+                    key = { _, row -> row.first().id },
+                    contentType = { _, _ -> "rikishi_row_$gridCols" }
+                ) { rowIdx, rowItems ->
+                    if (gridCols == 1) {
+                        val r = rowItems[0]
+                        val summaryStat = remember(r.id, r.makuuchiWins, r.careerWins, r.yushoMakuuchi, sortMode) {
+                            buildSearchSummaryStat(r, sortMode)
                         }
                         RikishiSummaryRow(
                             db = db,
                             r = r,
-                            trailingStat = stat,
-                            highlightStatAsGold = sortMode == "yusho",
-                            suppressFallbackStat = sortMode != "default",
-                            modifier = itemMod,
-                            useOuterHorizontalPadding = false,
+                            stat = summaryStat,
+                            cardWidthDp = searchCardWidthDp,
+                            position = groupedRowPosition(rowIdx, resultRows.size),
+                            outerHorizontalPadding = hPad,
                             onClick = { onOpenRikishi(r.id) }
                         )
+                    } else {
+                        AdaptiveGridRow(
+                            rowItems = rowItems,
+                            columns = gridCols,
+                            horizontalSpacing = 8.dp,
+                            modifier = Modifier.padding(horizontal = hPad)
+                        ) { r, itemMod ->
+                            val summaryStat = remember(r.id, r.makuuchiWins, r.careerWins, r.yushoMakuuchi, sortMode) {
+                                buildSearchSummaryStat(r, sortMode)
+                            }
+                            RikishiSummaryRow(
+                                db = db,
+                                r = r,
+                                stat = summaryStat,
+                                cardWidthDp = searchCardWidthDp,
+                                position = GroupedRowPosition.Single,
+                                outerHorizontalPadding = 0.dp,
+                                modifier = itemMod,
+                                onClick = { onOpenRikishi(r.id) }
+                            )
+                        }
                     }
                 }
                 if (hasMore && results.size < totalCount) {
                     item(key = "load_more_footer", contentType = "footer") {
                         Box(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 if (loadingMore) "読み込み中..." else "スクロールで続きを表示（残り ${numberFmt.format(totalCount - results.size)}名）",
+                                style = SumoTabularTextStyle,
                                 fontSize = 12.sp,
                                 color = SumoColors.MutedText
                             )
@@ -777,12 +791,12 @@ private fun SearchDropdownTrigger(
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 32.dp)
-            .clip(RoundedCornerShape(7.dp))
+            .clip(SumoShapes.Sm)
             .background(if (active) activeBg else SumoColors.CardBg.copy(alpha = 0.88f))
             .border(
-                width = if (active) 1.dp else 0.5.dp,
+                width = if (active) SumoBorders.Standard else 0.5.dp,
                 color = if (active) activeBorder else Color.Transparent,
-                shape = RoundedCornerShape(7.dp)
+                shape = SumoShapes.Sm
             )
             .clickable(onClick = onClick)
             .padding(horizontal = 4.dp, vertical = 4.dp),
@@ -792,12 +806,8 @@ private fun SearchDropdownTrigger(
         if (hasSelection) {
             StatusDotGlyph(filled = true, color = activeText, size = 6.dp)
         }
-        val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
-        val trigFontSp = if (fontScale > 1.08f) {
-            (11.5f * (1.06f / fontScale).coerceIn(0.80f, 0.94f)).sp
-        } else {
-            11.5.sp
-        }
+        val fontScale = LocalDensity.current.fontScale
+        val trigFontSp = (11.5f * denseFontDamp(fontScale, targetMaxScale = 1.06f, minFloor = 0.58f)).sp
         Text(
             text = label,
             style = SumoTightTextStyle,
@@ -825,320 +835,465 @@ private fun SearchFilterPickerDialog(
     onDismiss: () -> Unit
 ) {
     val layout = LocalSumoWindowLayout.current
-    val dialogMaxHeight = (layout.heightDp * 0.50f).coerceIn(140.dp, if (searchable) 380.dp else 340.dp)
+    val dialogMaxHeight = (layout.heightDp * 0.52f).coerceIn(140.dp, if (searchable) 400.dp else 360.dp)
     var filter by remember { mutableStateOf("") }
     val filtered = remember(items, filter) {
         val f = filter.trim()
         if (f.isEmpty()) items else items.filter { it.contains(f, ignoreCase = true) }
     }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = SumoColors.Page,
-        title = { Text(title, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = SumoColors.Heading) },
-        text = {
-            Column(
-                modifier = Modifier.heightIn(max = dialogMaxHeight),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+    SumoPickerDialog(title = title, onDismiss = onDismiss) {
+        Column(
+            modifier = Modifier.heightIn(max = dialogMaxHeight),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (searchable) {
+                SumoSearchField(
+                    value = filter,
+                    onValueChange = { filter = it },
+                    placeholder = "絞り込み検索",
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            LazyColumn(
+                modifier = Modifier.weight(1f, fill = false),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-                if (searchable) {
-                    SumoSearchField(
-                        value = filter,
-                        onValueChange = { filter = it },
-                        placeholder = "絞り込み検索",
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-                LazyColumn(
-                    modifier = Modifier.weight(1f, fill = false),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    if (filter.isBlank()) {
-                        item(key = "__all__") {
-                            val isAll = selected == null
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(if (isAll) SumoColors.IndigoSoft else SumoColors.CardBg)
-                                    .border(0.7.dp, if (isAll) SumoColors.Indigo else SumoColors.TableBorder, RoundedCornerShape(8.dp))
-                                    .clickable { onSelect(null) }
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                if (isAll) CheckIconGlyph(color = SumoColors.Indigo, size = 12.dp)
-                                Text(
-                                    allLabel,
-                                    style = SumoTightTextStyle,
-                                    fontSize = 13.sp,
-                                    lineHeight = 16.sp,
-                                    fontWeight = if (isAll) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (isAll) SumoColors.Indigo else SumoColors.Heading
-                                )
-                            }
-                        }
-                    }
-                    items(filtered, key = { it }) { opt ->
-                        val isSel = opt == selected
+                if (filter.isBlank()) {
+                    item(key = "__all__") {
+                        val isAll = selected == null
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (isSel) SumoColors.IndigoSoft else SumoColors.CardBg)
-                                .border(0.7.dp, if (isSel) SumoColors.Indigo else SumoColors.TableBorder, RoundedCornerShape(8.dp))
-                                .clickable { onSelect(opt) }
+                                .heightIn(min = 44.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (isAll) SumoColors.IndigoSoft else SumoColors.CardBg)
+                                .border(SumoBorders.Thin, if (isAll) SumoColors.Indigo else SumoColors.TableBorder, RoundedCornerShape(10.dp))
+                                .clickable { onSelect(null) }
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            if (isSel) CheckIconGlyph(color = SumoColors.Indigo, size = 12.dp)
+                            if (isAll) CheckIconGlyph(color = SumoColors.Indigo, size = 12.dp)
                             Text(
-                                opt,
+                                allLabel,
                                 style = SumoTightTextStyle,
                                 fontSize = 13.sp,
                                 lineHeight = 16.sp,
-                                fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal,
-                                color = if (isSel) SumoColors.Indigo else SumoColors.Heading
+                                fontWeight = if (isAll) FontWeight.Bold else FontWeight.Medium,
+                                color = if (isAll) SumoColors.Indigo else SumoColors.Heading
                             )
                         }
                     }
                 }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("閉じる", fontWeight = FontWeight.Bold, color = SumoColors.Indigo)
+                items(filtered, key = { it }) { opt ->
+                    val isSel = opt == selected
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 44.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (isSel) SumoColors.IndigoSoft else SumoColors.CardBg)
+                            .border(SumoBorders.Thin, if (isSel) SumoColors.Indigo else SumoColors.TableBorder, RoundedCornerShape(10.dp))
+                            .clickable { onSelect(opt) }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (isSel) CheckIconGlyph(color = SumoColors.Indigo, size = 12.dp)
+                        Text(
+                            opt,
+                            style = SumoTightTextStyle,
+                            fontSize = 13.sp,
+                            lineHeight = 16.sp,
+                            fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal,
+                            color = if (isSel) SumoColors.Indigo else SumoColors.Heading
+                        )
+                    }
+                }
             }
         }
-    )
+    }
 }
 
-private val SUMMARY_SHAPE_12 = RoundedCornerShape(12.dp)
-private val SUMMARY_SHAPE_8 = RoundedCornerShape(8.dp)
-private val SUMMARY_SHAPE_5 = RoundedCornerShape(5.dp)
-private val SUMMARY_SHAPE_4 = RoundedCornerShape(4.dp)
+enum class SummaryStatTone { GOLD, INDIGO, SLATE }
+
+@Immutable
+data class RikishiSummaryStat(
+    val rankLabel: String? = null,
+    val primary: String,
+    val secondary: String? = null,
+    val emphasizeSecondary: Boolean = false,
+    val tone: SummaryStatTone = SummaryStatTone.INDIGO
+)
+
+private fun fmtWinsCount(n: Int): String = String.format(Locale.US, "%,d", n)
+
+private fun buildSearchSummaryStat(r: RikishiSummary, sortMode: String): RikishiSummaryStat? {
+    val mw = r.makuuchiWins ?: 0
+    val cw = r.careerWins ?: 0
+    val yu = r.yushoMakuuchi ?: 0
+    return when (sortMode) {
+        "yusho" -> when {
+            yu > 0 -> RikishiSummaryStat(
+                primary = "幕内優勝",
+                secondary = "${yu}回",
+                emphasizeSecondary = true,
+                tone = SummaryStatTone.GOLD
+            )
+            mw > 0 -> RikishiSummaryStat(
+                primary = "幕内 ${fmtWinsCount(mw)}勝",
+                secondary = if (cw > mw) "通算 ${fmtWinsCount(cw)}勝" else null,
+                tone = SummaryStatTone.INDIGO
+            )
+            cw > 0 -> RikishiSummaryStat(
+                primary = "通算勝利",
+                secondary = "${fmtWinsCount(cw)}勝",
+                emphasizeSecondary = true,
+                tone = SummaryStatTone.SLATE
+            )
+            else -> null
+        }
+        "career_wins" -> when {
+            cw > 0 -> RikishiSummaryStat(
+                primary = "通算 ${fmtWinsCount(cw)}勝",
+                secondary = when {
+                    yu > 0 -> "優勝 ${yu}回"
+                    mw > 0 -> "幕内 ${fmtWinsCount(mw)}勝"
+                    else -> null
+                },
+                tone = if (yu > 0) SummaryStatTone.GOLD else SummaryStatTone.INDIGO
+            )
+            mw > 0 -> RikishiSummaryStat(
+                primary = "幕内 ${fmtWinsCount(mw)}勝",
+                secondary = if (yu > 0) "優勝 ${yu}回" else null,
+                tone = if (yu > 0) SummaryStatTone.GOLD else SummaryStatTone.INDIGO
+            )
+            else -> null
+        }
+        else -> when {
+            mw > 0 && yu > 0 -> RikishiSummaryStat(
+                primary = "幕内 ${fmtWinsCount(mw)}勝",
+                secondary = "優勝 ${yu}回",
+                tone = SummaryStatTone.GOLD
+            )
+            mw > 0 -> RikishiSummaryStat(
+                primary = "幕内 ${fmtWinsCount(mw)}勝",
+                secondary = if (cw > mw) "通算 ${fmtWinsCount(cw)}勝" else null,
+                tone = SummaryStatTone.INDIGO
+            )
+            yu > 0 -> RikishiSummaryStat(
+                primary = "幕内優勝",
+                secondary = "${yu}回",
+                emphasizeSecondary = true,
+                tone = SummaryStatTone.GOLD
+            )
+            cw > 0 -> RikishiSummaryStat(
+                primary = "通算勝利",
+                secondary = "${fmtWinsCount(cw)}勝",
+                emphasizeSecondary = true,
+                tone = SummaryStatTone.SLATE
+            )
+            else -> null
+        }
+    }
+}
+
+/** Borderless right-aligned tabular metric readout for search & summary rows (zero box-in-box clutter). */
+@Composable
+private fun RikishiStatReadout(
+    stat: RikishiSummaryStat,
+    compact: Boolean,
+    fontScale: Float,
+    inlineHorizontal: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val damp = denseFontDamp(fontScale, targetMaxScale = 1.18f, minFloor = 0.60f)
+    val accentColor = when (stat.tone) {
+        SummaryStatTone.GOLD -> SumoColors.AwardGold
+        SummaryStatTone.INDIGO -> SumoColors.Indigo
+        SummaryStatTone.SLATE -> SumoColors.TextSecondary
+    }
+    val subColor = when (stat.tone) {
+        SummaryStatTone.GOLD -> SumoColors.AwardGold
+        else -> SumoColors.MutedText
+    }
+
+    if (inlineHorizontal) {
+        val mainText = if (stat.emphasizeSecondary && !stat.secondary.isNullOrBlank()) {
+            "${stat.primary} ${stat.secondary}"
+        } else if (!stat.secondary.isNullOrBlank()) {
+            "${stat.primary} · ${stat.secondary}"
+        } else {
+            stat.primary
+        }
+        val inlineSp = (11.5f * damp).sp
+        Text(
+            text = listOfNotNull(stat.rankLabel, mainText).joinToString(" "),
+            style = SumoTabularTextStyle,
+            fontSize = inlineSp,
+            lineHeight = (inlineSp.value + 2.5f).sp,
+            fontWeight = FontWeight.Bold,
+            color = accentColor,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = modifier
+        )
+        return
+    }
+
+    val primarySp = ((when {
+        stat.emphasizeSecondary -> 10f
+        compact -> 12f
+        else -> 13f
+    }) * damp).sp
+    val secondarySp = ((when {
+        stat.emphasizeSecondary -> if (compact) 13f else 14f
+        else -> 10.5f
+    }) * damp).sp
+
+    Column(
+        modifier = modifier.padding(start = 4.dp),
+        horizontalAlignment = Alignment.End,
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        if (!stat.rankLabel.isNullOrBlank()) {
+            val rankSp = (10f * damp).sp
+            Text(
+                text = stat.rankLabel,
+                style = SumoTabularTextStyle,
+                fontSize = rankSp,
+                lineHeight = (rankSp.value + 1.5f).sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = accentColor,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+        Text(
+            text = stat.primary,
+            style = SumoTabularTextStyle,
+            fontSize = primarySp,
+            lineHeight = (primarySp.value + 2f).sp,
+            fontWeight = if (stat.emphasizeSecondary) FontWeight.Medium else FontWeight.ExtraBold,
+            color = if (stat.emphasizeSecondary) SumoColors.MutedText else accentColor,
+            maxLines = 1,
+            softWrap = false
+        )
+        if (!stat.secondary.isNullOrBlank()) {
+            Text(
+                text = stat.secondary,
+                style = SumoTabularTextStyle,
+                fontSize = secondarySp,
+                lineHeight = (secondarySp.value + 2f).sp,
+                fontWeight = if (stat.emphasizeSecondary) FontWeight.ExtraBold else FontWeight.SemiBold,
+                color = if (stat.emphasizeSecondary) accentColor else subColor,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+    }
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RikishiSummaryRow(
     db: SumoDatabase,
     r: RikishiSummary,
-    trailingStat: String? = null,
-    trailingSubStat: String? = null,
-    highlightStatAsGold: Boolean = !trailingStat.isNullOrBlank(),
-    suppressFallbackStat: Boolean = false,
-    hideRankChip: Boolean = false,
+    stat: RikishiSummaryStat? = null,
+    cardWidthDp: androidx.compose.ui.unit.Dp? = null,
+    position: GroupedRowPosition = GroupedRowPosition.Single,
+    outerHorizontalPadding: androidx.compose.ui.unit.Dp = LocalSumoWindowLayout.current.horizontalPadding,
     modifier: Modifier = Modifier,
-    useOuterHorizontalPadding: Boolean = true,
     onClick: () -> Unit
 ) {
     val nav = LocalSumoNavigator.current
-    val statText = when {
-        !trailingStat.isNullOrBlank() -> trailingStat
-        !suppressFallbackStat && r.makuuchiWins != null && r.makuuchiWins > 0 -> "幕内${r.makuuchiWins}勝"
-        else -> null
-    }
-    val useGoldPill = !trailingStat.isNullOrBlank() && highlightStatAsGold
+    val layout = LocalSumoWindowLayout.current
+    val fontScale = LocalDensity.current.fontScale
+    val effectiveCardW = cardWidthDp ?: (layout.contentWidthDp - outerHorizontalPadding * 2)
+    val compact = effectiveCardW < 355.dp
+    val stackStatBelow = (fontScale >= 1.15f && effectiveCardW < 310.dp) ||
+        (fontScale >= 1.35f && effectiveCardW < 370.dp) ||
+        (fontScale >= 1.55f && effectiveCardW < 440.dp)
+
     val isActive = !r.isRetired && !r.currentRank.isNullOrBlank()
-    val rankLabel = remember(isActive, r.currentRank, r.highestRank, hideRankChip) {
-        if (hideRankChip && !isActive) null
-        else if (isActive) "現役 ${r.currentRank}"
+    val rankText = remember(isActive, r.currentRank, r.highestRank) {
+        if (isActive) r.currentRank?.trim()?.ifBlank { null }
         else normalizeCompactRankName(r.highestRank)?.let { "最高位 $it" }
     }
     val heyaDisplay = remember(r.heyaName) { formatHeyaName(r.heyaName, withSuffix = false, compact = true) }
     val bpDisplay = remember(r.shusshin) { formatBirthplace(r.shusshin, compact = true) }
     val bpKey = remember(bpDisplay) { extractBirthplaceFilterKey(bpDisplay) }
-    val uniDisplay = r.university?.ifBlank { null }
+    val uniDisplay = r.university?.trim()?.ifBlank { null }
+    val cleanName = remember(r.shikona) { cleanShikonaDisplay(r.shikona) }
+    val hasHeya = !heyaDisplay.isNullOrBlank() && !r.heyaName.isNullOrBlank()
+    val metaDamp = denseFontDamp(fontScale, targetMaxScale = 1.32f, minFloor = 0.68f)
+    val metaFontSp = ((if (compact) 11f else 11.5f) * metaDamp).sp
+    val metaLineH = ((if (compact) 14.5f else 15f) * metaDamp).sp
 
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .then(if (useOuterHorizontalPadding) Modifier.padding(horizontal = 12.dp) else Modifier)
-            .defaultMinSize(minHeight = 76.dp)
-            .clip(SUMMARY_SHAPE_12)
-            .background(SumoColors.CardBg)
-            .border(0.9.dp, SumoColors.TableBorder, SUMMARY_SHAPE_12)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalAlignment = Alignment.CenterVertically
+    GroupedRowSurface(
+        position = position,
+        horizontalOuterPadding = outerHorizontalPadding,
+        dividerStartPadding = 66.dp,
+        dividerEndPadding = 12.dp,
+        modifier = modifier,
+        onClick = onClick
     ) {
-        val cleanName = remember(r.shikona) { cleanShikonaDisplay(r.shikona) }
-        LocalSumoImage(
-            db = db,
-            localPath = r.thumbLocalPath ?: r.photoLocalPath ?: r.sumodbPhotoLocalPath,
-            contentDescription = cleanName,
+        Row(
             modifier = Modifier
-                .width(48.dp)
-                .height(60.dp)
-                .clip(SUMMARY_SHAPE_8)
-                .border(0.6.dp, SumoColors.TableBorder, SUMMARY_SHAPE_8),
-            alignment = Alignment.TopCenter,
-            placeholderText = cleanName,
-            maxDecodePx = 160
-        )
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            // Row 1: Single-line Shikona + Key stat pill (furigana stays in RikishiDetailScreen to avoid list clutter)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = cleanName,
-                    style = SumoTightTextStyle,
-                    fontSize = 15.sp,
-                    lineHeight = 18.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = SumoColors.Heading,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                if (!statText.isNullOrBlank()) {
-                    Box(
-                        modifier = Modifier
-                            .clip(SUMMARY_SHAPE_5)
-                            .background(if (useGoldPill) SumoColors.GoldSoft else SumoColors.IndigoSoft)
-                            .border(
-                                0.6.dp,
-                                if (useGoldPill) SumoColors.Gold.copy(alpha = 0.6f) else SumoColors.TableBorder,
-                                SUMMARY_SHAPE_5
-                            )
-                            .padding(horizontal = 6.dp, vertical = 2.5.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = statText,
-                            style = SumoTightTextStyle,
-                            fontSize = 11.sp,
-                            lineHeight = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (useGoldPill) SumoColors.AwardGold else SumoColors.Indigo,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                }
-            }
-
-            // Row 2: Sumo Status chips (left) + optional sub-stat anchored right under the Row-1 stat pill
-            val hasRow2Chips = !rankLabel.isNullOrBlank() || (!heyaDisplay.isNullOrBlank() && !r.heyaName.isNullOrBlank()) || !uniDisplay.isNullOrBlank()
-            if (hasRow2Chips || !trailingSubStat.isNullOrBlank()) {
-                val subFontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
-                val subStatSp = if (subFontScale > 1.15f) {
-                    (10f * (1.12f / subFontScale).coerceIn(0.82f, 0.94f)).sp
-                } else {
-                    10.sp
-                }
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 72.dp)
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            LocalSumoImage(
+                db = db,
+                localPath = r.thumbLocalPath ?: r.photoLocalPath ?: r.sumodbPhotoLocalPath,
+                contentDescription = cleanName,
+                modifier = Modifier
+                    .width(44.dp)
+                    .height(55.dp)
+                    .clip(SumoShapes.Sm)
+                    .border(SumoBorders.Hairline, SumoColors.TableBorder, SumoShapes.Sm),
+                alignment = Alignment.TopCenter,
+                placeholderText = cleanName,
+                maxDecodePx = 160
+            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.5.dp)) {
+                // Row 1: Shikona + Active tag (left) | Borderless tabular metric (right)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.Top
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    FlowRow(
+                    Column(
                         modifier = Modifier.weight(1f),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                         verticalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
-                        if (!rankLabel.isNullOrBlank()) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(SUMMARY_SHAPE_4)
-                                    .background(if (isActive) SumoColors.ChipBg else Color(0xFFF2F4F7))
-                                    .padding(horizontal = 5.dp, vertical = 2.5.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = rankLabel,
-                                    style = SumoTightTextStyle,
-                                    fontSize = 10.5.sp,
-                                    lineHeight = 12.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (isActive) SumoColors.Indigo else SumoColors.MutedText,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = cleanName,
+                                style = SumoTightTextStyle,
+                                fontSize = if (compact) 14.5.sp else 15.sp,
+                                lineHeight = 18.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = SumoColors.Heading,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (isActive) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(SumoShapes.Xs)
+                                        .background(SumoColors.Indigo)
+                                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "現役",
+                                        style = SumoTightTextStyle,
+                                        fontSize = 9.5.sp,
+                                        lineHeight = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = SumoColors.Gold,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
                             }
                         }
-                        if (!heyaDisplay.isNullOrBlank() && !r.heyaName.isNullOrBlank()) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(SUMMARY_SHAPE_4)
-                                    .background(Color(0xFFF0F5FD))
-                                    .clickable { nav.openHeyaByName(r.heyaName) }
-                                    .padding(horizontal = 5.dp, vertical = 2.5.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
+
+                        // Typography-first metadata: Rank · Heya · University (zero boxed pill clutter)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                            itemVerticalAlignment = Alignment.CenterVertically
+                        ) {
+                            var emittedAny = false
+                            if (!rankText.isNullOrBlank()) {
                                 Text(
-                                    text = heyaDisplay,
+                                    text = rankText,
                                     style = SumoTightTextStyle,
-                                    fontSize = 10.5.sp,
-                                    lineHeight = 12.5.sp,
+                                    fontSize = metaFontSp,
+                                    lineHeight = metaLineH,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isActive) SumoColors.Indigo else SumoColors.TextSecondary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                emittedAny = true
+                            }
+                            if (hasHeya) {
+                                if (emittedAny) {
+                                    Text("·", style = SumoTightTextStyle, fontSize = metaFontSp, color = SumoColors.BorderStrong)
+                                }
+                                Text(
+                                    text = heyaDisplay!!,
+                                    style = SumoTightTextStyle,
+                                    fontSize = metaFontSp,
+                                    lineHeight = metaLineH,
                                     fontWeight = FontWeight.Medium,
                                     color = SumoColors.Link,
                                     maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.clickable { nav.openHeyaByName(r.heyaName!!) }
                                 )
+                                emittedAny = true
                             }
-                        }
-                        if (!uniDisplay.isNullOrBlank()) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(SUMMARY_SHAPE_4)
-                                    .background(Color(0xFFF8F5EE))
-                                    .clickable { nav.openSearchFiltered(null, null, null, uniDisplay) }
-                                    .padding(horizontal = 5.dp, vertical = 2.5.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
+                            if (!uniDisplay.isNullOrBlank()) {
+                                if (emittedAny) {
+                                    Text("·", style = SumoTightTextStyle, fontSize = metaFontSp, color = SumoColors.BorderStrong)
+                                }
                                 Text(
                                     text = uniDisplay,
                                     style = SumoTightTextStyle,
-                                    fontSize = 10.5.sp,
-                                    lineHeight = 12.5.sp,
+                                    fontSize = metaFontSp,
+                                    lineHeight = metaLineH,
                                     fontWeight = FontWeight.Medium,
-                                    color = SumoColors.Link,
+                                    color = SumoColors.AwardGold,
                                     maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.clickable { nav.openSearchFiltered(null, null, null, uniDisplay) }
                                 )
                             }
                         }
+
+                        if (!bpDisplay.isNullOrBlank()) {
+                            Text(
+                                text = bpDisplay,
+                                style = SumoTightTextStyle,
+                                fontSize = ((if (compact) 10.5f else 11f) * metaDamp).sp,
+                                lineHeight = (14f * metaDamp).sp,
+                                color = if (bpKey != null) SumoColors.TextSecondary else SumoColors.MutedText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = if (bpKey != null) {
+                                    Modifier.clickable { nav.openSearchFiltered(null, bpKey, null, null) }
+                                } else Modifier
+                            )
+                        }
                     }
-                    if (!trailingSubStat.isNullOrBlank()) {
-                        Text(
-                            text = trailingSubStat,
-                            style = SumoTightTextStyle,
-                            fontSize = subStatSp,
-                            lineHeight = (subStatSp.value + 2f).sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = SumoColors.MutedText,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(top = 2.dp)
+
+                    if (stat != null && !stackStatBelow) {
+                        RikishiStatReadout(
+                            stat = stat,
+                            compact = compact,
+                            fontScale = fontScale
                         )
                     }
                 }
-            }
-
-            // Row 3: Full-width official birthplace
-            if (!bpDisplay.isNullOrBlank()) {
-                Text(
-                    text = bpDisplay,
-                    style = SumoTightTextStyle,
-                    fontSize = 11.sp,
-                    lineHeight = 14.sp,
-                    color = if (bpKey != null) SumoColors.Link else SumoColors.MutedText,
-                    fontWeight = if (bpKey != null) FontWeight.Medium else FontWeight.Normal,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = if (bpKey != null) {
-                        Modifier.clickable { nav.openSearchFiltered(null, bpKey, null, null) }
-                    } else Modifier
-                )
+                if (stat != null && stackStatBelow) {
+                    RikishiStatReadout(
+                        stat = stat,
+                        compact = compact,
+                        fontScale = fontScale,
+                        inlineHorizontal = true
+                    )
+                }
             }
         }
     }

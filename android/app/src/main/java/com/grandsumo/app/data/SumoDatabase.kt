@@ -59,7 +59,6 @@ class SumoDatabase(private val context: Context) {
     private val kimariteNameLock = Any()
     private val _kimariteCacheVersion = MutableStateFlow(0)
     val kimariteCacheVersion: StateFlow<Int> = _kimariteCacheVersion.asStateFlow()
-    private val rankTierLock = Any()
     private val searchIndexLock = Any()
     private val imageInventoryLock = Any()
     private val lruLock = Any()
@@ -70,7 +69,6 @@ class SumoDatabase(private val context: Context) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, V>?): Boolean = size > maxEntries
     }
 
-    private val rankTierCache = ConcurrentHashMap<Int, List<RikishiRankTierEntry>>()
     private class CachedRecordList(
         val items: List<IndexedRikishi>,
         val ranks: IntArray,
@@ -179,7 +177,6 @@ class SumoDatabase(private val context: Context) {
     fun peekHasPlayoffs(bashoId: String): Boolean? = hasPlayoffsCache[bashoId]
     fun peekAvailableTorikumiDays(bashoId: String, divisionCode: Int): Set<Int>? =
         availableDaysCache["$bashoId:$divisionCode"]
-    fun peekRikishiByHighestRankTier(tier: Int): List<RikishiRankTierEntry>? = rankTierCache[tier]
     fun peekBanzuke(bashoId: String, divisionCode: Int): List<BanzukeRow>? =
         synchronized(lruLock) { banzukeCache["$bashoId:$divisionCode"] }
     fun peekBashoEvents(bashoId: String): BashoEvents? =
@@ -268,7 +265,6 @@ class SumoDatabase(private val context: Context) {
             rikishiMeasurementsCache.clear()
             heyaDetailCache.clear()
         }
-        rankTierCache.clear()
         allTimeYushoCache.clear()
         allTimeSanshoCache = null
         allTimeYushoGroupedCache = null
@@ -305,7 +301,6 @@ class SumoDatabase(private val context: Context) {
         lastSearchFilterCache = null
         recordsCache.clear()
         rekidaiCache.clear()
-        rankTierCache.clear()
         synchronized(lruLock) {
             banzukeCache.clear()
             torikumiPageCache.clear()
@@ -337,7 +332,6 @@ class SumoDatabase(private val context: Context) {
         lastSearchFilterCache = null
         heyaIdByNameCache = null
         kimariteIdxByNameCache = null
-        rankTierCache.clear()
         recordsCache.clear()
         rekidaiCache.clear()
         allTimeYushoCache.clear()
@@ -366,7 +360,7 @@ class SumoDatabase(private val context: Context) {
 
     /**
      * Pre-warms core caches in parallel across WAL reader connections (deduplicated via warmUpMutex)
-     * so Home, Banzuke, Torikumi, Search, and Records all render on Frame 0 right after startup/sync.
+     * so Home, Banzuke, Torikumi, Search, and Encyclopedia screens render on Frame 0 right after startup/sync.
      */
     suspend fun warmUpCoreCaches() = withContext(Dispatchers.IO) {
         warmUpMutex.withLock {
@@ -6719,7 +6713,10 @@ class SumoDatabase(private val context: Context) {
                 d.rawQuery(
                     """
                     SELECT hr.nsk_id, r.id AS rid, hr.division, hr.rank_name, hr.shikona,
-                           hr.shikona_kana, COALESCE(r.thumb_local_path, r.photo_local_path, r.sumodb_photo_local_path) AS thumb_local_path
+                           hr.shikona_kana, COALESCE(r.thumb_local_path, r.photo_local_path, r.sumodb_photo_local_path) AS thumb_local_path,
+                           r.shusshin, r.university,
+                           r.career_wins, r.career_losses,
+                           r.makuuchi_wins, r.yusho_makuuchi
                     FROM heya_rikishi_roster hr
                     LEFT JOIN rikishi r ON r.nsk_id = hr.nsk_id
                     WHERE hr.heya_id = ? AND COALESCE(r.is_retired, 0) = 0
@@ -6736,7 +6733,13 @@ class SumoDatabase(private val context: Context) {
                                 rankName = c.str("rank_name") ?: "",
                                 shikona = c.str("shikona") ?: "",
                                 shikonaKana = c.str("shikona_kana"),
-                                thumbLocalPath = c.str("thumb_local_path")
+                                thumbLocalPath = c.str("thumb_local_path"),
+                                shusshin = c.str("shusshin"),
+                                university = c.str("university"),
+                                careerWins = c.intOrNull("career_wins"),
+                                careerLosses = c.intOrNull("career_losses"),
+                                makuuchiWins = c.intOrNull("makuuchi_wins"),
+                                yushoMakuuchi = c.intOrNull("yusho_makuuchi")
                             )
                         )
                     }
@@ -7206,148 +7209,6 @@ class SumoDatabase(private val context: Context) {
                 out
             }
         }
-
-    private fun computeSekitoriTierFromIndex(index: RikishiSearchIndex, tier: Int): List<RikishiRankTierEntry> {
-        // Every Sekitori (横綱..十両, tier 1..6) already has highest_rank populated in rikishi:
-        // pure O(N) in-memory filter over pre-sorted defaultSorted (<1ms, zero SQL!).
-        val matched = ArrayList<IndexedRikishi>(if (tier <= 4) 240 else 1300)
-        for (item in index.defaultSorted) {
-            if (item.highestRankTier == tier) matched.add(item)
-        }
-        return matched.map { it.toRankTierEntry() }
-    }
-
-    /**
-     * All-time rikishi list grouped by highest rank tier 1..10 (横綱..序ノ口, matching SumoDB Rikishi_stat?kaku=1..10).
-     *  - Tiers 1..6 (横綱..十両): served in <1ms directly from in-memory RikishiSearchIndex (zero SQL!).
-     *  - Tiers 7..10 (幕下..序ノ口): scans ONLY the tiny covering index idx_banzuke_div (no 120MB table scan)
-     *    and joins in RAM with RikishiSearchIndex (~5x faster than full banzuke scan).
-     */
-    suspend fun getRikishiByHighestRankTier(tier: Int): List<RikishiRankTierEntry> = withContext(Dispatchers.IO) {
-        rankTierCache[tier]?.let { return@withContext it }
-        val gen = cacheGeneration.get()
-        if (tier in 1..6) {
-            val idx = ensureSearchIndex()
-            return@withContext computeSekitoriTierFromIndex(idx, tier).also {
-                if (cacheGeneration.get() == gen) rankTierCache[tier] = it
-            }
-        }
-        synchronized(rankTierLock) {
-            rankTierCache[tier]?.let { return@withContext it }
-            val genInner = cacheGeneration.get()
-            val idx = ensureSearchIndex()
-            withDb { d ->
-                // client_db_repair_v6 already backfills highest_rank & intai_basho on rikishi for all 12,794 wrestlers.
-                // Query banzuke ONLY for the ~130 unresolved highestRankTier == 0 wrestlers (~1.3ms via idx_banzuke_rikishi vs ~420ms full scan!).
-                val zeroTierIds = ArrayList<Int>(256)
-                for (item in idx.defaultSorted) {
-                    if (item.highestRankTier == 0) zeroTierIds.add(item.summary.id)
-                }
-                val bBestTier = HashMap<Int, Int>(if (zeroTierIds.size <= 2000) 256 else 12000)
-                val bLastBasho = HashMap<Int, String>(if (zeroTierIds.size <= 2000) 256 else 12000)
-                var queryOk = false
-                try {
-                    if (zeroTierIds.isEmpty()) {
-                        queryOk = true
-                    } else if (zeroTierIds.size <= 2000) {
-                        for (chunk in zeroTierIds.chunked(400)) {
-                            val ph = chunk.joinToString(",") { "?" }
-                            val args = Array(chunk.size) { chunk[it].toString() }
-                            d.rawQuery(
-                                """
-                                SELECT rikishi_id, MIN(division_code), MAX(basho_id)
-                                FROM banzuke
-                                WHERE rikishi_id IN ($ph)
-                                  AND division_code BETWEEN 3 AND 6
-                                  AND (rank_value IS NULL OR rank_value < 1200)
-                                  AND rank_name != '番付外'
-                                GROUP BY rikishi_id
-                                """,
-                                args
-                            ).use { c ->
-                                while (c.moveToNext()) {
-                                    val rid = c.getInt(0)
-                                    val minDiv = c.getInt(1)
-                                    val lastB = if (c.isNull(2)) "" else c.getString(2).orEmpty()
-                                    if (minDiv in 3..6) {
-                                        bBestTier[rid] = minDiv + 4 // div 3..6 -> tier 7..10
-                                        bLastBasho[rid] = lastB
-                                    }
-                                }
-                            }
-                        }
-                        queryOk = true
-                    } else {
-                        d.rawQuery(
-                            """
-                            SELECT rikishi_id, MIN(division_code), MAX(basho_id)
-                            FROM banzuke
-                            WHERE division_code BETWEEN 3 AND 6
-                              AND (rank_value IS NULL OR rank_value < 1200)
-                              AND rank_name != '番付外'
-                            GROUP BY +rikishi_id
-                            """,
-                            null
-                        ).use { c ->
-                            while (c.moveToNext()) {
-                                val rid = c.getInt(0)
-                                val minDiv = c.getInt(1)
-                                val lastB = if (c.isNull(2)) "" else c.getString(2).orEmpty()
-                                if (minDiv in 3..6) {
-                                    bBestTier[rid] = minDiv + 4 // div 3..6 -> tier 7..10
-                                    bLastBasho[rid] = lastB
-                                }
-                            }
-                        }
-                        queryOk = true
-                    }
-                } catch (_: Exception) {
-                }
-
-                val rawBuckets = (7..10).associateWith { ArrayList<Pair<IndexedRikishi, String>>(2500) }
-                for (item in idx.defaultSorted) {
-                    val hrTier = item.highestRankTier
-                    if (hrTier in 1..6) continue
-                    val bTier = bBestTier[item.summary.id]
-                    val bestTier = when {
-                        hrTier in 7..10 && bTier != null -> minOf(hrTier, bTier)
-                        hrTier in 7..10 -> hrTier
-                        bTier != null -> bTier
-                        else -> 0
-                    }
-                    if (bestTier in 7..10) {
-                        val lastB = bLastBasho[item.summary.id]
-                            ?: item.intaiBasho
-                            ?: if (item.isActive) "999999" else (item.debutBasho ?: "")
-                        rawBuckets[bestTier]?.add(item to lastB)
-                    }
-                }
-                val cmp = Comparator<Pair<IndexedRikishi, String>> { p1, p2 ->
-                    val a = p1.first
-                    val b = p2.first
-                    val act = (if (a.isActive) 0 else 1) - (if (b.isActive) 0 else 1)
-                    if (act != 0) return@Comparator act
-                    val y = (b.summary.yushoMakuuchi ?: -1) - (a.summary.yushoMakuuchi ?: -1)
-                    if (y != 0) return@Comparator y
-                    val m = (b.summary.makuuchiWins ?: -1) - (a.summary.makuuchiWins ?: -1)
-                    if (m != 0) return@Comparator m
-                    val cw = (b.summary.careerWins ?: -1) - (a.summary.careerWins ?: -1)
-                    if (cw != 0) return@Comparator cw
-                    val lb = p2.second.compareTo(p1.second)
-                    if (lb != 0) return@Comparator lb
-                    a.summary.id - b.summary.id
-                }
-                var requested: List<RikishiRankTierEntry> = emptyList()
-                rawBuckets.forEach { (k, list) ->
-                    list.sortWith(cmp)
-                    val mapped = list.map { it.first.toRankTierEntry() }
-                    if (k == tier) requested = mapped
-                    if (queryOk && cacheGeneration.get() == genInner) rankTierCache[k] = mapped
-                }
-                requested
-            }
-        }
-    }
 
     private fun metricKeyForRecordMode(e: IndexedRikishi, mode: String): Long = when (mode) {
         "makuuchi" -> (e.summary.makuuchiWins ?: 0).toLong()

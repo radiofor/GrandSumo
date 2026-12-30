@@ -44,6 +44,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -51,8 +52,13 @@ import androidx.compose.ui.unit.sp
 import com.grandsumo.app.GrandSumoApp
 import com.grandsumo.app.data.BootstrapStage
 import com.grandsumo.app.ui.components.CheckIconGlyph
+import com.grandsumo.app.ui.components.SumoTabularTextStyle
 import com.grandsumo.app.ui.components.SumoTightTextStyle
+import com.grandsumo.app.ui.components.denseFontDamp
+import com.grandsumo.app.ui.theme.LocalSumoWindowLayout
+import com.grandsumo.app.ui.theme.SumoBorders
 import com.grandsumo.app.ui.theme.SumoColors
+import com.grandsumo.app.ui.theme.SumoShapes
 import java.util.Locale
 
 /**
@@ -60,12 +66,11 @@ import java.util.Locale
  * the 3,759-image portrait/kimarite pack (~72 MB), with HTTP Range resumable downloads,
  * SHA-256 verification, SQLite integrity validation, and Pause/Resume support.
  */
-private val SPLASH_BG_BRUSH = Brush.verticalGradient(listOf(SumoColors.Indigo, Color(0xFF0B1222)))
-private val CARD_BG = Color(0xFF1A2947)
-private val CARD_BORDER = Color(0xFF2E436E)
-private val CARD_SHAPE = RoundedCornerShape(16.dp)
+private val SPLASH_BG_BRUSH = Brush.verticalGradient(listOf(SumoColors.Indigo, SumoColors.SplashBg))
+private val CARD_BG = SumoColors.SplashSurface
+private val CARD_BORDER = SumoColors.SplashBorder
+private val CARD_SHAPE = SumoShapes.Lg
 private val BUTTON_SHAPE = RoundedCornerShape(10.dp)
-private val PILL_SHAPE = RoundedCornerShape(999.dp)
 
 private fun Context.findActivity(): Activity? {
     var ctx: Context? = this
@@ -136,6 +141,12 @@ fun LaunchSplashScreen(
         BootstrapStage.Ready -> 4
     }
 
+    val layout = LocalSumoWindowLayout.current
+    val shortScreen = layout.isShortHeight
+    val fontScale = LocalDensity.current.fontScale
+    val emblemDamp = denseFontDamp(fontScale, targetMaxScale = 1.05f, minFloor = 0.50f)
+    val stepDamp = denseFontDamp(fontScale, targetMaxScale = 1.15f, minFloor = 0.56f)
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -145,19 +156,20 @@ fun LaunchSplashScreen(
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(18.dp),
+            verticalArrangement = Arrangement.spacedBy(if (shortScreen) 10.dp else 18.dp),
             modifier = Modifier
                 .widthIn(max = 460.dp)
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 20.dp)
+                .padding(horizontal = 24.dp, vertical = if (shortScreen) 12.dp else 20.dp)
         ) {
             // Brand emblem & title
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(if (shortScreen) 5.dp else 8.dp)
             ) {
-                Box(contentAlignment = Alignment.Center, modifier = Modifier.size(84.dp)) {
+                val emblemSize = if (shortScreen) 60.dp else 84.dp
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.size(emblemSize)) {
                     Canvas(Modifier.fillMaxSize()) {
                         drawCircle(
                             color = SumoColors.Gold,
@@ -171,29 +183,34 @@ fun LaunchSplashScreen(
                             center = Offset(size.width / 2f, size.height / 2f)
                         )
                     }
+                    val emblemSp = ((if (shortScreen) 11.5f else 15f) * emblemDamp).sp
                     Text(
                         "相撲",
                         style = SumoTightTextStyle,
                         color = Color.White,
-                        fontSize = 15.sp,
-                        lineHeight = 15.sp,
+                        fontSize = emblemSp,
+                        lineHeight = emblemSp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         softWrap = false
                     )
                 }
 
+                val titleSp = ((if (shortScreen) 21f else 26f) * denseFontDamp(fontScale, 1.25f, 0.65f)).sp
                 Text(
                     text = "大相撲大鑑",
+                    style = SumoTightTextStyle,
                     color = Color.White,
-                    fontSize = 26.sp,
+                    fontSize = titleSp,
+                    lineHeight = (titleSp.value + 4f).sp,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = 4.sp
                 )
                 Text(
                     text = "初回データ・画像準備",
-                    color = SumoColors.Gold.copy(alpha = 0.90f),
-                    fontSize = 12.sp,
+                    style = SumoTightTextStyle,
+                    color = SumoColors.GoldSubtleText,
+                    fontSize = (12f * denseFontDamp(fontScale, 1.30f, 0.68f)).sp,
                     fontWeight = FontWeight.Medium,
                     letterSpacing = 1.5.sp
                 )
@@ -205,9 +222,9 @@ fun LaunchSplashScreen(
                     .fillMaxWidth()
                     .clip(CARD_SHAPE)
                     .background(CARD_BG)
-                    .border(1.dp, CARD_BORDER, CARD_SHAPE)
-                    .padding(horizontal = 16.dp, vertical = 18.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                    .border(SumoBorders.Standard, CARD_BORDER, CARD_SHAPE)
+                    .padding(horizontal = 16.dp, vertical = if (shortScreen) 14.dp else 18.dp),
+                verticalArrangement = Arrangement.spacedBy(if (shortScreen) 11.dp else 14.dp)
             ) {
                 // 4-Step indicator: 4 equal columns so every circle centers directly above its label at any width
                 val stepLabels = listOf("DB取得", "DB展開", "画像取得", "画像展開")
@@ -232,7 +249,7 @@ fun LaunchSplashScreen(
                                     isLeft = true,
                                     modifier = Modifier.weight(1f)
                                 )
-                                StepCircle(index = idx + 1, state = st)
+                                StepCircle(index = idx + 1, state = st, damp = emblemDamp)
                                 StepHalfConnector(
                                     visible = idx < stepLabels.lastIndex,
                                     completed = activeStepIndex > idx,
@@ -240,6 +257,7 @@ fun LaunchSplashScreen(
                                     modifier = Modifier.weight(1f)
                                 )
                             }
+                            val stepLblSp = (10.5f * stepDamp).sp
                             Text(
                                 text = label,
                                 style = SumoTightTextStyle,
@@ -248,12 +266,11 @@ fun LaunchSplashScreen(
                                     StepState.Active -> Color.White
                                     StepState.Pending -> Color.White.copy(alpha = 0.50f)
                                 },
-                                fontSize = 10.5.sp,
-                                lineHeight = 12.sp,
+                                fontSize = stepLblSp,
+                                lineHeight = (stepLblSp.value + 2f).sp,
                                 fontWeight = if (st == StepState.Active) FontWeight.Bold else FontWeight.Medium,
                                 textAlign = TextAlign.Center,
-                                maxLines = 1,
-                                softWrap = false
+                                maxLines = 2
                             )
                         }
                     }
@@ -276,7 +293,7 @@ fun LaunchSplashScreen(
                     }
                     Text(
                         text = errorHeadline,
-                        color = if (errorMsg != null) Color(0xFFFFB4A8) else Color.White,
+                        color = if (errorMsg != null) SumoColors.DarkErrorText else Color.White,
                         fontSize = 13.sp,
                         lineHeight = 18.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -285,8 +302,8 @@ fun LaunchSplashScreen(
                     if (targetFraction != null) {
                         Text(
                             text = "${(animatedFraction * 100f).toInt().coerceIn(0, 100)}%",
-                            style = SumoTightTextStyle,
-                            color = if (errorMsg != null) Color(0xFFFFB4A8) else SumoColors.Gold,
+                            style = SumoTabularTextStyle,
+                            color = if (errorMsg != null) SumoColors.DarkErrorText else SumoColors.Gold,
                             fontSize = 14.sp,
                             lineHeight = 16.sp,
                             fontWeight = FontWeight.ExtraBold,
@@ -305,7 +322,7 @@ fun LaunchSplashScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(7.dp)
-                            .clip(RoundedCornerShape(4.dp))
+                            .clip(SumoShapes.Xs)
                     )
                 } else if (errorMsg != null || isPaused) {
                     LinearProgressIndicator(
@@ -315,7 +332,7 @@ fun LaunchSplashScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(7.dp)
-                            .clip(RoundedCornerShape(4.dp))
+                            .clip(SumoShapes.Xs)
                     )
                 } else {
                     LinearProgressIndicator(
@@ -324,14 +341,14 @@ fun LaunchSplashScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(7.dp)
-                            .clip(RoundedCornerShape(4.dp))
+                            .clip(SumoShapes.Xs)
                     )
                 }
 
                 // Telemetry row (MB / Total MB or Image Count + live speed)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     val volumeText = when {
@@ -347,9 +364,12 @@ fun LaunchSplashScreen(
                     }
                     Text(
                         text = volumeText,
+                        style = SumoTabularTextStyle,
                         color = Color.White.copy(alpha = 0.78f),
                         fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium
+                        lineHeight = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f)
                     )
                     val speedText = if (isActiveWork && isDownloadingStage) {
                         formatSpeed(progress.speedBytesPerSec)
@@ -359,9 +379,13 @@ fun LaunchSplashScreen(
                     if (speedText.isNotBlank()) {
                         Text(
                             text = speedText,
-                            color = SumoColors.Gold.copy(alpha = 0.92f),
+                            style = SumoTabularTextStyle,
+                            color = SumoColors.GoldSubtleText,
                             fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
+                            lineHeight = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
@@ -372,15 +396,15 @@ fun LaunchSplashScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(BUTTON_SHAPE)
                             .background(SumoColors.Crimson.copy(alpha = 0.16f))
-                            .border(0.8.dp, SumoColors.Crimson.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                            .border(SumoBorders.Thin, SumoColors.Crimson.copy(alpha = 0.45f), BUTTON_SHAPE)
                             .padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
                             text = err,
-                            color = Color(0xFFFFCFC8),
+                            color = SumoColors.DarkErrorBody,
                             fontSize = 12.sp,
                             lineHeight = 18.sp
                         )
@@ -436,7 +460,7 @@ fun LaunchSplashScreen(
                 } else if (isDownloadingStage) {
                     OutlinedButton(
                         onClick = { app.pauseBootstrap() },
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
+                        border = BorderStroke(SumoBorders.Standard, Color.White.copy(alpha = 0.28f)),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White.copy(alpha = 0.88f)),
                         shape = BUTTON_SHAPE,
                         modifier = Modifier
@@ -475,7 +499,7 @@ private fun stepState(stepIndex: Int, activeStepIndex: Int): StepState = when {
 }
 
 @Composable
-private fun StepCircle(index: Int, state: StepState) {
+private fun StepCircle(index: Int, state: StepState, damp: Float = 1f) {
     val circleBg = when (state) {
         StepState.Done -> SumoColors.Gold
         StepState.Active -> SumoColors.Gold.copy(alpha = 0.22f)
@@ -490,18 +514,19 @@ private fun StepCircle(index: Int, state: StepState) {
             .size(22.dp)
             .clip(CircleShape)
             .background(circleBg)
-            .border(1.dp, circleBorder, CircleShape),
+            .border(SumoBorders.Standard, circleBorder, CircleShape),
         contentAlignment = Alignment.Center
     ) {
         if (state == StepState.Done) {
             CheckIconGlyph(color = SumoColors.Indigo, size = 12.dp)
         } else {
+            val numSp = (11f * damp).sp
             Text(
                 text = index.toString(),
-                style = SumoTightTextStyle,
+                style = SumoTabularTextStyle,
                 color = if (state == StepState.Active) SumoColors.Gold else Color.White.copy(alpha = 0.55f),
-                fontSize = 11.sp,
-                lineHeight = 11.sp,
+                fontSize = numSp,
+                lineHeight = numSp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 softWrap = false

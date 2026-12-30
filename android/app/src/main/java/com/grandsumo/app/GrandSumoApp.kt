@@ -89,7 +89,7 @@ class GrandSumoApp : Application() {
         private set
 
     companion object {
-        const val TAB_COUNT = 5
+        const val TAB_COUNT = 4
         const val MAX_TAB_STACK_DEPTH = 20
         const val DAILY_SYNC_HOUR = 23
         const val DAILY_SYNC_MINUTE = 55
@@ -115,13 +115,13 @@ class GrandSumoApp : Application() {
 
     fun allocateNavEntry(route: AppRoute): NavEntry = NavEntry(id = nextNavEntryId++, route = route)
 
-    /** Active bottom/rail tab (0=Home, 1=Banzuke, 2=Torikumi, 3=Search, 4=Records), retained across config changes. */
+    /** Active bottom/rail tab (0=Home, 1=Banzuke, 2=Torikumi, 3=Search), retained across config changes. */
     var activeNavTab by mutableIntStateOf(0)
 
     /** Direction hint for the latest route change so bounded-depth pushes always animate as push. */
     var lastNavTransition by mutableStateOf(NavTransitionDir.TAB_SWITCH)
 
-    /** Independent per-tab back stacks (tabs 1..4 are lazily seeded on first visit). */
+    /** Independent per-tab back stacks (tabs 1..3 are lazily seeded on first visit). */
     val tabBackStacks: List<SnapshotStateList<NavEntry>> = List(TAB_COUNT) { idx ->
         if (idx == 0) mutableStateListOf(allocateNavEntry(AppRoute.Home))
         else mutableStateListOf()
