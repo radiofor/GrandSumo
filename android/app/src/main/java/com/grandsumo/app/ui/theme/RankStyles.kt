@@ -576,7 +576,11 @@ private fun DrawScope.drawDiamondCrestCached(
 }
 
 private val SpineBadgeShape = RoundedCornerShape(8.dp)
-private val SpineSubLabelShape = RoundedCornerShape(3.dp)
+private val SpineSubLabelShape = RoundedCornerShape(2.5.dp)
+private val SpineSealBgDefault = Color(0xFFA8322B)
+private val SpineSealTextDefault = Color(0xFFFCEFD9)
+private val SpineSealBgOnRed = Color(0xFFE5C484)
+private val SpineSealTextOnRed = Color(0xFF5A1118)
 
 /** Distinct vertical center spine badge in Banzuke cards with tier-specific Japanese ornamental styling. */
 @Composable
@@ -616,16 +620,15 @@ fun RankSpineBadge(
         hasWide3CjkLine -> if (isCompactSpine) 8.4f else 9.2f
         maxLineLen >= 3 -> if (isCompactSpine) 9.0f else 9.5f
         hasWideCjkLine -> if (isCompactSpine) 9.6f else 10.5f
-        subLabel != null && style.tier == SumoRankTier.YOKOZUNA -> 12f
-        subLabel != null -> 11.5f
         style.tier == SumoRankTier.YOKOZUNA -> 13f
+        style.tier == SumoRankTier.OZEKI -> 12.5f
         else -> 12f
     }
     val badgeFontSize = (baseFontSp * scaleFactor).sp
     val badgeLineHeight = when {
         hasWide3CjkLine || maxLineLen >= 3 -> ((baseFontSp + 2.2f) * scaleFactor).sp
         hasWideCjkLine -> ((baseFontSp + 2.5f) * scaleFactor).sp
-        subLabel != null -> (12.5f * scaleFactor).sp
+        subLabel != null -> ((baseFontSp + 0.5f) * scaleFactor).sp
         else -> (14.5f * scaleFactor).sp
     }
     Box(
@@ -723,9 +726,11 @@ fun RankSpineBadge(
                 modifier = Modifier.padding(horizontal = 1.dp)
             )
         } else {
+            val sealBg = if (style.tier == SumoRankTier.SEKIWAKE) SpineSealBgOnRed else SpineSealBgDefault
+            val sealFg = if (style.tier == SumoRankTier.SEKIWAKE) SpineSealTextOnRed else SpineSealTextDefault
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(1.5.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
                 modifier = Modifier.padding(horizontal = 1.dp)
             ) {
                 Text(
@@ -742,17 +747,17 @@ fun RankSpineBadge(
                 Box(
                     modifier = Modifier
                         .clip(SpineSubLabelShape)
-                        .background(style.spineAccentColor.copy(alpha = 0.20f))
-                        .padding(horizontal = 2.5.dp, vertical = 1.dp),
+                        .background(sealBg)
+                        .padding(horizontal = 2.8.dp, vertical = 1.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = subLabel,
                         style = SumoTightTextStyle,
-                        fontSize = (7.5f * scaleFactor).sp,
-                        lineHeight = (8.5f * scaleFactor).sp,
-                        fontWeight = FontWeight.Bold,
-                        color = style.spineTextColor.copy(alpha = 0.92f),
+                        fontSize = (6.8f * scaleFactor).sp,
+                        lineHeight = (7.6f * scaleFactor).sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = sealFg,
                         textAlign = TextAlign.Center,
                         maxLines = 1,
                         softWrap = false

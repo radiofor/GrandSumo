@@ -1316,6 +1316,21 @@ private fun pairBanzukeRows(
     val cutoffs = if (divCode == 1 && allDivRows.any { it.rankName.startsWith("張出") }) {
         SumoDatabase.computeHaridashiCutoffsFromRows(allDivRows)
     } else null
+    // Primary (first-row) rankValue for Yokozuna (tier 1) & Ozeki (tier 2) from the full unfiltered division,
+    // so additional Yokozuna/Ozeki rows (e.g. 3rd/4th Yokozuna or 3rd+ Ozeki) are marked 張出 even when filtered.
+    var minYokoRv: Int? = null
+    var minOzekiRv: Int? = null
+    if (divCode == 1) {
+        for (r in allDivRows) {
+            if (r.rankName.startsWith("張出")) continue
+            val tier = SumoDatabase.resolveEffectiveRankTier(1, r.rankValue, r.rankName, cutoffs)
+            if (tier == 1) {
+                minYokoRv = if (minYokoRv == null) r.rankValue else minOf(minYokoRv, r.rankValue)
+            } else if (tier == 2) {
+                minOzekiRv = if (minOzekiRv == null) r.rankValue else minOf(minOzekiRv, r.rankValue)
+            }
+        }
+    }
 
     data class GroupKey(
         val sortKey: Int,
@@ -1372,7 +1387,12 @@ private fun pairBanzukeRows(
         val easts = list.filter { it.side == "east" }
         val wests = list.filter { it.side == "west" }
         val others = list.filter { it.side != "east" && it.side != "west" }
-        val baseLabel = if (gk.isHaridashi) {
+        val isExtraYoko = divCode == 1 && !gk.isHaridashi && gk.effectiveTier == 1 &&
+            minYokoRv != null && gk.rankValue > minYokoRv &&
+            list.none { it.rankName == "横綱大関" }
+        val isExtraOzeki = divCode == 1 && !gk.isHaridashi && gk.effectiveTier == 2 &&
+            minOzekiRv != null && gk.rankValue > minOzekiRv
+        val baseLabel = if (gk.isHaridashi || isExtraYoko || isExtraOzeki) {
             when {
                 divCode == 1 && gk.effectiveTier == 1 -> "張出横綱"
                 divCode == 1 && gk.effectiveTier == 2 -> "張出大関"
@@ -1392,7 +1412,15 @@ private fun pairBanzukeRows(
         }
         val pairCount = maxOf(easts.size, wests.size)
         for (i in 0 until pairCount) {
-            out.add(BanzukePair(seq++, baseLabel, easts.getOrNull(i), wests.getOrNull(i)))
+            val rowLabel = if (!gk.isHaridashi && divCode == 1 && i > 0 &&
+                (gk.effectiveTier == 1 || gk.effectiveTier == 2) &&
+                list.none { it.rankName == "横綱大関" }
+            ) {
+                if (gk.effectiveTier == 1) "張出横綱" else "張出大関"
+            } else {
+                baseLabel
+            }
+            out.add(BanzukePair(seq++, rowLabel, easts.getOrNull(i), wests.getOrNull(i)))
         }
         for (o in others) {
             out.add(BanzukePair(seq++, baseLabel, o, null))
