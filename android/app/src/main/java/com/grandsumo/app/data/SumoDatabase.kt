@@ -1976,6 +1976,13 @@ class SumoDatabase(private val context: Context) {
                 }
             }
             val homeCutoffs = computeHaridashiCutoffsFromValues(rawSanyaku.map { it.rv })
+            val homeYokoOzekiIds = resolveYokozunaOzekiIds(
+                bashoId = bashoId,
+                candidates = rawSanyaku.map { w ->
+                    YokoOzekiCandidate(w.rid, w.side, w.rv, w.rn, w.rs)
+                },
+                cutoffs = homeCutoffs
+            )
             rawSanyaku
                 .mapNotNull { w ->
                     val tier = resolveEffectiveRankTier(1, w.rv, w.rn, homeCutoffs)
@@ -1985,7 +1992,11 @@ class SumoDatabase(private val context: Context) {
                         "west" -> "西"
                         else -> ""
                     }
-                    val dispRank = if (w.rn == "張出") formatHaridashiRankName(1, tier) else w.rs
+                    val dispRank = when {
+                        w.rid in homeYokoOzekiIds -> "横綱大関"
+                        w.rn == "張出" -> formatHaridashiRankName(1, tier)
+                        else -> w.rs
+                    }
                     val sortSlot = tier * 1000 + sanyakuRelativeSlot(tier, w.rv, if (w.side == "west") 1 else 0, homeCutoffs)
                     sortSlot to HomeSanyakuItem(
                         rikishiId = w.rid,
@@ -3339,13 +3350,26 @@ class SumoDatabase(private val context: Context) {
                 val hCutoffs = if (divisionCode == 1 && rawWrestlers.any { it.rankName == "張出" }) {
                     computeHaridashiCutoffsFromValues(rawWrestlers.map { it.rankVal })
                 } else null
+                val raceYokoOzekiIds = if (divisionCode == 1) {
+                    resolveYokozunaOzekiIds(
+                        bashoId = bashoId,
+                        candidates = rawWrestlers.map { w ->
+                            YokoOzekiCandidate(w.rid, w.side, w.rankVal, w.rankName, w.rankShort)
+                        },
+                        cutoffs = hCutoffs
+                    )
+                } else emptySet()
 
                 val wrestlers = LinkedHashMap<Int, WInfo>(rawWrestlers.size)
                 val yokozunaIds = HashSet<Int>()
                 val maegashiraIds = HashSet<Int>()
                 for (w in rawWrestlers) {
                     val effTier = resolveEffectiveRankTier(divisionCode, w.rankVal, w.rankName, hCutoffs)
-                    val dispShort = if (w.rankName == "張出") formatHaridashiRankName(divisionCode, effTier) else w.rankShort
+                    val dispShort = when {
+                        divisionCode == 1 && w.rid in raceYokoOzekiIds -> "横綱大関"
+                        w.rankName == "張出" -> formatHaridashiRankName(divisionCode, effTier)
+                        else -> w.rankShort
+                    }
                     val sortKey = effectiveTorikumiRankSortKey(divisionCode, w.rankVal, w.rankName, hCutoffs) * 2 +
                         if (w.side == "west") 1 else 0
                     wrestlers[w.rid] = w.copy(rankShort = dispShort, effSortKey = sortKey)
@@ -3708,6 +3732,46 @@ class SumoDatabase(private val context: Context) {
                 val cutoffsByBasho = if (sanyakuOrHaridashiBashos.isNotEmpty()) {
                     loadHaridashiCutoffsForBashos(d, sanyakuOrHaridashiBashos)
                 } else emptyMap()
+                val yokoCheckBashos = out.mapNotNull { r ->
+                    if (r.divisionCode == 1 && !r.rankName.startsWith("張出") &&
+                        (r.rankValue < 200 || r.rankName.contains("横")) &&
+                        (r.bashoId >= "195905" || r.bashoId == "194305" || r.bashoId == "194405")
+                    ) r.bashoId else null
+                }.distinct()
+                val yokoOzekiBashos = HashSet<String>()
+                if (yokoCheckBashos.isNotEmpty()) {
+                    val byBid = HashMap<String, ArrayList<YokoOzekiCandidate>>(yokoCheckBashos.size)
+                    val placeholders = yokoCheckBashos.joinToString(",") { "?" }
+                    d.rawQuery(
+                        """
+                        SELECT basho_id, rikishi_id, side, COALESCE(rank_value, 9999),
+                               COALESCE(rank_name, ''), rank_short_jp, full_rank_name
+                        FROM banzuke
+                        WHERE division_code = 1 AND basho_id IN ($placeholders)
+                          AND (rank_value < 300 OR rank_name LIKE '張出%' OR rank_name LIKE '%横綱%' OR rank_name LIKE '%大関%')
+                        """.trimIndent(),
+                        yokoCheckBashos.toTypedArray()
+                    ).use { c ->
+                        while (c.moveToNext()) {
+                            val bid = c.getString(0) ?: continue
+                            byBid.getOrPut(bid) { ArrayList(6) }.add(
+                                YokoOzekiCandidate(
+                                    rikishiId = c.getInt(1),
+                                    side = c.getString(2) ?: "",
+                                    rankValue = c.getInt(3),
+                                    rankName = c.getString(4) ?: "",
+                                    rankShortJp = if (c.isNull(5)) null else c.getString(5),
+                                    fullRankName = if (c.isNull(6)) null else c.getString(6)
+                                )
+                            )
+                        }
+                    }
+                    for ((bid, cands) in byBid) {
+                        if (rikishiId in resolveYokozunaOzekiIds(bid, cands, cutoffsByBasho[bid])) {
+                            yokoOzekiBashos.add(bid)
+                        }
+                    }
+                }
                 var minPrevNormRv: Int? = null
                 var minPrevTier: Int? = null
                 var lastPrevTier: Int? = null
@@ -3765,26 +3829,41 @@ class SumoDatabase(private val context: Context) {
                             }
                             else -> row.rankMovement
                         }
-                        val enrichedRankName = if (row.rankName == "張出") formatHaridashiRankName(row.divisionCode, curTier) else row.rankName
-                        val enrichedFullRank = if (row.rankName == "張出") {
-                            val sidePrefix = when (row.side) {
-                                "east" -> "東"
-                                "west" -> "西"
-                                else -> ""
-                            }
-                            "$sidePrefix$enrichedRankName"
-                        } else row.fullRankName
+                        val sidePrefix = when (row.side) {
+                            "east" -> "東"
+                            "west" -> "西"
+                            else -> ""
+                        }
+                        val isYokoOzeki = row.divisionCode == 1 && (
+                            row.bashoId in yokoOzekiBashos ||
+                                row.rankName == "横綱大関" ||
+                                row.rankShortJp == "横綱大関" ||
+                                row.fullRankName.contains("横綱大関")
+                            )
+                        val enrichedRankName = when {
+                            isYokoOzeki -> "横綱大関"
+                            row.rankName == "張出" -> formatHaridashiRankName(row.divisionCode, curTier)
+                            else -> row.rankName
+                        }
+                        val enrichedFullRank = when {
+                            isYokoOzeki -> "${sidePrefix}横綱大関"
+                            row.rankName == "張出" -> "$sidePrefix$enrichedRankName"
+                            else -> row.fullRankName
+                        }
+                        val enrichedShortJp = if (isYokoOzeki) "横綱大関" else row.rankShortJp
                         if (
                             finalNewHighest != row.isNewHighestRank ||
                             finalDebut != row.isDivisionDebut ||
                             finalRePromo != row.isRePromotion ||
                             finalMovement != row.rankMovement ||
                             enrichedRankName != row.rankName ||
-                            enrichedFullRank != row.fullRankName
+                            enrichedFullRank != row.fullRankName ||
+                            enrichedShortJp != row.rankShortJp
                         ) {
                             out[i] = row.copy(
                                 rankName = enrichedRankName,
                                 fullRankName = enrichedFullRank,
+                                rankShortJp = enrichedShortJp,
                                 rankMovement = finalMovement,
                                 isNewHighestRank = finalNewHighest,
                                 isDivisionDebut = finalDebut,
@@ -6052,6 +6131,86 @@ class SumoDatabase(private val context: Context) {
                         kmMin = if (c.isNull(7)) null else c.getInt(7),
                         kmMax = if (c.isNull(8)) null else c.getInt(8)
                     )
+                }
+            }
+            return out
+        }
+
+        internal data class YokoOzekiCandidate(
+            val rikishiId: Int,
+            val side: String,
+            val rankValue: Int,
+            val rankName: String,
+            val rankShortJp: String? = null,
+            val fullRankName: String? = null
+        )
+
+        /**
+         * Identifies Yokozuna-Ozeki (横綱大関) rikishi IDs in a Makuuchi basho:
+         * 1) Explicit DB markings (横綱大関 in rankName / rankShortJp / fullRankName), plus
+         * 2) Official JSA rule (195905+, plus historical 194305/194405): when a side (east/west)
+         *    has zero Ozeki, the lowest-ranked non-Haridashi Yokozuna on that side holds 横綱大関.
+         */
+        internal fun resolveYokozunaOzekiIdsFromRows(
+            rows: List<BanzukeRow>,
+            cutoffs: HaridashiCutoffs?
+        ): Set<Int> {
+            if (rows.isEmpty()) return emptySet()
+            return resolveYokozunaOzekiIds(
+                bashoId = rows.first().bashoId,
+                candidates = rows.map { r ->
+                    YokoOzekiCandidate(
+                        rikishiId = r.rikishiId,
+                        side = r.side,
+                        rankValue = r.rankValue,
+                        rankName = r.rankName,
+                        rankShortJp = r.rankShortJp,
+                        fullRankName = r.fullRankName
+                    )
+                },
+                cutoffs = cutoffs
+            )
+        }
+
+        internal fun resolveYokozunaOzekiIds(
+            bashoId: String,
+            candidates: List<YokoOzekiCandidate>,
+            cutoffs: HaridashiCutoffs?
+        ): Set<Int> {
+            if (candidates.isEmpty()) return emptySet()
+            val out = HashSet<Int>(2)
+            for (c in candidates) {
+                if (c.rankName.contains("横綱大関") ||
+                    c.rankShortJp?.contains("横綱大関") == true ||
+                    c.fullRankName?.contains("横綱大関") == true
+                ) {
+                    out.add(c.rikishiId)
+                }
+            }
+            if (bashoId >= "195905" || bashoId == "194305" || bashoId == "194405") {
+                for (side in arrayOf("east", "west")) {
+                    var hasOzeki = false
+                    var maxYokoRv: Int? = null
+                    for (c in candidates) {
+                        if (c.side != side) continue
+                        val tier = resolveEffectiveRankTier(1, c.rankValue, c.rankName, cutoffs)
+                        if (tier == 2) {
+                            hasOzeki = true
+                            break
+                        } else if (tier == 1 && !c.rankName.startsWith("張出")) {
+                            maxYokoRv = if (maxYokoRv == null) c.rankValue else maxOf(maxYokoRv, c.rankValue)
+                        }
+                    }
+                    if (!hasOzeki && maxYokoRv != null) {
+                        for (c in candidates) {
+                            if (c.side == side && !c.rankName.startsWith("張出") &&
+                                c.rankValue == maxYokoRv &&
+                                resolveEffectiveRankTier(1, c.rankValue, c.rankName, cutoffs) == 1
+                            ) {
+                                out.add(c.rikishiId)
+                            }
+                        }
+                    }
                 }
             }
             return out

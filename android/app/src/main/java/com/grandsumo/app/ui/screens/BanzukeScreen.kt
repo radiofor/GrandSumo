@@ -99,6 +99,7 @@ import com.grandsumo.app.ui.theme.LocalSumoWindowLayout
 import com.grandsumo.app.ui.theme.RankOrnamentOverlay
 import com.grandsumo.app.ui.theme.RankSpineBadge
 import com.grandsumo.app.ui.theme.RankTierStyle
+import com.grandsumo.app.ui.theme.YokozunaOzekiVerticalSeal
 import com.grandsumo.app.ui.theme.ResultMarkGlyph
 import com.grandsumo.app.ui.capture.captureViewport
 import com.grandsumo.app.ui.capture.rememberLazyCaptureTarget
@@ -1320,7 +1321,7 @@ private fun pairBanzukeRows(
     // so additional Yokozuna/Ozeki rows (e.g. 3rd/4th Yokozuna or 3rd+ Ozeki) are marked 張出 even when filtered.
     var minYokoRv: Int? = null
     var minOzekiRv: Int? = null
-    if (divCode == 1) {
+    val yokoOzekiIds = if (divCode == 1 && allDivRows.isNotEmpty()) {
         for (r in allDivRows) {
             if (r.rankName.startsWith("張出")) continue
             val tier = SumoDatabase.resolveEffectiveRankTier(1, r.rankValue, r.rankName, cutoffs)
@@ -1330,7 +1331,8 @@ private fun pairBanzukeRows(
                 minOzekiRv = if (minOzekiRv == null) r.rankValue else minOf(minOzekiRv, r.rankValue)
             }
         }
-    }
+        SumoDatabase.resolveYokozunaOzekiIdsFromRows(allDivRows, cutoffs)
+    } else emptySet()
 
     data class GroupKey(
         val sortKey: Int,
@@ -1389,7 +1391,7 @@ private fun pairBanzukeRows(
         val others = list.filter { it.side != "east" && it.side != "west" }
         val isExtraYoko = divCode == 1 && !gk.isHaridashi && gk.effectiveTier == 1 &&
             minYokoRv != null && gk.rankValue > minYokoRv &&
-            list.none { it.rankName == "横綱大関" }
+            list.none { it.rankName == "横綱大関" || it.rikishiId in yokoOzekiIds }
         val isExtraOzeki = divCode == 1 && !gk.isHaridashi && gk.effectiveTier == 2 &&
             minOzekiRv != null && gk.rankValue > minOzekiRv
         val baseLabel = if (gk.isHaridashi || isExtraYoko || isExtraOzeki) {
@@ -1408,22 +1410,44 @@ private fun pairBanzukeRows(
             }
         } else {
             val sample = easts.firstOrNull() ?: wests.firstOrNull() ?: others.firstOrNull()
-            sample?.rankShortJp?.ifBlank { null } ?: sample?.rankName?.ifBlank { null } ?: "${seq + 1}"
+            val rawLbl = sample?.rankShortJp?.ifBlank { null } ?: sample?.rankName?.ifBlank { null } ?: "${seq + 1}"
+            // Yokozuna-Ozeki is shown as a dedicated vertical seal beside the spine on the holding side(s),
+            // keeping the center spine clean and uniform as "横綱".
+            if (rawLbl == "横綱大関") "横綱" else rawLbl
         }
         val pairCount = maxOf(easts.size, wests.size)
         for (i in 0 until pairCount) {
+            val eRow = easts.getOrNull(i)
+            val wRow = wests.getOrNull(i)
             val rowLabel = if (!gk.isHaridashi && divCode == 1 && i > 0 &&
                 (gk.effectiveTier == 1 || gk.effectiveTier == 2) &&
-                list.none { it.rankName == "横綱大関" }
+                list.none { it.rankName == "横綱大関" || it.rikishiId in yokoOzekiIds }
             ) {
                 if (gk.effectiveTier == 1) "張出横綱" else "張出大関"
             } else {
                 baseLabel
             }
-            out.add(BanzukePair(seq++, rowLabel, easts.getOrNull(i), wests.getOrNull(i)))
+            out.add(
+                BanzukePair(
+                    rankOrder = seq++,
+                    rankLabel = rowLabel,
+                    east = eRow,
+                    west = wRow,
+                    eastIsYokozunaOzeki = eRow != null && eRow.rikishiId in yokoOzekiIds,
+                    westIsYokozunaOzeki = wRow != null && wRow.rikishiId in yokoOzekiIds
+                )
+            )
         }
         for (o in others) {
-            out.add(BanzukePair(seq++, baseLabel, o, null))
+            out.add(
+                BanzukePair(
+                    rankOrder = seq++,
+                    rankLabel = baseLabel,
+                    east = o,
+                    west = null,
+                    eastIsYokozunaOzeki = o.rikishiId in yokoOzekiIds
+                )
+            )
         }
     }
     return out
@@ -1548,6 +1572,7 @@ private fun ModernBanzukeCard(
                     reservePortraitSlot = reservePortraitSlot,
                     hasAnyRecord = hasAnyRecord,
                     mainRowMinHeight = spineHeight,
+                    isYokozunaOzeki = pair.eastIsYokozunaOzeki,
                     onOpenRikishi = onOpenRikishi,
                     onOpenRikishiBasho = onOpenRikishiBasho
                 )
@@ -1571,6 +1596,7 @@ private fun ModernBanzukeCard(
                     reservePortraitSlot = reservePortraitSlot,
                     hasAnyRecord = hasAnyRecord,
                     mainRowMinHeight = spineHeight,
+                    isYokozunaOzeki = pair.westIsYokozunaOzeki,
                     onOpenRikishi = onOpenRikishi,
                     onOpenRikishiBasho = onOpenRikishiBasho
                 )
@@ -1627,6 +1653,7 @@ private fun ModernBanzukeSideSlot(
     reservePortraitSlot: Boolean,
     hasAnyRecord: Boolean,
     mainRowMinHeight: Dp,
+    isYokozunaOzeki: Boolean = false,
     onOpenRikishi: (Int) -> Unit,
     onOpenRikishiBasho: (Int) -> Unit
 ) {
@@ -1679,6 +1706,11 @@ private fun ModernBanzukeSideSlot(
                     placeholderText = r.shikona.substringBefore(" "),
                     maxDecodePx = 180
                 )
+            }
+
+            // West: vertical Yokozuna-Ozeki seal hugs the RIGHT side of the center spine
+            if (!isEast && isYokozunaOzeki) {
+                YokozunaOzekiVerticalSeal()
             }
 
             // Fixed-height text slots so East and West names, records, heyas, and birthplaces align on exact baselines
@@ -1812,6 +1844,11 @@ private fun ModernBanzukeSideSlot(
                         )
                     }
                 }
+            }
+
+            // East: vertical Yokozuna-Ozeki seal hugs the LEFT side of the center spine
+            if (isEast && isYokozunaOzeki) {
+                YokozunaOzekiVerticalSeal()
             }
 
             // West: exact 4:5 portrait on outer RIGHT edge with TopCenter framing

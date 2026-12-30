@@ -577,10 +577,41 @@ private fun DrawScope.drawDiamondCrestCached(
 
 private val SpineBadgeShape = RoundedCornerShape(8.dp)
 private val SpineSubLabelShape = RoundedCornerShape(2.5.dp)
+private val VerticalSealShape = RoundedCornerShape(3.dp)
 private val SpineSealBgDefault = Color(0xFFA8322B)
 private val SpineSealTextDefault = Color(0xFFFCEFD9)
+private val SpineSealBorderGold = Color(0xFFE0B857).copy(alpha = 0.55f)
 private val SpineSealBgOnRed = Color(0xFFE5C484)
 private val SpineSealTextOnRed = Color(0xFF5A1118)
+
+/** Petite vertical vermilion seal ("横綱大関") placed beside the center Yokozuna spine on the holding side. */
+@Composable
+fun YokozunaOzekiVerticalSeal(
+    modifier: Modifier = Modifier
+) {
+    val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
+    val scaleFactor = denseFontDamp(fontScale, targetMaxScale = 1.10f, minFloor = 0.52f)
+    Box(
+        modifier = modifier
+            .clip(VerticalSealShape)
+            .background(SpineSealBgDefault)
+            .border(width = 0.6.dp, color = SpineSealBorderGold, shape = VerticalSealShape)
+            .padding(horizontal = 2.6.dp, vertical = 2.8.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = "横\n綱\n大\n関",
+            style = SumoTightTextStyle,
+            fontSize = (6.8f * scaleFactor).sp,
+            lineHeight = (7.6f * scaleFactor).sp,
+            fontWeight = FontWeight.ExtraBold,
+            color = SpineSealTextDefault,
+            textAlign = TextAlign.Center,
+            maxLines = 4,
+            softWrap = false
+        )
+    }
+}
 
 /** Distinct vertical center spine badge in Banzuke cards with tier-specific Japanese ornamental styling. */
 @Composable

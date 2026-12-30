@@ -88,7 +88,9 @@ data class BanzukePair(
     val rankOrder: Int,
     val rankLabel: String,
     val east: BanzukeRow?,
-    val west: BanzukeRow?
+    val west: BanzukeRow?,
+    val eastIsYokozunaOzeki: Boolean = false,
+    val westIsYokozunaOzeki: Boolean = false
 )
 
 @Immutable
