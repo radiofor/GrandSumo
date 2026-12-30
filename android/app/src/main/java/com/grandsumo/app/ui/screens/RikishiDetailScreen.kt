@@ -74,7 +74,9 @@ import com.grandsumo.app.data.QuestionnaireItem
 import com.grandsumo.app.data.RelatedRikishiItem
 import com.grandsumo.app.data.RikishiProfile
 import com.grandsumo.app.data.SumoDatabase
+import com.grandsumo.app.ui.components.AwardChipColors
 import com.grandsumo.app.ui.components.AwardMarksRow
+import com.grandsumo.app.ui.components.AwardPalette
 import com.grandsumo.app.ui.components.ChevronGlyph
 import com.grandsumo.app.ui.components.FullscreenLocalImageDialog
 import com.grandsumo.app.ui.components.GroupedRowPosition
@@ -638,7 +640,6 @@ fun RikishiDetailScreen(
     ) {
         SumoTopBar(
             title = fullProfileShikona ?: if (profileLoaded) "力士詳細" else "",
-            subtitle = p?.shikonaKana?.let(::cleanShikonaDisplay)?.ifBlank { null },
             onBack = onBack,
             flatIndigo = true
         )
@@ -1252,11 +1253,9 @@ private fun ProfileGalleryImageCard(
     }
 }
 
-private enum class ProfileChipTone { GOLD, INDIGO, NEUTRAL, PLAYOFF_TIE, RUNNER_UP, SHUKUN, KANTO, GINO }
-
 private data class ProfileActionChip(
     val label: String,
-    val tone: ProfileChipTone,
+    val colors: AwardChipColors,
     val onClick: (() -> Unit)? = null
 )
 
@@ -1371,7 +1370,7 @@ private fun ProfileBasicTab(
                 add(
                     ProfileActionChip(
                         label = "${divName}優勝 ${c}回",
-                        tone = if (div == 1) ProfileChipTone.GOLD else ProfileChipTone.INDIGO,
+                        colors = AwardPalette.divisionYusho(div),
                         onClick = if (rows.isNotEmpty()) {
                             {
                                 awardDialog = AwardDetailDialogState(
@@ -1397,7 +1396,7 @@ private fun ProfileBasicTab(
                 add(
                     ProfileActionChip(
                         label = chipLabel,
-                        tone = if (doCnt > 0) ProfileChipTone.PLAYOFF_TIE else ProfileChipTone.RUNNER_UP,
+                        colors = AwardPalette.divisionJunYusho(1),
                         onClick = if (rows.isNotEmpty()) {
                             {
                                 awardDialog = AwardDetailDialogState(
@@ -1419,7 +1418,7 @@ private fun ProfileBasicTab(
                     add(
                         ProfileActionChip(
                             label = chipLabel,
-                            tone = ProfileChipTone.PLAYOFF_TIE,
+                            colors = AwardPalette.divisionJunYusho(div),
                             onClick = {
                                 awardDialog = AwardDetailDialogState(
                                     title = chipLabel,
@@ -1441,7 +1440,7 @@ private fun ProfileBasicTab(
                 add(
                     ProfileActionChip(
                         label = "殊勲賞 ${shukunCnt}回",
-                        tone = ProfileChipTone.SHUKUN,
+                        colors = AwardPalette.SHUKUN,
                         onClick = if (awardBuckets.shukun.isNotEmpty()) {
                             {
                                 awardDialog = AwardDetailDialogState(
@@ -1459,7 +1458,7 @@ private fun ProfileBasicTab(
                 add(
                     ProfileActionChip(
                         label = "敢闘賞 ${kantoCnt}回",
-                        tone = ProfileChipTone.KANTO,
+                        colors = AwardPalette.KANTO,
                         onClick = if (awardBuckets.kanto.isNotEmpty()) {
                             {
                                 awardDialog = AwardDetailDialogState(
@@ -1477,7 +1476,7 @@ private fun ProfileBasicTab(
                 add(
                     ProfileActionChip(
                         label = "技能賞 ${ginoCnt}回",
-                        tone = ProfileChipTone.GINO,
+                        colors = AwardPalette.GINO,
                         onClick = if (awardBuckets.gino.isNotEmpty()) {
                             {
                                 awardDialog = AwardDetailDialogState(
@@ -1496,7 +1495,7 @@ private fun ProfileBasicTab(
                 add(
                     ProfileActionChip(
                         label = "金星 ${kbCnt}個",
-                        tone = ProfileChipTone.GOLD,
+                        colors = AwardPalette.KINBOSHI,
                         onClick = if (awardBuckets.kinboshi.isNotEmpty()) {
                             {
                                 awardDialog = AwardDetailDialogState(
@@ -1565,6 +1564,14 @@ private fun ProfileBasicTab(
             }
         }
         out
+    }
+    val bdHasAnyAward = remember(breakdowns) {
+        breakdowns.any { it.yusho > 0 || it.junYusho > 0 || it.shukun > 0 || it.kanto > 0 || it.gino > 0 || it.kinboshi > 0 }
+    }
+    val bdMaxRecUnits = remember(breakdowns) {
+        breakdowns.maxOfOrNull { entry ->
+            entry.recordText?.sumOf { if (it.isDigit()) 62 else 108 } ?: 0
+        } ?: 0
     }
     val deathDate = remember(p.sumodbExtraFieldsJson) {
         p.sumodbExtraFieldsJson?.let { raw ->
@@ -1698,7 +1705,7 @@ private fun ProfileBasicTab(
                         val hasKim = db.peekKimariteIdxSync(tok) != null
                         ProfileActionChip(
                             label = tok,
-                            tone = if (hasKim) ProfileChipTone.INDIGO else ProfileChipTone.NEUTRAL,
+                            colors = if (hasKim) AwardPalette.TOKUI_LINK else AwardPalette.TOKUI_NEUTRAL,
                             onClick = if (hasKim) ({ nav.openKimariteByName(tok) }) else null
                         )
                     }
@@ -2037,11 +2044,12 @@ private fun ProfileBasicTab(
             }
 
             if (breakdowns.isNotEmpty()) {
-                val bdColScale = basicFontScale.coerceIn(1f, 1.18f)
-                val bdDamp = denseFontDamp(basicFontScale, targetMaxScale = 1.18f, minFloor = 0.60f)
-                val bdRankColW = (48f * bdColScale).dp
-                val bdAppColW = (54f * bdColScale).dp
-                val bdBashoColW = (50f * bdColScale).dp
+                val bdColScale = basicFontScale.coerceIn(1f, 1.16f)
+                val bdDamp = denseFontDamp(basicFontScale, targetMaxScale = 1.16f, minFloor = 0.58f)
+                val bdRankColW = (42f * bdColScale).dp
+                val bdMetaColW = (50f * bdColScale).dp
+                val bdRecBaseW = ((bdMaxRecUnits / 100f) * 11.5f + 8f).coerceIn(64f, 118f)
+                val bdRecColW = (bdRecBaseW * bdColScale).dp
                 item { SectionBanner("階級別戦歴", horizontalPadding = basicHPad) }
                 item(key = "bd_header") {
                     GroupedRowSurface(
@@ -2055,9 +2063,9 @@ private fun ProfileBasicTab(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
                             Text(
                                 text = "階級",
@@ -2075,40 +2083,50 @@ private fun ProfileBasicTab(
                                 lineHeight = (13f * bdDamp).sp,
                                 fontWeight = FontWeight.Bold,
                                 color = SumoColors.MutedText,
-                                modifier = Modifier.weight(1f)
+                                modifier = if (bdHasAnyAward) Modifier.width(bdRecColW) else Modifier.weight(1f)
                             )
+                            if (bdHasAnyAward) {
+                                Text(
+                                    text = "各賞",
+                                    style = SumoTightTextStyle,
+                                    fontSize = (10.5f * bdDamp).sp,
+                                    lineHeight = (13f * bdDamp).sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = SumoColors.MutedText,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
                             Text(
-                                text = "出場",
+                                text = "場所/出",
                                 style = SumoTightTextStyle,
                                 fontSize = (10.5f * bdDamp).sp,
                                 lineHeight = (13f * bdDamp).sp,
                                 fontWeight = FontWeight.Bold,
                                 color = SumoColors.MutedText,
                                 textAlign = TextAlign.End,
-                                modifier = Modifier.width(bdAppColW)
-                            )
-                            Text(
-                                text = "場所",
-                                style = SumoTightTextStyle,
-                                fontSize = (10.5f * bdDamp).sp,
-                                lineHeight = (13f * bdDamp).sp,
-                                fontWeight = FontWeight.Bold,
-                                color = SumoColors.MutedText,
-                                textAlign = TextAlign.End,
-                                modifier = Modifier.width(bdBashoColW)
+                                modifier = Modifier.width(bdMetaColW)
                             )
                         }
                     }
                 }
                 itemsIndexed(breakdowns, key = { idx, entry -> "bd_${idx}_${entry.rankLabel}" }) { idx, entry ->
-                    val awards = remember(entry) {
-                        buildList<Triple<String, Color, Color>> {
-                            if (entry.yusho > 0) add(Triple("優勝 ${entry.yusho}", SumoColors.GoldSoft, SumoColors.AwardGold))
-                            if (entry.junYusho > 0) add(Triple("準優勝 ${entry.junYusho}", SumoColors.CrimsonSoft, SumoColors.Crimson))
-                            if (entry.shukun > 0) add(Triple("殊勲 ${entry.shukun}", SumoColors.CrimsonSoft, SumoColors.Crimson))
-                            if (entry.kanto > 0) add(Triple("敢闘 ${entry.kanto}", SumoColors.SurfaceSubtle, SumoColors.IndigoMid))
-                            if (entry.gino > 0) add(Triple("技能 ${entry.gino}", SumoColors.GoldSoft, SumoColors.AwardGold))
-                            if (entry.kinboshi > 0) add(Triple("金星 ${entry.kinboshi}", SumoColors.GoldSoft, SumoColors.AwardGold))
+                    val bdDivCode = when (entry.rankLabel) {
+                        "横綱", "大関", "関脇", "小結", "前頭" -> 1
+                        "十両" -> 2
+                        "幕下" -> 3
+                        "三段目" -> 4
+                        "序二段" -> 5
+                        "序ノ口" -> 6
+                        else -> 0
+                    }
+                    val awards = remember(entry, bdDivCode) {
+                        buildList<Pair<String, AwardChipColors>> {
+                            if (entry.yusho > 0) add("優${entry.yusho}" to AwardPalette.divisionYusho(bdDivCode))
+                            if (entry.junYusho > 0) add("準${entry.junYusho}" to AwardPalette.divisionJunYusho(bdDivCode))
+                            if (entry.shukun > 0) add("殊${entry.shukun}" to AwardPalette.SHUKUN)
+                            if (entry.kanto > 0) add("敢${entry.kanto}" to AwardPalette.KANTO)
+                            if (entry.gino > 0) add("技${entry.gino}" to AwardPalette.GINO)
+                            if (entry.kinboshi > 0) add("金${entry.kinboshi}" to AwardPalette.KINBOSHI)
                         }
                     }
                     val rankColor = when (entry.rankLabel) {
@@ -2117,85 +2135,91 @@ private fun ProfileBasicTab(
                         "前相撲", "番付外", "新序", "協会外" -> SumoColors.MutedText
                         else -> SumoColors.Heading
                     }
+                    val recDisplay = remember(entry.recordText) {
+                        entry.recordText?.let(::formatRecordLineNoSplit)
+                    }
                     GroupedRowSurface(
                         position = if (idx == breakdowns.lastIndex) GroupedRowPosition.Last else GroupedRowPosition.Middle,
                         horizontalOuterPadding = basicHPad,
-                        dividerStartPadding = 12.dp,
-                        dividerEndPadding = 12.dp
+                        dividerStartPadding = 10.dp,
+                        dividerEndPadding = 10.dp
                     ) {
-                        Column(
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.5.dp),
-                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    text = entry.rankLabel,
-                                    style = SumoTightTextStyle,
-                                    fontSize = (12f * bdDamp).sp,
-                                    lineHeight = (15f * bdDamp).sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = rankColor,
-                                    modifier = Modifier.width(bdRankColW)
-                                )
-                                Text(
-                                    text = entry.recordText ?: "—",
-                                    style = SumoTabularTextStyle,
-                                    fontSize = (12f * bdDamp).sp,
-                                    lineHeight = (15f * bdDamp).sp,
-                                    fontWeight = if (entry.recordText != null) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = if (entry.recordText != null) SumoColors.Heading else SumoColors.MutedText.copy(alpha = 0.55f),
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Text(
-                                    text = entry.appearances?.let { "${it}出" } ?: "—",
-                                    style = SumoTabularTextStyle,
-                                    fontSize = (11.5f * bdDamp).sp,
-                                    lineHeight = (14.5f * bdDamp).sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = if (entry.appearances != null) SumoColors.TextSecondary else SumoColors.MutedText.copy(alpha = 0.55f),
-                                    textAlign = TextAlign.End,
-                                    modifier = Modifier.width(bdAppColW)
-                                )
-                                Text(
-                                    text = entry.basho?.let { "${it}場所" } ?: "—",
-                                    style = SumoTabularTextStyle,
-                                    fontSize = (11.5f * bdDamp).sp,
-                                    lineHeight = (14.5f * bdDamp).sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = SumoColors.MutedText,
-                                    textAlign = TextAlign.End,
-                                    modifier = Modifier.width(bdBashoColW)
-                                )
-                            }
-                            if (awards.isNotEmpty()) {
+                            Text(
+                                text = entry.rankLabel,
+                                style = SumoTightTextStyle,
+                                fontSize = (11.5f * bdDamp).sp,
+                                lineHeight = (14.5f * bdDamp).sp,
+                                fontWeight = FontWeight.Bold,
+                                color = rankColor,
+                                modifier = Modifier.width(bdRankColW)
+                            )
+                            Text(
+                                text = recDisplay ?: "—",
+                                style = SumoTabularTextStyle,
+                                fontSize = (11.5f * bdDamp).sp,
+                                lineHeight = (14.5f * bdDamp).sp,
+                                fontWeight = if (recDisplay != null) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (recDisplay != null) SumoColors.Heading else SumoColors.MutedText.copy(alpha = 0.55f),
+                                modifier = if (bdHasAnyAward) Modifier.width(bdRecColW) else Modifier.weight(1f)
+                            )
+                            if (bdHasAnyAward) {
                                 FlowRow(
-                                    modifier = Modifier.padding(start = bdRankColW + 6.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    modifier = Modifier.weight(1f),
+                                    horizontalArrangement = Arrangement.spacedBy(3.5.dp),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                                    itemVerticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    awards.forEach { (txt, bg, fg) ->
+                                    awards.forEach { (txt, pal) ->
                                         Box(
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(4.dp))
-                                                .background(bg)
-                                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                                .background(pal.bg)
+                                                .let { m -> if (pal.border != null) m.border(0.7.dp, pal.border, RoundedCornerShape(4.dp)) else m }
+                                                .padding(horizontal = 4.5.dp, vertical = 1.5.dp)
                                         ) {
                                             Text(
                                                 text = txt,
                                                 style = SumoTabularTextStyle,
                                                 fontSize = (10f * bdDamp).sp,
-                                                lineHeight = (12.5f * bdDamp).sp,
+                                                lineHeight = (12f * bdDamp).sp,
                                                 fontWeight = FontWeight.Bold,
-                                                color = fg
+                                                color = pal.fg
                                             )
                                         }
                                     }
+                                }
+                            }
+                            Column(
+                                modifier = Modifier.width(bdMetaColW),
+                                horizontalAlignment = Alignment.End,
+                                verticalArrangement = Arrangement.spacedBy(1.dp)
+                            ) {
+                                Text(
+                                    text = entry.basho?.let { "${it}場所" } ?: "—",
+                                    style = SumoTabularTextStyle,
+                                    fontSize = (11f * bdDamp).sp,
+                                    lineHeight = (13.5f * bdDamp).sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = SumoColors.TextSecondary,
+                                    textAlign = TextAlign.End
+                                )
+                                if (entry.appearances != null) {
+                                    Text(
+                                        text = "${entry.appearances}出",
+                                        style = SumoTabularTextStyle,
+                                        fontSize = (9.5f * bdDamp).sp,
+                                        lineHeight = (11.5f * bdDamp).sp,
+                                        fontWeight = FontWeight.Normal,
+                                        color = SumoColors.MutedText,
+                                        textAlign = TextAlign.End
+                                    )
                                 }
                             }
                         }
@@ -3981,20 +4005,7 @@ private fun ProfileActionChipItem(
     columns: Int,
     modifier: Modifier = Modifier
 ) {
-    val bg = when (chip.tone) {
-        ProfileChipTone.GOLD, ProfileChipTone.GINO -> SumoColors.GoldSoft
-        ProfileChipTone.PLAYOFF_TIE, ProfileChipTone.SHUKUN -> SumoColors.CrimsonSoft
-        ProfileChipTone.RUNNER_UP, ProfileChipTone.KANTO -> SumoColors.SurfaceSubtle
-        ProfileChipTone.INDIGO -> SumoColors.IndigoSoft
-        ProfileChipTone.NEUTRAL -> SumoColors.ChipBg
-    }
-    val fg = when (chip.tone) {
-        ProfileChipTone.GOLD, ProfileChipTone.GINO -> SumoColors.AwardGold
-        ProfileChipTone.PLAYOFF_TIE, ProfileChipTone.SHUKUN -> SumoColors.Crimson
-        ProfileChipTone.RUNNER_UP, ProfileChipTone.KANTO -> SumoColors.IndigoMid
-        ProfileChipTone.INDIGO -> if (chip.onClick != null) SumoColors.Link else SumoColors.Indigo
-        ProfileChipTone.NEUTRAL -> SumoColors.Heading
-    }
+    val pal = chip.colors
     val hPad = when {
         columns <= 1 -> 10.dp
         columns == 2 -> 8.dp
@@ -4002,10 +4013,12 @@ private fun ProfileActionChipItem(
     }
     val innerGap = if (columns >= 3) 2.dp else 4.dp
     val chevronSize = if (columns >= 3) 7.5.dp else 8.5.dp
+    val chipShape = RoundedCornerShape(6.dp)
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(bg)
+            .clip(chipShape)
+            .background(pal.bg)
+            .let { m -> if (pal.border != null) m.border(0.8.dp, pal.border, chipShape) else m }
             .let { m -> if (chip.onClick != null) m.clickable(onClick = chip.onClick) else m }
             .padding(horizontal = hPad, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -4017,11 +4030,11 @@ private fun ProfileActionChipItem(
             fontSize = chipFontSp,
             lineHeight = (chipFontSp.value + 2.5f).sp,
             fontWeight = FontWeight.Bold,
-            color = fg,
+            color = pal.fg,
             modifier = Modifier.weight(1f)
         )
         if (chip.onClick != null) {
-            ChevronGlyph(isLeft = false, color = fg.copy(alpha = 0.72f), size = chevronSize)
+            ChevronGlyph(isLeft = false, color = pal.fg.copy(alpha = 0.72f), size = chevronSize)
         }
     }
 }

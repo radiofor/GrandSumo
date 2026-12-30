@@ -51,6 +51,7 @@ import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
@@ -2622,12 +2623,72 @@ data class AwardMarkStyle(
     val text: Color
 )
 
+@Immutable
+data class AwardChipColors(
+    val bg: Color,
+    val fg: Color,
+    val border: Color? = null
+)
+
+/**
+ * Unified Japanese Neo-Sumo ("和色") Award Palette shared across Profile chips,
+ * Career Breakdown pills, Yusho/Sansho tables, and single-char banzuke award badges:
+ *  - 優勝 (6 divisions): matches the 6-division RankStyles colors (solid soft fills)
+ *  - 準優勝: Makuuchi = Silver-Slate (金冠/銀亜), lower divisions = white fill + matching division border
+ *  - 三賞・金星: 4 fully distinct hues — 殊勲 (Crimson), 敢闘 (Ruri Blue), 技能 (Shobu Purple), 金星 (Kinpaku Gold)
+ */
+object AwardPalette {
+    val YUSHO_MAKUUCHI = AwardChipColors(bg = Color(0xFFFDF3D7), fg = Color(0xFF7A4B08), border = Color(0xFFDFBA62))
+    val YUSHO_JURYO = AwardChipColors(bg = Color(0xFFE6F4EC), fg = Color(0xFF1B5E42), border = Color(0xFF96C9B0))
+    val YUSHO_MAKUSHITA = AwardChipColors(bg = Color(0xFFFAF0E1), fg = Color(0xFF7A4B16), border = Color(0xFFD9B480))
+    val YUSHO_SANDANME = AwardChipColors(bg = Color(0xFFE6F3F7), fg = Color(0xFF1C5569), border = Color(0xFF93C2D1))
+    val YUSHO_JONIDAN = AwardChipColors(bg = Color(0xFFF0ECF8), fg = Color(0xFF4E3E78), border = Color(0xFFBEB2D9))
+    val YUSHO_JONOKUCHI = AwardChipColors(bg = Color(0xFFEEF6E5), fg = Color(0xFF3F6224), border = Color(0xFFACC98C))
+
+    val JUN_MAKUUCHI = AwardChipColors(bg = Color(0xFFEFF3F8), fg = Color(0xFF364B6B), border = Color(0xFFA8B8CE))
+    val JUN_JURYO = AwardChipColors(bg = Color(0xFFFFFFFF), fg = Color(0xFF1B5E42), border = Color(0xFF8CC2A8))
+    val JUN_MAKUSHITA = AwardChipColors(bg = Color(0xFFFFFFFF), fg = Color(0xFF7A4B16), border = Color(0xFFD4AA72))
+    val JUN_SANDANME = AwardChipColors(bg = Color(0xFFFFFFFF), fg = Color(0xFF1C5569), border = Color(0xFF86BAC9))
+    val JUN_JONIDAN = AwardChipColors(bg = Color(0xFFFFFFFF), fg = Color(0xFF4E3E78), border = Color(0xFFB2A4CF))
+    val JUN_JONOKUCHI = AwardChipColors(bg = Color(0xFFFFFFFF), fg = Color(0xFF3F6224), border = Color(0xFFA2C280))
+
+    val SHUKUN = AwardChipColors(bg = Color(0xFFFCECEC), fg = Color(0xFFB82E2E), border = Color(0xFFF0BDBD))
+    val KANTO = AwardChipColors(bg = Color(0xFFE9F0FC), fg = Color(0xFF1E408A), border = Color(0xFFB6CBF2))
+    val GINO = AwardChipColors(bg = Color(0xFFF1ECFA), fg = Color(0xFF5B3899), border = Color(0xFFCBBBE8))
+    val KINBOSHI = YUSHO_MAKUUCHI
+
+    val TOKUI_LINK = AwardChipColors(bg = SumoColors.IndigoSoft, fg = SumoColors.Link, border = null)
+    val TOKUI_NEUTRAL = AwardChipColors(bg = SumoColors.ChipBg, fg = SumoColors.Heading, border = null)
+
+    fun divisionYusho(divisionCode: Int): AwardChipColors = when (divisionCode) {
+        1 -> YUSHO_MAKUUCHI
+        2 -> YUSHO_JURYO
+        3 -> YUSHO_MAKUSHITA
+        4 -> YUSHO_SANDANME
+        5 -> YUSHO_JONIDAN
+        6 -> YUSHO_JONOKUCHI
+        else -> TOKUI_NEUTRAL
+    }
+
+    fun divisionJunYusho(divisionCode: Int): AwardChipColors = when (divisionCode) {
+        1 -> JUN_MAKUUCHI
+        2 -> JUN_JURYO
+        3 -> JUN_MAKUSHITA
+        4 -> JUN_SANDANME
+        5 -> JUN_JONIDAN
+        6 -> JUN_JONOKUCHI
+        else -> JUN_MAKUUCHI
+    }
+}
+
 /**
  * Distinct Neo-Sumo styling for single-character banzuke award marks:
  *  - 優 (優勝): Kinpaku Gold fill + Deep Indigo bold text
- *  - 同 (優勝同点 / 決定戦敗退): CrimsonSoft fill + Crimson border & text
- *  - 準 (準優勝 / 次点): IndigoSoft fill + Indigo border & text
- *  - 殊 / 敢 / 技 (三賞): GoldSoft fill + Gold border + AwardGold text
+ *  - 同 (優勝同点 / 決定戦敗退): Silver-Slate fill + strong silver border
+ *  - 準 (準優勝 / 次点): Light Silver fill + muted silver border & text
+ *  - 殊 (殊勲賞): Akane Crimson
+ *  - 敢 (敢闘賞): Ruri Blue
+ *  - 技 (技能賞): Shobu Purple
  */
 fun styleForAwardMark(ch: Char): AwardMarkStyle = when (ch) {
     '優' -> AwardMarkStyle(
@@ -2636,14 +2697,29 @@ fun styleForAwardMark(ch: Char): AwardMarkStyle = when (ch) {
         text = SumoColors.Indigo
     )
     '同' -> AwardMarkStyle(
-        bg = SumoColors.CrimsonSoft,
-        border = SumoColors.Crimson.copy(alpha = 0.58f),
-        text = SumoColors.Crimson
+        bg = Color(0xFFEFF3F8),
+        border = Color(0xFF8DA1BC),
+        text = Color(0xFF364B6B)
     )
     '準' -> AwardMarkStyle(
-        bg = SumoColors.IndigoSoft,
-        border = SumoColors.Indigo.copy(alpha = 0.35f),
-        text = SumoColors.Indigo
+        bg = Color(0xFFF6F8FC),
+        border = Color(0xFFB8C4D4),
+        text = Color(0xFF52637A)
+    )
+    '殊' -> AwardMarkStyle(
+        bg = Color(0xFFFCECEC),
+        border = Color(0xFFE5A5A5),
+        text = Color(0xFFB82E2E)
+    )
+    '敢' -> AwardMarkStyle(
+        bg = Color(0xFFE9F0FC),
+        border = Color(0xFF9EBCEB),
+        text = Color(0xFF1E408A)
+    )
+    '技' -> AwardMarkStyle(
+        bg = Color(0xFFF1ECFA),
+        border = Color(0xFFBBA6E0),
+        text = Color(0xFF5B3899)
     )
     else -> AwardMarkStyle(
         bg = SumoColors.GoldSoft,

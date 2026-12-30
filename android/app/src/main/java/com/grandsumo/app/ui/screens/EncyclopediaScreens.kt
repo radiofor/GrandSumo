@@ -65,6 +65,7 @@ import com.grandsumo.app.data.MakuuchiRunnerUp
 import com.grandsumo.app.data.RekidaiItem
 import com.grandsumo.app.data.SumoDatabase
 import com.grandsumo.app.data.TorikumiBout
+import com.grandsumo.app.ui.components.AwardPalette
 import com.grandsumo.app.ui.components.ChevronGlyph
 import com.grandsumo.app.ui.components.FullscreenLocalImageDialog
 import com.grandsumo.app.ui.components.GroupedRowPosition
@@ -1611,16 +1612,9 @@ fun YushoSanshoScreen(
                             HorizontalDivider(color = SumoColors.DividerSubtle, thickness = SumoBorders.Hairline)
                             val cardHasPlayoff = remember(rows) { rows.any { it.hasPlayoff } }
                             rows.forEach { y ->
-                                val divBg = when (y.divisionCode) {
-                                    1 -> SumoColors.GoldSoft
-                                    2 -> SumoColors.IndigoSoft
-                                    else -> SumoColors.ChipBg
-                                }
-                                val divFg = when (y.divisionCode) {
-                                    1 -> SumoColors.AwardGold
-                                    2 -> SumoColors.Indigo
-                                    else -> SumoColors.MutedText
-                                }
+                                val divPal = AwardPalette.divisionYusho(y.divisionCode)
+                                val divBg = divPal.bg
+                                val divFg = divPal.fg
                                 val rankText = y.rankJp.orEmpty()
                                 val rankBaseSp = when {
                                     rankText.length >= 5 -> denseMetrics.rankSp5
@@ -1964,9 +1958,9 @@ fun YushoSanshoScreen(
                                 val shukun = rows.filter { it.awardName.contains("殊勲") }
                                 val kanto = rows.filter { it.awardName.contains("敢闘") }
                                 val gino = rows.filter { it.awardName.contains("技能") }
-                                if (shukun.isNotEmpty()) add(Triple("殊勲賞", SumoColors.Crimson, shukun))
-                                if (kanto.isNotEmpty()) add(Triple("敢闘賞", SumoColors.Indigo, kanto))
-                                if (gino.isNotEmpty()) add(Triple("技能賞", SumoColors.AwardGold, gino))
+                                if (shukun.isNotEmpty()) add(Triple("殊勲賞", AwardPalette.SHUKUN.fg, shukun))
+                                if (kanto.isNotEmpty()) add(Triple("敢闘賞", AwardPalette.KANTO.fg, kanto))
+                                if (gino.isNotEmpty()) add(Triple("技能賞", AwardPalette.GINO.fg, gino))
                             }
                         }
                         Column(
