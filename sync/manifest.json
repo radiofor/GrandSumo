@@ -428,10 +428,32 @@
         "heya_rikishi_roster": 593,
         "new_images": 1245
       }
+    },
+    {
+      "patch_id": "202701_20261231T014343Z",
+      "basho_id": "202701",
+      "file": "patch_202701_20261231T014343Z.json.gz",
+      "size_bytes": 359170,
+      "size_kb": 350.8,
+      "sha256": "7ffebe09ff28ab3e7ce80c0a5a93a8b0b767c5eba0e74474b685804e4d8ec02e",
+      "created_at": "2026-12-31T01:43:43Z",
+      "row_summary": {
+        "basho": 1,
+        "basho_kaimei": 5,
+        "basho_shindeshi": 6,
+        "banzuke": 601,
+        "rikishi_measurements": 595,
+        "rikishi_shikona_history": 5,
+        "rikishi": 601,
+        "heya": 45,
+        "heya_staff": 251,
+        "heya_rikishi_roster": 593,
+        "new_images": 1245
+      }
     }
   ],
-  "latest_patch_id": "202701_20261229T034306Z",
-  "updated_at": "2026-12-29T03:43:06Z",
+  "latest_patch_id": "202701_20261231T014343Z",
+  "updated_at": "2026-12-31T01:43:43Z",
   "base_db_patch_id": "202701_20261227T053257Z",
   "image_etags": {
     "images/rikishi/270x474/20040005.jpg": "etag:19e55-64b381d5a55be",
@@ -1035,7 +1057,7 @@
       "rikishi_shikona_history": "67fe71d73d25f94008003359f5c5bc5bff7be1851268e411b515edf1f1aef1b3",
       "rikishi": "54bf4f79d0af7972c750a033540d771a31f5b7b2f4031a6c5f7d218c6d7134b2",
       "heya": "d93dfb8633a46b9abb93052d450e68ca4fc4d0310cfada9e0c48eeddc563b7e8",
-      "heya_staff": "f6ee71668a9f47c8ca75ef60b8d8c9cfef7db633067895c86f3a00fc61d2b3d8",
+      "heya_staff": "6a4a4003852ebc5429367f98bd3e9b2699941c4d58c4a8565090c5c9b8fcefdd",
       "heya_rikishi_roster": "d92e096202e694b443890231e734a272592f3117f2582018b1e0cf272834911a",
       "basho_shindeshi": "5c90eba2f657739198c2e136329da7932ff173206647e1fb3138cab3d7e12d6f"
     }
